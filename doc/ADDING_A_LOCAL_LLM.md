@@ -137,7 +137,12 @@ message.
   private knob whose default caps `--ctx-size` (K2-Horizon-32B's
   `context-k2-horizon`, 128K default), or the default launch reserves the
   whole KV cache. `test_no_shipped_entry_launches_above_256k_by_default`
-  enforces this.
+  enforces this. **Update 2026-12-07:** a maintainer can choose a longer
+  default when the KV cache is small. Qwen4-35B-A3B launches at its native
+  1M (~15.7 GB of q8_0 KV) through `context-qwen4`, which the test exempts
+  by name in `_KNOBS_ALLOWED_ABOVE_CEILING`, with the reason. Quote that
+  family's `min_memory`/`memory` and tips at the default context, not at
+  128K.
 - **`knobs`**: every id in `SHARED_KNOBS`, in that order (this includes
   `cpu-moe` even on dense models). Then add:
   - a context knob only if `context_knob_architectures()` maps one to
@@ -187,6 +192,12 @@ message.
   layer that has KV, `n_head_kv × (key_len + value_len) × bytes_per_element ×
   context`. Use the MLA latent (`kv_lora_rank + rope dim`) where present, and
   count recurrent/linear-attention layers (`head_count_kv = 0`) as about 0.
+  Sparse-attention layers can carry a second, indexer cache as well: for
+  `qwen4exp`'s QSA, llama.cpp stores a raw and a pooled
+  `attention.indexer.key_length` key per cell per layer
+  (`llama_memory_hybrid_idx`), which adds about 25% on Qwen4-35B-A3B. Read
+  the architecture's `src/models/<arch>.cpp` memory setup when the header
+  has `attention.indexer.*` keys.
   The element size follows the `kv-cache` knob's default (`q8_0`, or `f16`
   where `knob_defaults` says so). For example, Ling-3.0-Flash has KV on only
   8 of 43 layers, so its totals are file size + ~3-4 GB. `min_memory` is the
@@ -314,6 +325,13 @@ families and their mechanics are in [LLM_REGISTRY.md](LLM_REGISTRY.md) §4.5.
   5. kodo-vsix: `THINKING_FAMILIES` in `src/llm-registry-types.ts` and the
      tier description table in `src/webview/ModeControls.tsx`. An older VSIX
      coerces the unknown family to "no thinking mode".
+- **An `off` level in the effort vocabulary.** llama-server always passes
+  `enable_thinking=true` to the template unless the request sets it, so a
+  template that cross-checks the two (Qwen4's raises "Conflicting thinking
+  settings") rejects `reasoning_effort: "off"` on its own with HTTP 500
+  (ggml-org/llama.cpp#33743). The `off` tier must also send
+  `enable_thinking: false`; see `QWEN4_THINKING_OFF_TIER` in
+  `_build_thinking_extra_body`.
 - **No usable mechanism**: no family. Say so in the README.
 
 A thinking-table slug must match a shipped `base_llm`, or kodo refuses to
@@ -431,6 +449,23 @@ Each of these has cost a real change before:
   its history, and record which quants have which. kodo can't override an
   entry's template, so Ornith15-122B dropped its bartowski entries and
   ships unsloth's only.
+- **A template that differs in bytes can still render the same text.**
+  Qwen4-35B-A3B's base repo revised its template after unsloth quantized,
+  but only moved the `{% generation %}` training mask, so every
+  conversation renders identically. Compare rendered output, not just
+  bytes, before dropping a repo for a stale template. llama.cpp's
+  `models/templates/<Model>.jinja` fixture shows which revision its parser
+  was tested against.
+- **Quant repos can rewrite files after release.** unsloth re-grafted
+  Qwen4-35B-A3B's updated MTP layer into each quant's first shard three days
+  after upload. Read the headers from the files as they are now (the
+  per-file `lastCommit` in the Hub tree API shows the date), and say in the
+  README that older downloads differ.
+- **An empty string tool argument can break the parser.** Before b13044
+  (ggml-org/llama.cpp#33772), the `qwen3-coder` parser let an empty string
+  parameter (`<parameter=x>\n</parameter>`) swallow the next one. kodo's
+  `edit_file` with an empty `new_string` does exactly that, so it is a
+  pin-setting fix for every template routed to that parser.
 - **Truncated templates.** kodo's own header reader cuts strings at 2000
   characters, so read the full `tokenizer.chat_template` with a tool that
   doesn't (§2).

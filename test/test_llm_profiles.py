@@ -22,6 +22,7 @@ from kodo.llms.llamacpp import LlamaServerConfig, build_llama_command
 from kodo.llms.local_registry import (
     GPT_OSS_REASONING_EFFORT_FAMILY,
     MUSE_GLIMMER_REASONING_STRENGTH_FAMILY,
+    QWEN4_REASONING_EFFORT_FAMILY,
     QWEN4EXP_REASONING_EFFORT_FAMILY,
     QWEN_REASONING_BUDGET_FAMILY,
     QWEN_TIER_TOKEN_BUDGETS,
@@ -901,6 +902,7 @@ def test_no_thinking_slug_outlives_the_shipped_catalog() -> None:
         QWEN_REASONING_BUDGET_FAMILY
         | GPT_OSS_REASONING_EFFORT_FAMILY
         | QWEN4EXP_REASONING_EFFORT_FAMILY
+        | QWEN4_REASONING_EFFORT_FAMILY
         | MUSE_GLIMMER_REASONING_STRENGTH_FAMILY
         | frozenset(QWEN_TIER_TOKEN_BUDGETS)
     )
@@ -914,6 +916,7 @@ def _one_slug_catalog(monkeypatch: pytest.MonkeyPatch, slug: str) -> None:
         "QWEN_REASONING_BUDGET_FAMILY",
         "GPT_OSS_REASONING_EFFORT_FAMILY",
         "QWEN4EXP_REASONING_EFFORT_FAMILY",
+        "QWEN4_REASONING_EFFORT_FAMILY",
         "MUSE_GLIMMER_REASONING_STRENGTH_FAMILY",
     ):
         monkeypatch.setattr(_catalog, table, frozenset({slug}))
@@ -933,6 +936,7 @@ def test_validate_catalog_accepts_thinking_tables_that_match_the_catalog(
         "QWEN_REASONING_BUDGET_FAMILY",
         "GPT_OSS_REASONING_EFFORT_FAMILY",
         "QWEN4EXP_REASONING_EFFORT_FAMILY",
+        "QWEN4_REASONING_EFFORT_FAMILY",
         "MUSE_GLIMMER_REASONING_STRENGTH_FAMILY",
     ],
 )

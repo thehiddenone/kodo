@@ -1,0 +1,33 @@
+{
+  "description": "Qwen 4 35B-A3B UD-IQ1_M by Unsloth",
+  "repo_id": "unsloth/Qwen4-35B-A3B-GGUF",
+  "filename": "UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf",
+  "quant_author": "Unsloth",
+  "quant_type": "UD-IQ1_M",
+  "size_hint": "22.3 GB",
+  "llm_author": "Alibaba Cloud",
+  "license_name": "Apache License 2.0",
+  "license_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/LICENSE",
+  "gpu_tip": "~41GB total at 1M context (the default) — the smallest build in this family, and a real quality loss — pick it only when nothing larger fits (~29GB at 256K). Note that a ~20B-parameter n-gram embedding table sits under every quant, so even 1-bit stays above 22GB on disk. An 8GB GPU plus a 48GB DDR5 kit covers 1M; 32GB of RAM is enough at 256K.",
+  "mac_tip": "Needs ~41GB — a 48GB MacBook Pro at 1M; at 256K context (~29GB) a 36GB M4 Max/M5 Max works.",
+  "context_window": 1048576,
+  "llamacpp_version": 13044,
+  "min_memory": 48,
+  "memory": 48,
+  "mtp_supported": true,
+  "knobs": [
+    "kv-cache",
+    "tail-culling",
+    "temperature",
+    "gpu-layers",
+    "cpu-moe",
+    "nucleus-sampling",
+    "context-qwen4",
+    "spec-decoding-mtp"
+  ],
+  "knob_defaults": {
+    "tail-culling": "none",
+    "temperature": "t10",
+    "nucleus-sampling": "k20-p095"
+  }
+}

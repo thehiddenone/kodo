@@ -22,6 +22,7 @@ import openai
 
 from kodo.common import Envelope, MessageSink
 from kodo.llms import (
+    QWEN4_THINKING_OFF_TIER,
     QWEN_TIER_TOKEN_BUDGETS,
     UNLIMITED_THINKING_TIER,
     LaunchChoice,
@@ -81,6 +82,7 @@ _NO_COMPRESSION_HEADERS = {"Accept-Encoding": "identity"}
 _TIER_TEMPLATE_KWARG: dict[str, str] = {
     "gpt_oss_reasoning_effort": "reasoning_effort",
     "qwen4exp_reasoning_effort": "reasoning_effort",
+    "qwen4_reasoning_effort": "reasoning_effort",
     "muse_glimmer_reasoning_strength": "reasoning_strength",
 }
 
@@ -111,8 +113,8 @@ def _build_thinking_extra_body(
         LOCAL_INFERENCE.md §2a) — except ``UNLIMITED_THINKING_TIER``, which
         sends ``thinking_budget_tokens: -1`` and ``None`` here (no
         ``max_tokens`` at all). Families with no numeric budget (GPT-OSS,
-        Qwen3.8-Flash-Next, Muse Glimmer) or no thinking family at all get the
-        flat ``_DEFAULT_MAX_TOKENS``.
+        Qwen3.8-Flash-Next, Qwen4-35B-A3B, Muse Glimmer) or no thinking family
+        at all get the flat ``_DEFAULT_MAX_TOKENS``.
     """
     family = local_thinking_family(base_llm)
     if family is None:
@@ -145,7 +147,8 @@ def _build_thinking_extra_body(
         return extra_body, max_tokens
 
     # The template-argument families (gpt_oss_reasoning_effort,
-    # qwen4exp_reasoning_effort, muse_glimmer_reasoning_strength) — the tier
+    # qwen4exp_reasoning_effort, qwen4_reasoning_effort,
+    # muse_glimmer_reasoning_strength) — the tier
     # slug IS the wire value in all of them, and none has a numeric budget to
     # size max_tokens against. They stay separate families because their tier
     # vocabularies differ (GPT-OSS tops out at "high", Qwen3.8-Flash-Next at
@@ -153,7 +156,14 @@ def _build_thinking_extra_body(
     # `local_thinking_tiers` has already resolved by the time we get here —
     # and Muse Glimmer's also because its field name differs.
     kwarg = _TIER_TEMPLATE_KWARG[family]
-    return {"chat_template_kwargs": {kwarg: tier}}, _DEFAULT_MAX_TOKENS
+    kwargs: dict[str, object] = {kwarg: tier}
+    if family == "qwen4_reasoning_effort" and tier == QWEN4_THINKING_OFF_TIER:
+        # llama-server always hands the template enable_thinking=true, and
+        # Qwen4's template rejects that next to reasoning_effort="off" (HTTP
+        # 500, ggml-org/llama.cpp#33743). Saying enable_thinking=false as well
+        # is accepted both before and after the upstream fix (#33760).
+        kwargs["enable_thinking"] = False
+    return {"chat_template_kwargs": kwargs}, _DEFAULT_MAX_TOKENS
 
 
 # ---------------------------------------------------------------------------

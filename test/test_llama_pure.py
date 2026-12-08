@@ -1159,6 +1159,40 @@ def test_build_thinking_extra_body_rejects_another_familys_tier_for_muse_glimmer
     assert extra_body == {"chat_template_kwargs": {"reasoning_strength": "high"}}
 
 
+def test_build_thinking_extra_body_qwen4_sends_reasoning_effort() -> None:
+    """Qwen4-35B-A3B rides ``reasoning_effort`` with its own ladder, default 'high'."""
+    from kodo.llms.llamacpp._llama import _DEFAULT_MAX_TOKENS, _build_thinking_extra_body
+
+    extra_body, max_tokens = _build_thinking_extra_body("Qwen4-35B-A3B", override_tier="xhigh")
+    assert extra_body == {"chat_template_kwargs": {"reasoning_effort": "xhigh"}}
+    assert max_tokens == _DEFAULT_MAX_TOKENS
+    extra_body, _ = _build_thinking_extra_body("Qwen4-35B-A3B")
+    assert extra_body == {"chat_template_kwargs": {"reasoning_effort": "high"}}
+
+
+def test_build_thinking_extra_body_qwen4_off_also_disables_enable_thinking() -> None:
+    """llama-server passes enable_thinking=true unless told otherwise, and Qwen4's
+    template rejects that next to reasoning_effort='off' (llama.cpp #33743)."""
+    from kodo.llms import QWEN4_THINKING_OFF_TIER
+    from kodo.llms.llamacpp._llama import _build_thinking_extra_body
+
+    extra_body, _ = _build_thinking_extra_body(
+        "Qwen4-35B-A3B", override_tier=QWEN4_THINKING_OFF_TIER
+    )
+    assert extra_body == {
+        "chat_template_kwargs": {"reasoning_effort": "off", "enable_thinking": False}
+    }
+
+
+def test_build_thinking_extra_body_rejects_flash_nexts_medium_for_qwen4() -> None:
+    """Qwen4's template raises on 'medium' (a Qwen3.8-Flash-Next tier), so a stale
+    tier from a model switch falls back to the default instead."""
+    from kodo.llms.llamacpp._llama import _build_thinking_extra_body
+
+    extra_body, _ = _build_thinking_extra_body("Qwen4-35B-A3B", override_tier="medium")
+    assert extra_body == {"chat_template_kwargs": {"reasoning_effort": "high"}}
+
+
 def test_build_thinking_extra_body_handles_every_tier_of_every_family(tmp_path: Path) -> None:
     """Every shipped model with a thinking family must be buildable for every one of
     its tiers — guards a new family added to ``_thinking.py`` but never taught to

@@ -1352,6 +1352,7 @@ file's GGUF header, not the model card):
 |---|---|---|---|
 | `Qwen38-27B` | `q4_0` (1.37 GB) | yes — picker offers `builtin` | b11330 |
 | `Qwen38-Flash-Next` | `bf16` (7.77 GB), `q8_0` (4.14 GB), `q4_k_m` (2.79 GB) | no (48 blocks, no `nextn_predict_layers`) | b11330 |
+| `Qwen4-35B-A3B` | `bf16` (3.76 GB), `q8_0` (2.01 GB), `q6_k` (1.80 GB), `q5_k` (1.69 GB), `q4_k` (1.58 GB) | yes — picker offers `builtin` | b13005 |
 
 b11330 is the first llama.cpp release containing ggml-org/llama.cpp#29761
 (merged 2026-10-01), which added `qwen4exp`'s MTP graph **and** fixed the
@@ -1359,8 +1360,16 @@ draft loader opening the *target* model's path instead of the `-md` file —
 so it is the floor for both families' heads. unsloth measured the BF16
 Flash-Next head as bigger *and slower* than Q8_0 with near-identical
 acceptance (66.5% vs 66.1%); it is still listed first because the list is
-ordered by precision, not by speed. The other MTP families (Ornith15-35B-A3B,
-Ornith15-122B, Qwen35-9B, Qwen36-*, Ling-3.0-Flash, Qwen38-9B-Distill, Qwen38-35B-A3B-Distill) publish no standalone heads and keep the checkbox.
+ordered by precision, not by speed.
+
+**Update 2026-12-07:** `Qwen4-35B-A3B` is a third family with heads. All five
+of unsloth's `MTP/` heads are self-contained `qwen4exp` heads, and the
+maintainer chose to ship all five (10.8 GB that downloads with the first
+quant). Their floor is b13005 (ggml-org/llama.cpp#33778, the Qwen4 MTP
+hidden-norm fix), below the entries' own b13044 pin. See
+`catalog/Qwen4-35B-A3B/README.md`, which also records the open #33673 crash
+at the default draft depth. The other MTP families (Ornith15-35B-A3B,
+Ornith15-122B, Qwen35-9B, Qwen36-*, Ling-3.0-Flash, Qwen38-9B-Distill, Qwen38-35B-A3B-Distill) publish no standalone heads and keep the checkbox (`Qwen4-35B-A3B` is in the table above).
 
 ### 4.0b The Model Importer agent — catalog files from a Hugging Face repo
 
@@ -1932,6 +1941,19 @@ before it must answer. Four mechanisms exist, keyed off `base_llm` (never
   effort are two different controls, and only one thinking control is
   exposed per model.
 
+- **`qwen4_reasoning_effort`** (4 tiers: `off`, `low`, `high`, `xhigh`) —
+  `Qwen4-35B-A3B` (`QWEN4_REASONING_EFFORT_FAMILY`, 2026-12-07). The same
+  `reasoning_effort` kwarg and `qwen4exp` architecture as the family above,
+  but Qwen4's chat template accepts exactly `xhigh`/`high`/`low`/`off` and
+  raises on Flash-Next's `medium`, so the two can't share a list. Default
+  `high`, the template's own fallback. It is the only local family with an
+  **`off` tier** (`QWEN4_THINKING_OFF_TIER`), and `off` needs one extra
+  field: llama-server always passes `enable_thinking=true` to the template,
+  which rejects that next to `reasoning_effort="off"` (HTTP 500,
+  ggml-org/llama.cpp#33743, fix PR #33760 open). So for `off`,
+  `_build_thinking_extra_body` sends `{"reasoning_effort": "off",
+  "enable_thinking": false}`, which works before and after the fix.
+
 - **`muse_glimmer_reasoning_strength`** (4 tiers: `low`, `medium`, `high`,
   `xhigh`) — `MuseGlimmer-30B` (`MUSE_GLIMMER_REASONING_STRENGTH_FAMILY`).
   The same per-request template-argument mechanism as the two effort
@@ -2266,6 +2288,16 @@ and is absent from `context_knob_architectures()`. An explicit non-zero
 `test/test_local_registry_k2_horizon_context.py` asserts that no shipped
 entry launches above 256K by default.
 
+**`context-qwen4` picks a size within a 1M native context**
+(`_knobs_qwen4.py`, 2026-12-07). Qwen4-35B-A3B's GGUF records
+`qwen4exp.context_length = 1048576`. Unlike K2-Horizon, its KV cache is
+small (only 11 of 41 layers keep one: about 15.7 GB at 1M, q8_0), so the
+maintainer chose the **native 1M as the default** (`1m`, no args), with
+`512k` and `256k` as explicit `--ctx-size` options. It can't reuse
+`context-qwen4exp`, which YaRN-extends Flash-Next's 262144 native. The
+256K-ceiling test exempts it by name (`_KNOBS_ALLOWED_ABOVE_CEILING`, with
+the reason). The family's memory totals are therefore quoted at 1M.
+
 **MTP (Multi-Token Prediction) speculative decoding** is one knob shared
 across every family that has it, `spec-decoding-mtp`
 (`MTP_SPEC_DECODE_KNOB`, defined once in `_knobs_mtp.py`) — unlike the YaRN
@@ -2313,7 +2345,9 @@ every Ling-3.0-Flash entry (`bailingmoe3.nextn_predict_layers = 1`, checked
 on all eight quants 2026-10-09), every Qwen38-9B-Distill entry
 (`qwen35.nextn_predict_layers = 1`, checked on all five quants 2026-10-11),
 every Qwen38-35B-A3B-Distill entry (`qwen35moe.nextn_predict_layers = 1`,
-checked on all ten quants 2026-10-11),
+checked on all ten quants 2026-10-11), every Qwen4-35B-A3B entry
+(`qwen4exp.nextn_predict_layers = 1`, checked on all 23 unsloth quants
+2026-12-07; it also ships standalone heads, §4.0a),
 and the four `unsloth/Qwen3.6-27B-MTP-GGUF`-backed Qwen36-27B entries (not
 its `atomicchat-qwen36-27b-q8` sibling). Everything else in the catalog
 stays at the field's default `False`, including entries that look like
@@ -2597,6 +2631,13 @@ recipe, so every `K2-Horizon-32B` entry ships `{"tail-culling": "none",
 "temperature": "t10", "nucleus-sampling": "p095"}`, plus `kv-cache: f16` on
 BF16. The GGUF header has no `general.sampling.*` keys. See the family
 README.
+
+**Update 2026-12-07 (Qwen4-35B-A3B):** a seventh family ships sampling
+defaults. Qwen's thinking-mode recipe is temperature 1.0 / top_p 0.95 /
+top_k 20 / min_p 0, and the GGUF's `general.sampling.*` keys agree, so every
+`Qwen4-35B-A3B` entry ships `{"tail-culling": "none", "temperature": "t10",
+"nucleus-sampling": "k20-p095"}`, plus `kv-cache: f16` on BF16. See the
+family README.
 
 Because selections are stored sparsely (§4.6), changing a `knob_defaults`
 value in a later release reaches every user who never deliberately moved that

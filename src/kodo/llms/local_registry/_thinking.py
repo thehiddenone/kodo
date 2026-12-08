@@ -9,6 +9,8 @@ __all__ = [
     "GPT_OSS_REASONING_EFFORT_FAMILY",
     "MUSE_GLIMMER_REASONING_STRENGTH_FAMILY",
     "QWEN4EXP_REASONING_EFFORT_FAMILY",
+    "QWEN4_REASONING_EFFORT_FAMILY",
+    "QWEN4_THINKING_OFF_TIER",
     "QWEN_REASONING_BUDGET_FAMILY",
     "QWEN_TIER_TOKEN_BUDGETS",
     "REASONING_BUDGET_MESSAGE",
@@ -67,6 +69,20 @@ GPT_OSS_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"GPT-OSS-120B", "GP
 QWEN4EXP_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Qwen38-Flash-Next"})
 
 #: base_llm values that take a per-request nested
+#: ``chat_template_kwargs.reasoning_effort`` of ``"low"|"high"|"xhigh"``, plus
+#: an ``"off"`` tier. The same ``qwen4exp`` architecture as
+#: :data:`QWEN4EXP_REASONING_EFFORT_FAMILY` but a different chat template and
+#: vocabulary: Qwen4-35B-A3B's template accepts ``xhigh``/``high``/``low``/
+#: ``off`` and raises on anything else, including Qwen3.8-Flash-Next's
+#: ``medium``, so the two can never share a tier list. Its own default is
+#: ``high``. ``"off"`` is not sent as ``reasoning_effort`` alone: llama-server
+#: always passes ``enable_thinking=true`` to the template, which then rejects
+#: ``off`` as a conflict (HTTP 500, ggml-org/llama.cpp#33743), so
+#: ``_build_thinking_extra_body`` adds ``enable_thinking: false`` for that
+#: tier. No launch-time CLI flags.
+QWEN4_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Qwen4-35B-A3B"})
+
+#: base_llm values that take a per-request nested
 #: ``chat_template_kwargs.reasoning_strength`` of
 #: ``"low"|"medium"|"high"|"xhigh"``. The same per-request template-argument
 #: mechanism as the two reasoning-*effort* families, but under a different
@@ -94,6 +110,11 @@ _QWEN_TIERS: tuple[str, ...] = (
 )
 _GPT_OSS_TIERS: tuple[str, ...] = ("low", "medium", "high")
 _QWEN4EXP_TIERS: tuple[str, ...] = ("low", "medium", "xhigh")
+
+#: The :data:`QWEN4_REASONING_EFFORT_FAMILY` tier that disables thinking — the
+#: only tier in any local family that does.
+QWEN4_THINKING_OFF_TIER = "off"
+_QWEN4_TIERS: tuple[str, ...] = (QWEN4_THINKING_OFF_TIER, "low", "high", "xhigh")
 _MUSE_GLIMMER_TIERS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
 
 #: Per-base_llm token budget for each finite Qwen-family tier — every tier but
@@ -254,6 +275,9 @@ _GPT_OSS_DEFAULT_TIER = "medium"
 #: Qwen3.8-Flash-Next's chat template defaults ``reasoning_effort`` to
 #: ``xhigh`` when the field is absent, so kodo starts where the model does.
 _QWEN4EXP_DEFAULT_TIER = "xhigh"
+#: Qwen4-35B-A3B's chat template defaults ``reasoning_effort`` to ``high``
+#: when the field is absent, so kodo starts where the model does.
+_QWEN4_DEFAULT_TIER = "high"
 #: Muse Glimmer's chat template defaults ``reasoning_strength`` to ``high``
 #: when the field is absent, so kodo starts where the model does.
 _MUSE_GLIMMER_DEFAULT_TIER = "high"
@@ -288,7 +312,8 @@ def local_thinking_family(base_llm: str) -> str | None:
     Returns:
         str | None: ``"qwen_reasoning_budget"``,
         ``"gpt_oss_reasoning_effort"``, ``"qwen4exp_reasoning_effort"``,
-        ``"muse_glimmer_reasoning_strength"``, or ``None`` (includes every
+        ``"qwen4_reasoning_effort"``, ``"muse_glimmer_reasoning_strength"``,
+        or ``None`` (includes every
         ``custom_*`` entry, whose ``base_llm`` is always ``""``).
     """
     if base_llm in QWEN_REASONING_BUDGET_FAMILY:
@@ -297,6 +322,8 @@ def local_thinking_family(base_llm: str) -> str | None:
         return "gpt_oss_reasoning_effort"
     if base_llm in QWEN4EXP_REASONING_EFFORT_FAMILY:
         return "qwen4exp_reasoning_effort"
+    if base_llm in QWEN4_REASONING_EFFORT_FAMILY:
+        return "qwen4_reasoning_effort"
     if base_llm in MUSE_GLIMMER_REASONING_STRENGTH_FAMILY:
         return "muse_glimmer_reasoning_strength"
     return None
@@ -318,6 +345,8 @@ def local_thinking_tiers(base_llm: str) -> tuple[str, ...]:
         return _GPT_OSS_TIERS
     if family == "qwen4exp_reasoning_effort":
         return _QWEN4EXP_TIERS
+    if family == "qwen4_reasoning_effort":
+        return _QWEN4_TIERS
     if family == "muse_glimmer_reasoning_strength":
         return _MUSE_GLIMMER_TIERS
     return ()
@@ -331,14 +360,16 @@ def local_thinking_default_tier(base_llm: str) -> str:
 
     Returns:
         str: ``"high"`` for the Qwen reasoning-budget family, ``"medium"``
-        for GPT-OSS, ``"xhigh"`` for Qwen3.8-Flash-Next, ``"high"`` for Muse
-        Glimmer, or ``""`` if *base_llm* has no thinking family.
+        for GPT-OSS, ``"xhigh"`` for Qwen3.8-Flash-Next, ``"high"`` for
+        Qwen4-35B-A3B and for Muse Glimmer, or ``""`` if *base_llm* has no thinking family.
     """
     family = local_thinking_family(base_llm)
     if family == "gpt_oss_reasoning_effort":
         return _GPT_OSS_DEFAULT_TIER
     if family == "qwen4exp_reasoning_effort":
         return _QWEN4EXP_DEFAULT_TIER
+    if family == "qwen4_reasoning_effort":
+        return _QWEN4_DEFAULT_TIER
     if family == "muse_glimmer_reasoning_strength":
         return _MUSE_GLIMMER_DEFAULT_TIER
     if family == "qwen_reasoning_budget":

@@ -43,6 +43,8 @@ branding), as of 2026-09-22:
 
 Families with standalone heads, as of 2026-10-04: Qwen38-27B (one Q4_0 head,
 on top of its built-in layers) and Qwen38-Flash-Next (BF16/Q8_0/Q4_K_M).
+Since 2026-12-07 also Qwen4-35B-A3B (BF16/Q8_0/Q6_K/Q5_K/Q4_K, on top of the
+one built-in layer every one of its quants carries).
 
 ``_catalog_files.validate_catalog_entry`` enforces that ``mtp_supported``
 agrees with the knobs an entry offers — the checkbox, or a head picker with a

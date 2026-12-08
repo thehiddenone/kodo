@@ -1,0 +1,33 @@
+{
+  "description": "Qwen 4 35B-A3B UD-Q4_K_XL by Unsloth",
+  "repo_id": "unsloth/Qwen4-35B-A3B-GGUF",
+  "filename": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "quant_author": "Unsloth",
+  "quant_type": "UD-Q4_K_XL",
+  "size_hint": "36.2 GB",
+  "llm_author": "Alibaba Cloud",
+  "license_name": "Apache License 2.0",
+  "license_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/LICENSE",
+  "gpu_tip": "~55GB total at 1M context (the default) — Unsloth's dynamic 4-bit build and the sweet spot of this family (~42GB at 256K). An 8GB GPU (e.g. RTX 4060) plus a 64GB DDR5 kit covers 1M; 48GB of RAM is enough at 256K.",
+  "mac_tip": "Needs ~55GB — fits a 64GB MacBook Pro (M4 Max or M5 Max); at 256K context (~42GB) a 48GB one works too.",
+  "context_window": 1048576,
+  "llamacpp_version": 13044,
+  "min_memory": 56,
+  "memory": 64,
+  "mtp_supported": true,
+  "knobs": [
+    "kv-cache",
+    "tail-culling",
+    "temperature",
+    "gpu-layers",
+    "cpu-moe",
+    "nucleus-sampling",
+    "context-qwen4",
+    "spec-decoding-mtp"
+  ],
+  "knob_defaults": {
+    "tail-culling": "none",
+    "temperature": "t10",
+    "nucleus-sampling": "k20-p095"
+  }
+}

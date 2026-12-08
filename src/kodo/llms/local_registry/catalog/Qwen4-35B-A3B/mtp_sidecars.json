@@ -1,0 +1,37 @@
+{
+  "bf16": {
+    "repo_id": "unsloth/Qwen4-35B-A3B-GGUF",
+    "filename": "MTP/mtp-Qwen4-35B-A3B-BF16.gguf",
+    "quant_type": "BF16",
+    "size_hint": "3.76 GB",
+    "llamacpp_version": 13005
+  },
+  "q8_0": {
+    "repo_id": "unsloth/Qwen4-35B-A3B-GGUF",
+    "filename": "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
+    "quant_type": "Q8_0",
+    "size_hint": "2.01 GB",
+    "llamacpp_version": 13005
+  },
+  "q6_k": {
+    "repo_id": "unsloth/Qwen4-35B-A3B-GGUF",
+    "filename": "MTP/mtp-Qwen4-35B-A3B-Q6_K.gguf",
+    "quant_type": "Q6_K",
+    "size_hint": "1.80 GB",
+    "llamacpp_version": 13005
+  },
+  "q5_k": {
+    "repo_id": "unsloth/Qwen4-35B-A3B-GGUF",
+    "filename": "MTP/mtp-Qwen4-35B-A3B-Q5_K.gguf",
+    "quant_type": "Q5_K",
+    "size_hint": "1.69 GB",
+    "llamacpp_version": 13005
+  },
+  "q4_k": {
+    "repo_id": "unsloth/Qwen4-35B-A3B-GGUF",
+    "filename": "MTP/mtp-Qwen4-35B-A3B-Q4_K.gguf",
+    "quant_type": "Q4_K",
+    "size_hint": "1.58 GB",
+    "llamacpp_version": 13005
+  }
+}

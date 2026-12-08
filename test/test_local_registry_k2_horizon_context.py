@@ -3,7 +3,9 @@
 kodo's base ``--ctx-size 0`` makes llama.cpp allocate a GGUF's full trained
 length (and stops ``--fit`` from shrinking it), so a shipped entry whose
 native context is very long must cap its default launch with a knob, as
-``context-k2-horizon`` does for K2-Horizon-32B's 512K.
+``context-k2-horizon`` does for K2-Horizon-32B's 512K — unless its KV cache
+is small enough that the maintainer chose the long default on purpose
+(``_KNOBS_ALLOWED_ABOVE_CEILING``).
 """
 
 from __future__ import annotations
@@ -26,6 +28,17 @@ _KNOB_ID = "context-k2-horizon"
 #: The longest context any shipped entry launches at by default. Above this
 #: the KV cache alone outgrows most machines the catalog targets.
 _MAX_DEFAULT_CONTEXT = 262_144
+
+#: Context knobs whose default deliberately launches above
+#: ``_MAX_DEFAULT_CONTEXT``, each with why its KV cache stays affordable there.
+#: Adding one is a maintainer decision about memory, recorded in the family
+#: README — not a way to quiet this test for a model that simply forgot a cap.
+_KNOBS_ALLOWED_ABOVE_CEILING: dict[str, str] = {
+    "context-qwen4": (
+        "Qwen4-35B-A3B keeps a KV cache on only 11 of 41 layers (~15GB at 1M, q8_0); "
+        "native 1M default chosen 2026-12-07"
+    ),
+}
 
 
 def _shipped_entries(kodo_dir: Path) -> list[LocalLLMEntry]:
@@ -57,5 +70,15 @@ def test_k2_horizon_larger_options_reach_the_native_length(
 
 def test_no_shipped_entry_launches_above_256k_by_default(tmp_path: Path) -> None:
     for entry in _shipped_entries(tmp_path):
+        if any(knob.id in _KNOBS_ALLOWED_ABOVE_CEILING for knob in entry.knobs):
+            continue
         args = resolve_default_profile_args(tmp_path, entry)
         assert resolve_context_window(entry, args) <= _MAX_DEFAULT_CONTEXT, entry.name
+
+
+@pytest.mark.parametrize("knob_id", sorted(_KNOBS_ALLOWED_ABOVE_CEILING))
+def test_every_ceiling_exemption_names_a_knob_a_shipped_entry_uses(
+    tmp_path: Path, knob_id: str
+) -> None:
+    """A stale exemption would silently exempt whatever reuses the id next."""
+    assert any(KNOBS_BY_ID[knob_id] in e.knobs for e in _shipped_entries(tmp_path)), knob_id
