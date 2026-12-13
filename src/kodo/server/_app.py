@@ -63,6 +63,7 @@ from kodo.llms import (
     get_openrouter_catalog,
     get_profiles,
     get_selected_mtp_sidecar,
+    is_historical_family,
     llama_arg_catalog_to_json,
     local_thinking_default_tier,
     local_thinking_family,
@@ -524,6 +525,10 @@ def _local_registry_payload() -> dict[str, object]:
             # either way) — kodo-vsix's user-installed vs built-in label, and
             # whether local_llm.remove accepts the name.
             "user_catalog": e.name in user_catalog,
+            # Superseded, or released before the cutoff (kodo.llms.
+            # is_historical_family) — kodo-vsix lists the entry under
+            # "Historical LLM quants" instead of "Modern LLM quants".
+            "historical": is_historical_family(e.base_llm),
             "description": e.description,
             "repo_id": e.repo_id,
             "filename": e.filename,

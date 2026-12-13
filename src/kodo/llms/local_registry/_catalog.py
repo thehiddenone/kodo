@@ -41,6 +41,7 @@ from ._catalog_files import (
     scan_mtp_sidecars,
     validate_catalog_entry,
 )
+from ._eras import validate_family_eras
 from ._mtp_sidecars import MTP_SIDECARS_FILENAME, MtpSidecar
 from ._thinking import (
     GPT_OSS_REASONING_EFFORT_FAMILY,
@@ -253,6 +254,12 @@ def _validate_catalog() -> None:
        ``mtp_sidecars.json`` sits in a directory with at least one shipped
        entry, so a misspelled directory name cannot leave its heads silently
        unreachable.
+    6. **Against the era tables** (:func:`~._eras.validate_family_eras`) —
+       every shipped family has a release date in :mod:`._eras`, and every
+       slug there (dated or superseded) still belongs to some shipped entry.
+       A missing date would quietly list a pre-cutoff family as modern; a
+       stale slug, like a stale thinking slug, would leave a renamed family
+       unclassified.
 
     Note that this validates *code against code*; the mirror-image cleanup of
     a user's stored per-model state after a rename or removal is
@@ -295,6 +302,7 @@ def _validate_catalog() -> None:
             f"{', '.join(stale)} — drop them there, or fix the spelling to match the "
             "renamed family"
         )
+    validate_family_eras(base_llms)
 
 
 _validate_catalog()

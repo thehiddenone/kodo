@@ -46,7 +46,8 @@ Skim these before collecting any facts, because they decide which facts matter:
 | Knob ids an entry may list | `_knobs_table.py` `KNOBS_BY_ID`; shared order in `_knobs_shared.py` `SHARED_KNOBS` | shared ids first, then private ones |
 | Context knobs | `context_knob_architectures()`; `_knobs_k2_horizon.py`, `_knobs_qwen4.py` | which `general.architecture` each YaRN knob targets; how a native context above 256K gets capped, or deliberately kept as the default (guide §4 `context_window`) |
 | MTP | `offers_builtin_mtp`, `_knobs_mtp.py`, `_mtp_sidecars.py` (`mtp_sidecars.json`, `MTP_HEAD_MIN_LLAMACPP_VERSION`) | built-in layers vs standalone heads |
-| Import-time invariants | `_catalog.py` `_validate_catalog` | thinking slugs must exist, MTP/knob agreement, … |
+| Import-time invariants | `_catalog.py` `_validate_catalog` | thinking slugs must exist, MTP/knob agreement, every family has a release date, … |
+| Modern vs historical | `_eras.py` (`FAMILY_RELEASE_DATES`, `SUPERSEDED_FAMILIES`, `HISTORICAL_CUTOFF`); guide §5a | a new family's base-model release date, and whether it supersedes an older family |
 | Thinking families | `_thinking.py`; per-request field names in `llamacpp/_llama.py` `_TIER_TEMPLATE_KWARG` and `_build_thinking_extra_body` | family frozensets, `QWEN_TIER_TOKEN_BUDGETS` |
 | Mechanisms and rationale | `doc/LLM_REGISTRY.md` §4, §4.0, §4.0a, §4.1b, §4.5, §4.6, §4.6a; `doc/LOCAL_INFERENCE.md` §2a | field meanings, tip conventions, the purge |
 | Quant-picking heuristics | `src/kodo/agents/agent_kodo_model_importer.md` | the importer's current tier/quant preferences |
@@ -82,8 +83,9 @@ MTP comes in two forms, and you check both:
 
 Use AskUserQuestion. Don't guess, and put the recommended option first. Guide
 §3 lists the decisions: almost always the **quant ladder** (offer the closest
-existing family's ladder by the same quantizer, sizes in the option text) and
-the **family slug**. When usable standalone heads exist, also ask **which
+existing family's ladder by the same quantizer, sizes in the option text),
+the **family slug**, and **whether the new family supersedes an older one**
+(guide §5a). When usable standalone heads exist, also ask **which
 heads ship**, with sizes: each listed head downloads with the family's first
 quant. Add anything else the facts leave ambiguous.
 
@@ -134,6 +136,13 @@ Apply guide §5. If the model needs a **new** template-argument family, the
 guide's five-item list spans two repos. The kodo-vsix half is in
 `../kodo-vsix` (`src/llm-registry-types.ts`, and the tier tables in
 `src/webview/sessionParamLabels.ts`; `ModeControls.tsx` only imports them).
+
+## 5a. Release date and superseded families
+
+Apply guide §5a: add the family to `_eras.py` `FAMILY_RELEASE_DATES` (the
+base model's Hugging Face repo `createdAt`, base repo named in a comment), add
+any family it supersedes (step 3) to `SUPERSEDED_FAMILIES`, and update the
+pinned historical list in `test/test_local_registry_eras.py` if it changed.
 
 ## 6. README and docs
 

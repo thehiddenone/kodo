@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import pytest
 
 from kodo.llms.llamacpp import LlamaServerConfig, build_llama_command
 from kodo.llms.local_registry import (
+    FAMILY_RELEASE_DATES,
     GPT_OSS_REASONING_EFFORT_FAMILY,
     INKLING_REASONING_EFFORT_FAMILY,
     MUSE_GLIMMER_REASONING_STRENGTH_FAMILY,
@@ -911,6 +913,20 @@ def test_no_thinking_slug_outlives_the_shipped_catalog() -> None:
     assert not tiered - shipped
 
 
+#: The module holding ``SUPERSEDED_FAMILIES``. The dates are patched through the
+#: public ``FAMILY_RELEASE_DATES`` dict (same object), but a frozenset cannot be
+#: mutated in place, so the superseded set alone needs a module-level rebind.
+_ERAS = "kodo.llms.local_registry._eras"
+
+
+def _set_release_dates(monkeypatch: pytest.MonkeyPatch, dates: dict[str, date]) -> None:
+    """Make the public release-date table hold exactly *dates* for this test."""
+    for slug in list(FAMILY_RELEASE_DATES):
+        monkeypatch.delitem(FAMILY_RELEASE_DATES, slug)
+    for slug, released in dates.items():
+        monkeypatch.setitem(FAMILY_RELEASE_DATES, slug, released)
+
+
 def _one_slug_catalog(monkeypatch: pytest.MonkeyPatch, slug: str) -> None:
     """A catalog and thinking tables that agree, naming *slug* and nothing else."""
     monkeypatch.setattr(_catalog, "_HARDCODED_LOCAL_MODELS", (replace(_BASE_ENTRY, base_llm=slug),))
@@ -924,6 +940,8 @@ def _one_slug_catalog(monkeypatch: pytest.MonkeyPatch, slug: str) -> None:
     ):
         monkeypatch.setattr(_catalog, table, frozenset({slug}))
     monkeypatch.setattr(_catalog, "QWEN_TIER_TOKEN_BUDGETS", {slug: {"low": 1}})
+    _set_release_dates(monkeypatch, {slug: date(2026, 6, 1)})
+    monkeypatch.setattr(f"{_ERAS}.SUPERSEDED_FAMILIES", frozenset())
 
 
 def test_validate_catalog_accepts_thinking_tables_that_match_the_catalog(
@@ -961,6 +979,26 @@ def test_validate_catalog_rejects_a_tier_budget_slug_no_entry_has(
     monkeypatch.setattr(
         _catalog, "QWEN_TIER_TOKEN_BUDGETS", {"Fake-1B": {"low": 1}, "Renamed-Away-2B": {"low": 1}}
     )
+    with pytest.raises(ValueError, match="Renamed-Away-2B"):
+        _catalog._validate_catalog()
+
+
+def test_validate_catalog_rejects_a_family_without_a_release_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new family cannot ship until it is classified modern or historical."""
+    _one_slug_catalog(monkeypatch, "Fake-1B")
+    _set_release_dates(monkeypatch, {})
+    with pytest.raises(ValueError, match="no release date for shipped families: Fake-1B"):
+        _catalog._validate_catalog()
+
+
+def test_validate_catalog_rejects_a_superseded_slug_no_entry_has(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A renamed family must not leave its old slug in the superseded set."""
+    _one_slug_catalog(monkeypatch, "Fake-1B")
+    monkeypatch.setattr(f"{_ERAS}.SUPERSEDED_FAMILIES", frozenset({"Renamed-Away-2B"}))
     with pytest.raises(ValueError, match="Renamed-Away-2B"):
         _catalog._validate_catalog()
 

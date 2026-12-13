@@ -1389,7 +1389,7 @@ to the **user** catalog (§4.0) — never the shipped one — plus the family's
 standalone MTP heads (§4.0a). The session is read-only: the agent is
 `selectable: false` + `interactive: false`, started by `agent.run` and locked
 against further input (WS_PROTOCOL.md §7.4h). Nothing is downloaded; the new
-quants appear under "Available local LLM quants" when the session's turn ends
+quants appear under "Modern LLM quants" when the session's turn ends
 (kodo-vsix sends `local_llm.registry_get`).
 
 **Who decides what.** The agent picks the quants, the family (`base_llm`),
@@ -1522,6 +1522,72 @@ Hub must not hold up the control connection), so replies can arrive out of
 order. The server echoes `query`. kodo-vsix's bridge drops a reply that
 isn't for the newest query it sent, and the dialog adopts only a reply to a
 query sent since it opened.
+
+### 4.0d Modern and historical families
+
+Kōdo Settings › Local Inference lists the catalog in two sections: **Modern
+LLM quants** and, below it, **Historical LLM quants** (since 2026-12-13; the
+single list before was "Available local LLM quants"). The split is per
+family: `is_historical_family(base_llm)` (`local_registry/_eras.py`) decides,
+and the server sends the answer as `historical` on every registry entry
+(§4.4, WS_PROTOCOL.md §5.12a). The "Installed" group is not split.
+
+**The rule.** A family is historical when either holds:
+
+- it is **superseded**: a newer model of the same lab line covers the same
+  size segment. `SUPERSEDED_FAMILIES` lists these by hand, because whether a
+  newer release really covers a segment is a judgement. A newer model one
+  size class away does not count. On 2026-12-13 the list was `Nanbeige4.2-3B`
+  (by `Nanbeige4.3-3B`), `Ornith10-9B` (by `Ornith15-9B`), `Ornith10-35B-A3B`
+  (by `Ornith15-35B-A3B`), and `Qwen36-27B`, `Qwen36-35B-A3B`, `Qwen38-27B`
+  and `Qwen38-35B-A3B-Distill` (all by `Qwen4-35B-A3B`). `Qwen35-9B` and
+  `Qwen38-9B-Distill` stay modern (the 9B segment, an order of magnitude
+  smaller than Qwen4-35B-A3B), and so does `Qwen38-Flash-Next` (far bigger).
+- its base model was **released before `HISTORICAL_CUTOFF`**
+  (2026-02-01). On 2026-12-13 that caught `GPT-OSS-120B`, `GPT-OSS-20B`
+  (2025-08-04) and `Qwen3-Coder-Next-80B` (2026-01-30).
+
+That made 10 historical families of 30 on 2026-12-13 (Inkling-2-Mini,
+released 2026-11-17, is modern). The cutoff is a fixed date, so nothing turns
+historical on its own as time passes; only an edit to `_eras.py` (the cutoff,
+a date, or the superseded set) moves a family.
+
+**The release date table.** `FAMILY_RELEASE_DATES` maps every shipped family
+to the creation date of its *base model's* Hugging Face repo (`createdAt`
+from `https://huggingface.co/api/models/<repo>`), not the GGUF repo's, since
+a quantizer can publish weeks later. A comment above each row names the base
+repo. Two rows needed a judgement: `Gemma4-26B-A4B` takes the date of
+`google/gemma-4-26B-A4B-it` (2026-03-11), not of the QAT checkpoint its quants
+were made from (2026-04-29), which re-released the same model; the
+`Ornith10-*` GGUF repos name no base model, so they take ornith-ai's own
+`Ornith-1.0-9B` / `Ornith-1.0-35B` repos (2026-06-21).
+
+**Families the tables don't name.** A family with no date that is not
+superseded is modern: a user catalog family kodo does not ship, and every
+`custom_*` entry (`base_llm` is `""`). A user catalog file in a shipped
+family's directory is classified like that family, since the lookup is by
+`base_llm`.
+
+**Kept in step with the catalog.** `_validate_catalog` (§4.0) calls
+`validate_family_eras` at import: every shipped family must have a date, and
+every slug in either table must still be a shipped family. A missing date or
+a stale slug stops kodo from starting, with a message naming the slugs, the
+same way a stale thinking slug does (§4.5). So renaming a family directory
+means editing `_eras.py` in the same commit.
+
+**Classifying a new family** ([ADDING_A_LOCAL_LLM.md](ADDING_A_LOCAL_LLM.md)
+§5a): add its base model's date, and decide with the maintainer whether it
+supersedes an older family of the same lab line and size class; if so, add
+the older slug to `SUPERSEDED_FAMILIES`. Then update the pinned list in
+`test/test_local_registry_eras.py`.
+
+**In kodo-vsix** (`LocalLlmsSection.tsx`, `splitLlmCards` in
+`localLlmUtils.ts`) both sections use the same family grouping, model cards
+and collapsed/expanded state. One filter box and the RAM/VRAM "Show all"
+checkbox, both under the "Modern LLM quants" heading, apply to both sections,
+and each section has its own empty-state text. The historical section is
+hidden while no entry is historical. An entry without the field (a server
+older than it) is modern.
 
 ### 4.1 Install / pause / resume / uninstall
 
@@ -1750,7 +1816,9 @@ field kodo-vsix needs — `name`, `kind`, `description`, `repo_id`, `filename`,
 `path`, `url`, `installed`, `installed_path`, `base_llm`, `quant_author`,
 `quant_type`, `size_hint`, `gpu_tip`, `mac_tip`, `min_memory`, `memory`,
 `llm_author`, `license_name`, `license_url`, `llamacpp_version`,
-`context_window` — plus
+`context_window` — plus the derived `user_catalog` (§4.0) and `historical`
+(§4.0d: the entry's family is superseded or released before the cutoff, so
+kodo-vsix lists it under "Historical LLM quants"), plus
 top-level `llama_server_override_path`, `detected_vram_gb`,
 `detected_ram_gb`, and `thinking_families` (§4.5). `installed_path` is new: the absolute path to the
 installed file(s) (`LocalModelManager.get_model_path()` for
@@ -1787,8 +1855,9 @@ llama.cpp predates support for that model's architecture/quantization.
 that produced the base model, e.g. `"Alibaba Cloud"`).
 
 **Available-quants visibility filter.** Independent of the pre-launch gate
-below, the "Local Inference" tab's "Available local LLM quants" list
-(`LocalLlmsSection.tsx`) hides any entry with a red or yellow `ramWarning`
+below, the "Local Inference" tab's "Modern LLM quants" and "Historical LLM
+quants" lists (`LocalLlmsSection.tsx`, §4.0d; one list called "Available
+local LLM quants" before 2026-12-13) hide any entry with a red or yellow `ramWarning`
 (the same rule as above — `llamacppVersionWarning` is *not* checked here,
 this filter is scoped to RAM/VRAM only) unless the entry is already
 `installed`; installed entries always show, regardless of warning status.
@@ -1803,8 +1872,9 @@ by a new `showAllLocalLlmQuants: boolean` field on `UiSettings`
 the `base_llm` grouping live; a group left with zero visible entries is
 omitted entirely rather than shown with a "(0)" count.
 
-**Text filter boxes.** The "Available local LLM quants" list and the
-collapsible "Installed" group above it each have their own filter box. Both
+**Text filter boxes.** The quant lists ("Modern LLM quants" and "Historical
+LLM quants" share one box, under the modern heading) and the collapsible
+"Installed" group above them each have their own filter box. Both
 are UI-only: the query is Preact component state in `LocalLlmsSection.tsx`,
 never sent to the host, never persisted in `UiSettings`, and reset whenever
 the settings panel is reopened. A filter is inactive (everything shown)
@@ -1816,7 +1886,7 @@ substring of its displayed quant name (`description`, falling back to
 `base_llm` (the group title). A `base_llm` hit keeps every quant of that
 family, so "Gemma4" keeps all quants of both `Gemma4-26B-A4B` and
 `Gemma4-31B`. In the
-available list the text filter applies on top of the RAM/VRAM filter above
+two quant lists the text filter applies on top of the RAM/VRAM filter above
 and groups with no match are omitted. Surviving groups keep their
 collapsed/expanded state (collapsed by default) and stay togglable while
 filtering; each group header reads "(matched of total)", e.g. "(3 of 7)",

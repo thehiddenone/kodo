@@ -30,7 +30,9 @@ from kodo.llms.local import LocalModelError, LocalModelManager, ModelRecord
 from kodo.llms.local_registry import (
     BUILTIN_CATALOG_DIR,
     MTP_SIDECARS_FILENAME,
+    SUPERSEDED_FAMILIES,
     add_local_entry,
+    is_historical_family,
     user_catalog_dir,
 )
 from kodo.project import kodo_user_dir
@@ -830,6 +832,26 @@ async def test_registry_marks_exactly_the_entries_user_catalog_files_define(
     assert _entry(payload, _SHIPPED_FILE.stem)["user_catalog"] is True  # an override
     assert _entry(payload, _OTHER_SHIPPED_FILE.stem)["user_catalog"] is False
     assert _entry(payload, "file-model")["user_catalog"] is False  # custom_*, not a file
+
+
+async def test_registry_marks_every_entry_of_a_historical_family_historical(
+    ws: aiohttp.ClientWebSocketResponse, tmp_path: Path
+) -> None:
+    superseded = sorted(SUPERSEDED_FAMILIES)[0]
+    assert (BUILTIN_CATALOG_DIR / superseded).is_dir(), (
+        f"this test assumes the superseded family {superseded} ships in the catalog"
+    )
+    _write_user_catalog_file("My-Family", "my-model", _shipped_body())
+    _write_user_catalog_file(superseded, "my-superseded-model", _shipped_body())
+    payload = await _add_file(ws, tmp_path / "a.gguf")
+    registry = cast("list[dict[str, object]]", payload["local_registry"])
+
+    for entry in registry:
+        assert entry["historical"] is is_historical_family(str(entry["base_llm"])), entry["name"]
+    assert {entry["historical"] for entry in registry} == {True, False}
+    assert _entry(payload, "my-superseded-model")["historical"] is True  # follows the family
+    assert _entry(payload, "my-model")["historical"] is False  # a family kodo does not ship
+    assert _entry(payload, "file-model")["historical"] is False  # custom_*, no family
 
 
 async def test_remove_of_a_user_catalog_entry_deletes_its_file_and_its_download(

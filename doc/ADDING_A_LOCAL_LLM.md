@@ -25,6 +25,7 @@ bundles scripts for the GGUF and Hub reads.
 4. [Deriving each field](#4-deriving-each-field)
    - [4a. Standalone MTP heads](#4a-standalone-mtp-heads-mtp_sidecarsjson)
 5. [Thinking tiers](#5-thinking-tiers)
+   - [5a. Release date and superseded families](#5a-release-date-and-superseded-families-_eraspy)
 6. [The family README and the docs](#6-the-family-readme-and-the-docs)
 7. [Verifying](#7-verifying)
 8. [Traps](#8-traps)
@@ -41,6 +42,8 @@ bundles scripts for the GGUF and Hub reads.
   it: §4a below).
 - Thinking-tier wiring in `_thinking.py` (and possibly `_llama.py` and
   kodo-vsix), if the model has a usable thinking control (§5 below).
+- For a new family, its release date and a superseded decision in
+  `_eras.py` (§5a below). Required: kodo refuses to start without the date.
 - A new private knob only if the model needs one: its own
   `_knobs_<family>.py`, registered in `_knobs_table._ALL_KNOBS`.
 - Doc updates wherever families are enumerated (§6).
@@ -110,6 +113,9 @@ Settle these with the person making the change. Don't pick them silently:
   `knob_defaults`, when the card gives one (§4, `knob_defaults`). Quote the
   card's exact wording and whether the GGUF header's `general.sampling.*`
   keys agree.
+- **Whether the new family supersedes an older one** (§5a), which moves the
+  older family under "Historical LLM quants" in kodo-vsix. Name the older
+  families in the same lab line and size class, if any.
 - **Anything the facts leave open**: a model with no clear thinking
   mechanism, or a choice between quant repos.
 
@@ -362,7 +368,35 @@ families and their mechanics are in [LLM_REGISTRY.md](LLM_REGISTRY.md) §4.5.
 
 A thinking-table slug must match a shipped `base_llm`, or kodo refuses to
 start. That means renaming a family directory requires editing
-`_thinking.py` in the same commit.
+`_thinking.py` in the same commit, and `_eras.py` too (§5a), which holds
+the same check.
+
+## 5a. Release date and superseded families (`_eras.py`)
+
+kodo-vsix splits the catalog into "Modern LLM quants" and "Historical LLM
+quants" ([LLM_REGISTRY.md](LLM_REGISTRY.md) §4.0d). A new family needs two
+entries in `src/kodo/llms/local_registry/_eras.py`:
+
+- **A release date** in `FAMILY_RELEASE_DATES`: the creation date of the
+  *base model's* Hugging Face repo, not the GGUF repo's. Find the base repo
+  in the quant repo's `cardData.base_model` (or the family README) and read
+  `createdAt` from `curl -s https://huggingface.co/api/models/<base repo>`.
+  Put the base repo in a comment above the date. When the card names no base
+  model, use the lab's own source-weights repo and say so in the comment
+  (the `Ornith10-*` rows). A shipped family without a date stops kodo from
+  starting.
+- **A superseded decision.** If the new family covers the same size segment
+  as an older family of the same lab line, add the *older* slug to
+  `SUPERSEDED_FAMILIES` (§3: ask the maintainer). A newer model one size
+  class away does not supersede: Qwen4-35B-A3B replaced the 27B and 35B Qwen
+  3.x families but not the 9B ones.
+
+Then update the pinned list in
+`test_the_catalog_has_exactly_the_expected_historical_families_today`
+(`test/test_local_registry_eras.py`) when the set of historical families
+changed. The cutoff is a fixed date, so no family turns historical on its
+own as time passes: only an edit to `_eras.py` (the cutoff, a date, or
+the superseded set) moves one.
 
 ## 6. The family README and the docs
 
@@ -465,7 +499,8 @@ Each of these has cost a real change before:
 - **The quantizer's build is not the pin.** See `llamacpp_version` in §4.
 - **Renaming a shipped `name` deletes users' downloads** at their next start
   (§4 above, [LLM_REGISTRY.md](LLM_REGISTRY.md) §4.1b). Renaming a family
-  directory also breaks startup until `_thinking.py` follows (§5).
+  directory also breaks startup until `_thinking.py` and `_eras.py` follow
+  (§5, §5a).
 - **Quant repos of one model can embed different chat templates.** The
   converter takes `tokenizer_config.json`'s `chat_template`, and a lab can
   fix `chat_template.jinja` without updating it. bartowski's Ornith 1.5 122B

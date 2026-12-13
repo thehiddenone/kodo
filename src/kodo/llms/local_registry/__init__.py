@@ -54,6 +54,8 @@ Submodules:
     ``_types`` — :class:`LocalLLMEntry`, :class:`LlmProfile`.
     ``_thinking`` — the Qwen-reasoning-budget / GPT-OSS-reasoning-effort
         thinking-tier families.
+    ``_eras`` — which families are modern and which historical (release
+        dates, superseded families, the cutoff). No in-package dependencies.
     ``_reserved`` — the launch args kodo owns and a profile may never set.
     ``_knobs_shared`` — the knobs every llama-server entry offers, plus the
         base args every Default profile starts from.
@@ -115,6 +117,13 @@ from ._entries import (
     remove_local_entry,
     set_llama_server_override_path,
     stale_mtp_sidecar_model_ids,
+)
+from ._eras import (
+    FAMILY_RELEASE_DATES,
+    HISTORICAL_CUTOFF,
+    SUPERSEDED_FAMILIES,
+    is_historical_family,
+    validate_family_eras,
 )
 from ._io import parse_llama_args, parse_llama_args_text
 from ._knobs import (
@@ -179,7 +188,9 @@ __all__ = [
     "BASE_LLM_PATTERN",
     "BUILTIN_CATALOG_DIR",
     "ENTRY_NAME_PATTERN",
+    "FAMILY_RELEASE_DATES",
     "GPT_OSS_REASONING_EFFORT_FAMILY",
+    "HISTORICAL_CUTOFF",
     "INKLING_REASONING_EFFORT_FAMILY",
     "KNOBS_BY_ID",
     "MTP_DRAFT_MODEL_FLAG",
@@ -196,6 +207,7 @@ __all__ = [
     "RESERVED_LLAMA_ARGS",
     "RESERVED_REASONING_CAP_ARGS",
     "SHARED_KNOBS",
+    "SUPERSEDED_FAMILIES",
     "UNLIMITED_THINKING_TIER",
     "KnobKind",
     "KnobOption",
@@ -220,6 +232,7 @@ __all__ = [
     "get_mtp_sidecars",
     "get_profiles",
     "get_selected_mtp_sidecar",
+    "is_historical_family",
     "knob_owned_flags",
     "knob_selection_args",
     "load_mtp_sidecars_file",
@@ -251,6 +264,7 @@ __all__ = [
     "user_catalog_dir",
     "user_catalog_entry_names",
     "user_catalog_entry_path",
+    "validate_family_eras",
     "validate_knobs",
     "write_user_catalog_entry",
     "write_user_mtp_sidecars",
