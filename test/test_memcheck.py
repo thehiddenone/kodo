@@ -412,6 +412,20 @@ def test_launches_catalog_defaults_with_overrides_on_top(
     assert _flag(overridden, "--cache-type-v") == "q4_0"
 
 
+def test_launches_one_slot_like_kodo_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """kodo launches with ``--parallel 1``; four default slots would inflate compute."""
+    fake = _FakeLlama(tmp_path, monkeypatch, _CLI_LOG)
+
+    assert main(["fake-model", "--ctx-size", "131072"]) == 0
+
+    assert _flag(fake.argv, "--parallel") == "1"
+    assert "-np" not in fake.argv
+    _, err = capsys.readouterr()
+    assert "--parallel 1" in err
+
+
 def test_probe_measures_unfitted_at_full_verbosity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

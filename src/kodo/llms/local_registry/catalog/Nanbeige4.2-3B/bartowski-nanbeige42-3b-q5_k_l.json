@@ -1,0 +1,35 @@
+{
+  "description": "Nanbeige 4.2 3B Q5_K_L by bartowski",
+  "repo_id": "bartowski/Nanbeige_Nanbeige4.2-3B-GGUF",
+  "filename": "Nanbeige_Nanbeige4.2-3B-Q5_K_L.gguf",
+  "quant_author": "bartowski",
+  "quant_type": "Q5_K_L",
+  "size_hint": "3.39 GB",
+  "llm_author": "Nanbeige",
+  "license_name": "Apache License 2.0",
+  "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+  "gpu_tip": "~17GB total at 128K context. The ~12.5GB KV cache doesn't shrink with the weights, so the 64K context option (~10GB total) saves far more than dropping a rung, and fits it on a 12GB GPU (e.g. RTX 3060) entirely. A 16GB GPU plus DDR5 system RAM covers the 128K default with a little layer offloading.",
+  "mac_tip": "Needs ~17GB — fits a 24GB MacBook Pro (M4, M4 Pro, M5, or M5 Pro); at 64K context (~10GB) a 16GB MacBook Pro.",
+  "context_window": 262144,
+  "llamacpp_version": 13044,
+  "min_memory": 24,
+  "memory": 24,
+  "mtp_supported": false,
+  "knobs": [
+    "kv-cache",
+    "tail-culling",
+    "temperature",
+    "gpu-layers",
+    "cpu-moe",
+    "nucleus-sampling",
+    "context-nanbeige42-3b"
+  ],
+  "knob_defaults": {
+    "tail-culling": "none",
+    "temperature": "t10",
+    "nucleus-sampling": "k20-p095"
+  },
+  "base_llama_args": {
+    "--override-kv": "tokenizer.ggml.metaspace.prepend_scheme=str:first"
+  }
+}

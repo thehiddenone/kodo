@@ -194,6 +194,10 @@ message.
   count recurrent/linear-attention layers (`head_count_kv = 0`) as about 0.
   Multiply by `<arch>.num_loops` for a looped model (§8). Large vocabularies
   also grow the compute buffer: Nanbeige's 166K vocabulary takes ~3 GB at 128K.
+  **Update 2026-12-13:** that ~3 GB was measured with llama-server's automatic
+  4 slots, because `kodo-memcheck` didn't add the `--parallel 1` every real
+  kodo launch has. At one slot it is ~0.9 GB with a q8_0 cache (0.4 GB with
+  f16), so budget about 1 GB of compute for such a vocabulary at 128K.
   Sparse-attention layers can carry a second, indexer cache as well: for
   `qwen4exp`'s QSA, llama.cpp stores a raw and a pooled
   `attention.indexer.key_length` key per cell per layer
@@ -208,7 +212,10 @@ message.
   When the quant is installed on a unified-memory Mac, measure instead of
   estimating: `kodo-memcheck <entry> --ctx-size 131072` prints the total in
   the same GB unit ([MEMCHECK.md](MEMCHECK.md)). Pass `--cache-type-k/-v` when
-  the entry's `kv-cache` default isn't the one you're sizing for.
+  the entry's `kv-cache` default isn't the one you're sizing for. Since
+  2026-12-13 memcheck adds `--parallel 1` when the args set no slot count,
+  as kodo's own launch does. Totals measured before then include a 4-slot
+  compute buffer and read high.
 - **`gpu_tip` / `mac_tip`**: copy the voice of the existing entries
   ([LLM_REGISTRY.md](LLM_REGISTRY.md) §4). `gpu_tip` pairs a modest 8-16 GB
   GPU with DDR5 system RAM and names the offload style: expert offload for
@@ -478,11 +485,24 @@ Each of these has cost a real change before:
   so the 33B ships bartowski's (`catalog/Nanbeige4.3-33B/README.md`). When
   the base `tokenizer.json` uses a Metaspace pre-tokenizer, compare this key
   across candidate repos.
+  **Update 2026-12-13:** converters write the key only since b11819
+  (#23343, 2026-10-22), so every GGUF converted earlier lacks it, such as all
+  of bartowski's Nanbeige4.2-3B quants. When switching repos isn't wanted
+  (it purges every user's download), the remedy is an `--override-kv` in
+  the entry files' `base_llama_args`:
+  `{"--override-kv": "tokenizer.ggml.metaspace.prepend_scheme=str:first"}`.
+  llama.cpp applies a `str` override even when the key is missing. Check the
+  result with llama-server's `/tokenize` endpoint (`with_pieces`), since
+  `llama-tokenize` ignores `--override-kv`. A user-defined profile replaces
+  the Default profile's args, so profiles created before the change don't
+  get the override (`catalog/Nanbeige4.2-3B/README.md`).
 - **Looped architectures multiply the KV cache.** A header with
   `<arch>.num_loops > 1` (Nanbeige 4.x's `nanbeige`) runs its physical layers
   that many times, and llama.cpp keeps a separate KV slot per loop. The cache
   is `block_count × num_loops` layers' worth: Nanbeige4.3-3B's 4.4 GB Q8_0
   needs 20 GB at 128K. Measure with `kodo-memcheck` when you can.
+  **Update 2026-12-13:** 17.9 GB, not 20. The 20 GB came from memcheck's
+  4-slot launch (§4, `min_memory`); the KV share (12.5 GB) was right.
 - **Truncated templates.** kodo's own header reader cuts strings at 2000
   characters, so read the full `tokenizer.chat_template` with a tool that
   doesn't (§2).

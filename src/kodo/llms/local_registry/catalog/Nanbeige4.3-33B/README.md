@@ -24,6 +24,13 @@ can't override an entry's tokenizer metadata without a new mechanism. All
 eight shipped bartowski quants carry `prepend_scheme = first`, checked
 2026-12-13.
 
+**Update 2026-12-13:** the sentence above about overriding tokenizer metadata
+was wrong. A catalog file's `base_llama_args` can carry `--override-kv
+tokenizer.ggml.metaspace.prepend_scheme=str:first`, and llama.cpp applies a
+`str` override even when the GGUF lacks the key. Nanbeige4.2-3B now ships
+exactly that (`../Nanbeige4.2-3B/README.md`). The choice of bartowski stands:
+its files carry the key, so they need no override.
+
 **Architecture: `llama`**, read off the GGUF header of all eight shipped
 quants (2026-12-13). Plain Llama (`LlamaForCausalLM`), **not** the looped
 `nanbeige` architecture the 3B uses: 52 layers, 56 query / 8 KV heads of
@@ -34,6 +41,19 @@ default q8_0 cache and ~28 GB at f16 (the BF16 entry's default). Totals are
 compute, scaled from the 3B's measured 3.0 GB compute buffer at 128K, which is
 dominated by the shared 166K vocabulary. Every entry's total at 128K is
 therefore file size + ~18 GB (BF16: + ~31 GB).
+
+**Update 2026-12-13:** the 3B's 3.0 GB compute figure, and so the ~3.5 GB
+scaled from it, was measured with llama-server's automatic 4 slots:
+`kodo-memcheck` didn't add the `--parallel 1` kodo's real launch adds. With
+that fixed, the 3B's compute at 128K is 0.88 GB with a q8_0 cache and 0.37 GB
+with f16 (`../Nanbeige4.3-3B/README.md`). Scaled the same way (x3.5/3.0), the
+33B's compute comes to ~1.1 GB at q8_0 and ~0.5 GB at f16. The KV figures
+are unchanged (14.8 GB q8_0, 27.9 GB f16 at 128K), so every entry's total at
+128K is now file size + ~16 GB (BF16: + ~28.5 GB): Q8_0 ~51, Q6_K ~45,
+Q5_K_M ~41, Q4_K_M ~37, IQ3_M ~34, Q3_K_M ~32, Q2_K ~29 and BF16 ~95 GB.
+IQ3_M's `min_memory` drops from 48 to 36, in line with Q3_K_M at the same
+total before; every other tier stays. Still estimates: no 33B quant was
+loaded.
 
 **Context: native 524288, launched at 128K by default** (maintainer's choice,
 2026-12-13). `context_window` is the header's `llama.context_length`, which

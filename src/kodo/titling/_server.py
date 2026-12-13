@@ -101,8 +101,9 @@ _log = logging.getLogger(__name__)
 # panel's "General" section (housekeeper_llm.get/.set, doc/WS_PROTOCOL.md
 # §7.6f). Every entry is a small instruction-tuned GGUF suitable for the same
 # CPU-only, low-context titling/greeting workload (see _LLAMA_ARGS below) —
-# swapping between them changes which model file is loaded and the per-task
-# sampling temperatures that file wants, never the launch args or port.
+# swapping between them changes which model file is loaded, the per-task
+# sampling temperatures that file wants and any per-file fix it needs
+# (``extra_llama_args``), never the shared launch args or port.
 # ---------------------------------------------------------------------------
 
 
@@ -133,6 +134,13 @@ class HousekeeperLlmOption:
     temperature always beats the server's launch default — while
     ``--min-p``/``--top-p`` still apply on top and are what keep a high
     temperature from going incoherent.
+
+    ``extra_llama_args`` are appended to the shared ``_LLAMA_ARGS`` when *this*
+    model's server is launched, as flat argv elements (flag, value, ...). They
+    exist for a GGUF that needs a per-file fix, such as an ``--override-kv``
+    for tokenizer metadata its converter didn't write. A titler process that
+    is already running under the same ``model_id`` is adopted as is, so a
+    changed value takes effect only once that process restarts.
     """
 
     repo_id: str
@@ -143,6 +151,7 @@ class HousekeeperLlmOption:
     title_temp: float = 0.3
     project_name_temp: float = 0.3
     greeting_temp: float = 1.2
+    extra_llama_args: tuple[str, ...] = ()
 
 
 HOUSEKEEPER_LLM_OPTIONS: dict[str, HousekeeperLlmOption] = {
@@ -219,6 +228,12 @@ HOUSEKEEPER_LLM_OPTIONS: dict[str, HousekeeperLlmOption] = {
         filename="Nanbeige_Nanbeige4.2-3B-Q4_K_L.gguf",
         model_id="nanbeige42-3b-titler",
         display_name="Nanbeige4.2 3B",
+        # bartowski's conversion predates llama.cpp writing the tokenizer's
+        # Metaspace prepend_scheme (b11819), so without this every chat prompt
+        # gets a stray space after each special token and the wrong role
+        # tokens (llama.cpp honors the key from b12751). See
+        # catalog/Nanbeige4.2-3B/README.md in kodo.llms.local_registry.
+        extra_llama_args=("--override-kv", "tokenizer.ggml.metaspace.prepend_scheme=str:first"),
         description=(
             "Nanbeige's Nanbeige4.2, 3B parameters. Another compact option sized "
             "like Qwen2.5 3B, from a different model family with its own phrasing "
@@ -579,11 +594,29 @@ class TitlerServer:
     chat model's server.
     """
 
-    def __init__(self, executable: Path, model_path: Path, kodo_dir: Path, model_id: str) -> None:
+    def __init__(
+        self,
+        executable: Path,
+        model_path: Path,
+        kodo_dir: Path,
+        model_id: str,
+        extra_llama_args: tuple[str, ...] = (),
+    ) -> None:
+        """Bind the process manager to one model; nothing is launched yet.
+
+        Args:
+            executable (Path): The ``llama-server`` binary.
+            model_path (Path): The GGUF to serve.
+            kodo_dir (Path): User-level ``~/.kodo`` directory (logs go under it).
+            model_id (str): The :class:`HousekeeperLlmOption` id being served.
+            extra_llama_args (tuple[str, ...]): That option's
+                ``extra_llama_args``, appended after the shared launch args.
+        """
         self.__executable = executable
         self.__model_path = model_path
         self.__kodo_dir = kodo_dir
         self.__model_id = model_id
+        self.__extra_llama_args = extra_llama_args
         self.__pid: int | None = None
         self.__port = _PORT
 
@@ -687,6 +720,7 @@ class TitlerServer:
             str(self.__port),
         ]
         cmd.extend(_LLAMA_ARGS)
+        cmd.extend(self.__extra_llama_args)
         return cmd
 
     async def __wait_ready(self, startup_log: Path) -> None:
@@ -968,7 +1002,15 @@ async def start_titling(kodo_dir: Path, housekeeper_llm_id: str | None = None) -
                 )
                 return
 
-            server = TitlerServer(install.executable, model_path, kodo_dir, run_option.model_id)
+            # run_option, not option: when a ready fallback is served instead,
+            # its own extra args apply, never the requested model's.
+            server = TitlerServer(
+                install.executable,
+                model_path,
+                kodo_dir,
+                run_option.model_id,
+                run_option.extra_llama_args,
+            )
             running = _find_running()
             if running is not None and running.model_id == run_option.model_id:
                 _log.info(

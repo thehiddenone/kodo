@@ -34,6 +34,23 @@ smaller rung. The KV cache knob's default q8_0 is one of the KV types the card
 lists for every quant. Its q4_0 option is not one of the types the QAT runs
 targeted.
 
+**Update 2026-12-13:** the measurement above overstated the compute buffer.
+`kodo-memcheck` launched without `--parallel 1`, which kodo adds to every
+real launch (`_with_default_parallel` in `_profiles.py`), so llama-server
+reserved its automatic 4 slots and a compute buffer about 3.4x larger. Found
+while fixing Nanbeige4.2-3B (`../Nanbeige4.2-3B/README.md`), where a direct
+`--parallel 1` load gave smaller numbers. memcheck now adds `--parallel 1`
+when the resolved args set no slot count. Re-measured the same way (Mac,
+b13171, `-c` and `-ctk/-ctv` given explicitly): at 128K, weights 4226 MiB, KV
+11968 MiB, compute 877 MiB, **17.9 GB total** (17071 MiB) with a q8_0
+cache, and 28.4 GB with f16 (compute 373 MiB). At 64K with q8_0 it is
+11.2 GB. memcheck prints these rounded up, as 18.0, 28.5 and 11.3. The KV
+cache is unchanged; only compute shrank, from 3003 to 877 MiB. The derived totals are
+now file size + ~13.5 GB at q8_0 (BF16: + ~24 GB at f16), so the tips read
+Q8_0 ~18, Q6_K ~17, Q4_K_M ~16 and BF16 ~32 GB. Every `min_memory`/`memory`
+tier stays the same (24/24, BF16 36/48): none of the totals crosses a tier
+boundary.
+
 **Context: native 524288, launched at 128K by default** (maintainer's choice,
 2026-12-13). `context_window` is the header's `nanbeige.context_length`,
 matching `config.json`'s `max_position_embeddings`. kodo's base

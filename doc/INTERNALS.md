@@ -841,6 +841,18 @@ always overrides
 server without one), while `--min-p`/`--top-p` are *not* overridden per
 request and are what keep a hot setting like `1.5` from going incoherent.
 
+**Per-option launch args** (added 2026-12-13). An option may declare
+`extra_llama_args` (a flat `tuple[str, ...]`, default empty), appended after
+the shared `_LLAMA_ARGS` when *its* server launches. `start_titling` passes
+the args of the option that actually runs (`run_option`), so a ready fallback
+launches with its own args, never the requested model's. Only
+`nanbeige42-3b-titler` uses it: bartowski's Nanbeige4.2 GGUF lacks
+`tokenizer.ggml.metaspace.prepend_scheme`, so the option appends `--override-kv
+tokenizer.ggml.metaspace.prepend_scheme=str:first`
+(`catalog/Nanbeige4.2-3B/README.md` in `kodo.llms.local_registry`). A titler
+process adopted across a kodo restart keeps the argv it was started with
+until it is relaunched.
+
 This whole dedicated-llama-server design replaced (2026-07-18) the previous
 design: an in-process `transformers`/`torch` encoder-decoder
 (`Falconsai/text_summarization`, a tiny extractive T5) called directly via

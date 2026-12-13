@@ -9,7 +9,8 @@
 Loads ``ENTRY`` (a local-registry entry name, which names LLM + quant) in
 llama-server with the entry's *catalog-default* launch flags — its base args
 plus each knob's catalog default, ignoring the user's stored knob picks and
-profiles — with the command-line overrides layered on top. It reads the
+profiles, plus the ``--parallel 1`` kodo's own launch adds — with the
+command-line overrides layered on top. It reads the
 buffers llama-server allocated from its log, stops it, and prints the total
 to stdout as decimal GB with one decimal place, rounded up: the same unit as a
 catalog entry's ``min_memory``/``memory``. Details go to stderr.
@@ -36,10 +37,11 @@ from pathlib import Path
 import psutil  # type: ignore[import-untyped]
 
 from kodo.llms import (
+    LaunchChoice,
     LocalLLMEntry,
     get_llama_server_override_path,
     get_local_registry,
-    knob_selection_args,
+    resolve_default_profile_args,
 )
 from kodo.llms.llamacpp import find_installed, find_installed_model_path
 from kodo.project import kodo_user_dir
@@ -126,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    llama_args = _launch_args(entry, args)
+    llama_args = _launch_args(kodo_dir, entry, args)
     print(f"model:   {entry.name}", file=sys.stderr)
     try:
         projected = _project(
@@ -182,10 +184,16 @@ def _resolve_executable(kodo_dir: Path) -> Path:
     return install.executable
 
 
-def _launch_args(entry: LocalLLMEntry, args: argparse.Namespace) -> dict[str, str]:
-    """The entry's catalog-default flags with the command-line overrides on top."""
-    llama_args = dict(entry.base_llama_args)
-    llama_args.update(knob_selection_args(entry.knobs, {}, entry.knob_defaults))
+def _launch_args(kodo_dir: Path, entry: LocalLLMEntry, args: argparse.Namespace) -> dict[str, str]:
+    """The entry's catalog-default flags with the command-line overrides on top.
+
+    Resolved exactly like kodo's own Default-profile launch, with an empty knob
+    choice instead of the user's stored one, so it includes the ``--parallel 1``
+    kodo adds when the args set no slot count. Without it llama-server reserves
+    four slots, and the compute buffer comes out several times larger than at a
+    real launch.
+    """
+    llama_args = resolve_default_profile_args(kodo_dir, entry, LaunchChoice())
     if args.ctx_size is not None:
         llama_args.pop("-c", None)
         llama_args["--ctx-size"] = str(args.ctx_size)

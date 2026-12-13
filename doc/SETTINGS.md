@@ -306,7 +306,7 @@ own `llama-server` on the newly selected model.
 | `"qwen25-3b-titler"` | Qwen2.5 3B (Alibaba) — lighter/faster than the 4B, smaller download and memory footprint. |
 | `"qwen35-4b-titler"` | Qwen3.5 4B (Alibaba) — the largest option; best title/greeting nuance, biggest download. |
 | `"phi4-mini-titler"` | Phi-4 mini 3.8B (Microsoft) — a compact, cost-effective reasoner. |
-| `"nanbeige42-3b-titler"` | Nanbeige4.2 3B (Nanbeige) — another compact option, a different model family. |
+| `"nanbeige42-3b-titler"` | Nanbeige4.2 3B (Nanbeige) — another compact option, a different model family. Launches with a tokenizer `--override-kv` its GGUF needs (since 2026-12-13), which takes effect on llama.cpp b12751 or newer. |
 
 ```json
 { "housekeeper_llm": "minicpm5-2b-titler" }

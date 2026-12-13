@@ -1183,6 +1183,14 @@ The file body (format owned by `_catalog_files.py`):
 - `base_llama_args` (optional, usually absent) is layered **over**
   `BASE_LLAMA_ARGS`, the same rule `custom_*` entries follow, so an entry
   cannot lose `--jinja` by forgetting to repeat it.
+  **Update 2026-12-13:** the first shipped files to set it are the five
+  `Nanbeige4.2-3B` entries, with `{"--override-kv":
+  "tokenizer.ggml.metaspace.prepend_scheme=str:first"}`: their GGUFs predate
+  llama.cpp writing that tokenizer key, and without it every chat prompt is
+  mis-tokenized. A knob writing the same flag would replace the value (knob
+  args win), so none of the knobs those entries offer writes `--override-kv`
+  (`test/test_local_registry_nanbeige42_tokenizer.py`). See the family
+  README.
 - Each file must pass the same per-entry checks the shipped catalog always
   had (`validate_catalog_entry`): a legal knob set (§4.6), `mtp_supported`
   agreeing with the knobs that offer the built-in MTP layers (§4.6), and every
@@ -2325,6 +2333,16 @@ explicit `--ctx-size`) / `512k` (native, no args). There are two knobs only
 because their descriptions quote different cache sizes.
 `test/test_local_registry_nanbeige_context.py` pins them.
 
+**Update 2026-12-13 (`context-nanbeige42-3b`):** Nanbeige4.2-3B, the same
+looped architecture with a native 262144, had no context knob, so its
+default launch reserved a 256K cache (about 47 GB, about 52 GB in total,
+since its entries also defaulted to an f16 cache). It now has its own knob, defaulting to `128k`,
+with `64k` and `256k` (native, named "Native (256K)", no args). It can't
+reuse `context-nanbeige43-3b`, whose native option is 512K. It writes no
+`--override-kv`, which matters doubly here: the family's entries carry a
+tokenizer `--override-kv` in their `base_llama_args` that a knob writing the
+flag would replace. The same test pins it.
+
 **MTP (Multi-Token Prediction) speculative decoding** is one knob shared
 across every family that has it, `spec-decoding-mtp`
 (`MTP_SPEC_DECODE_KNOB`, defined once in `_knobs_mtp.py`) — unlike the YaRN
@@ -2676,6 +2694,14 @@ agentic row, so every entry ships `{"tail-culling": "none", "temperature":
 "t10", "nucleus-sampling": "k20-p095"}`, plus `kv-cache: f16` on BF16. The
 3B's GGUF header embeds the chat row (`general.sampling.temp = 0.6`); the
 33B's has no sampling keys. See the family READMEs.
+
+**Update 2026-12-13 (Nanbeige4.2-3B):** a tenth family ships the same
+recipe. The 4.2 card's table gives temperatures only (1.0 agentic, 0.6
+chat), and its snippet, `generation_config.json` and GGUF header carry
+0.6 / 0.95 / 20. Like the 4.3 families, every entry ships `{"tail-culling":
+"none", "temperature": "t10", "nucleus-sampling": "k20-p095"}`. The four
+quantized entries also lose the `kv-cache: f16` default they had carried
+against the convention above; only BF16 keeps it. See the family README.
 
 Because selections are stored sparsely (§4.6), changing a `knob_defaults`
 value in a later release reaches every user who never deliberately moved that

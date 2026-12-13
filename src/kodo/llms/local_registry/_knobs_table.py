@@ -27,7 +27,11 @@ from ._knobs import LlamaKnob
 from ._knobs_k2_horizon import K2_HORIZON_CONTEXT_KNOB
 from ._knobs_laguna import LAGUNA_CONTEXT_KNOB
 from ._knobs_mtp import MTP_SPEC_DECODE_KNOB
-from ._knobs_nanbeige import NANBEIGE43_3B_CONTEXT_KNOB, NANBEIGE43_33B_CONTEXT_KNOB
+from ._knobs_nanbeige import (
+    NANBEIGE42_3B_CONTEXT_KNOB,
+    NANBEIGE43_3B_CONTEXT_KNOB,
+    NANBEIGE43_33B_CONTEXT_KNOB,
+)
 from ._knobs_qwen import QWEN4EXP_CONTEXT_KNOB, QWEN_CONTEXT_KNOB, QWEN_MOE_CONTEXT_KNOB
 from ._knobs_qwen4 import QWEN4_CONTEXT_KNOB
 from ._knobs_shared import SHARED_KNOBS
@@ -44,6 +48,7 @@ _ALL_KNOBS: tuple[LlamaKnob, ...] = SHARED_KNOBS + (
     QWEN4_CONTEXT_KNOB,
     NANBEIGE43_3B_CONTEXT_KNOB,
     NANBEIGE43_33B_CONTEXT_KNOB,
+    NANBEIGE42_3B_CONTEXT_KNOB,
     MTP_SPEC_DECODE_KNOB,
 )
 

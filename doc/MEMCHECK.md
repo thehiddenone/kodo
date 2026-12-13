@@ -61,10 +61,12 @@ little high. There's no output-buffer row, so `output` reads 0.
 ## What gets launched
 
 The launch flags are the entry's **catalog defaults**: its base args plus
-each knob's catalog default (`knob_defaults`, else the knob's own default).
-The user's stored knob picks and user-defined profiles are ignored on purpose
-so the result is reproducible and describes what the catalog ships. The
-command-line overrides go on top:
+each knob's catalog default (`knob_defaults`, else the knob's own default),
+plus `--parallel 1` when neither sets `--parallel`/`-np`. They are resolved
+by the same `resolve_default_profile_args` kodo's own launch uses, with an
+empty knob choice. The user's stored knob picks and user-defined profiles are
+ignored on purpose so the result is reproducible and describes what the
+catalog ships. The command-line overrides go on top:
 
 | Option | Effect |
 | --- | --- |
@@ -75,6 +77,14 @@ command-line overrides go on top:
 A stale rope flag from the catalog default stays in place when only
 `--ctx-size` is overridden. That's harmless, because rope scaling doesn't
 affect memory.
+
+**Update 2026-12-13:** until this date the launch had no `--parallel 1`, so
+llama-server reserved its automatic 4 slots, which kodo never launches
+with. The KV cache was unaffected (the slots share one unified cache), but
+the compute buffer came out several times larger: 3003 MiB instead of
+877 MiB for Nanbeige4.3-3B Q8_0 at 128K, 20.2 GB instead of 17.9 GB in
+total. Figures measured before then read high; re-measure before relying on
+one.
 
 The probe adds two flags of its own:
 

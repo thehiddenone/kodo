@@ -328,6 +328,66 @@ async def test_greeting_and_project_name_ride_the_started_server(env: _Env) -> N
 
 
 # ---------------------------------------------------------------------------
+# Per-option launch args
+# ---------------------------------------------------------------------------
+
+_PREPEND_OVERRIDE = ("--override-kv", "tokenizer.ggml.metaspace.prepend_scheme=str:first")
+_OPTIONS_WITH_EXTRA_ARGS = tuple(
+    sorted(k for k, option in HOUSEKEEPER_LLM_OPTIONS.items() if option.extra_llama_args)
+)
+_OPTIONS_WITHOUT_EXTRA_ARGS = tuple(
+    sorted(k for k, option in HOUSEKEEPER_LLM_OPTIONS.items() if not option.extra_llama_args)
+)
+
+
+def test_nanbeige42_titler_overrides_its_tokenizer_prepend_scheme() -> None:
+    """bartowski's Nanbeige4.2 GGUF lacks the key, so its launch must supply it."""
+    option = HOUSEKEEPER_LLM_OPTIONS["nanbeige42-3b-titler"]
+    assert option.extra_llama_args == _PREPEND_OVERRIDE
+
+
+@pytest.mark.parametrize("model_id", _OPTIONS_WITH_EXTRA_ARGS)
+async def test_an_option_s_extra_args_end_its_launch_command(env: _Env, model_id: str) -> None:
+    env.models.ready = {model_id}
+
+    await _start(env, model_id)
+
+    extra = list(HOUSEKEEPER_LLM_OPTIONS[model_id].extra_llama_args)
+    assert env.processes.commands[-1][-len(extra) :] == extra
+
+
+@pytest.mark.parametrize("model_id", _OPTIONS_WITHOUT_EXTRA_ARGS)
+async def test_an_option_without_extra_args_gets_no_override(env: _Env, model_id: str) -> None:
+    env.models.ready = {model_id}
+
+    await _start(env, model_id)
+
+    assert "--override-kv" not in env.processes.commands[-1]
+
+
+async def test_a_fallback_launches_with_its_own_extra_args_not_the_requested_ones(
+    env: _Env,
+) -> None:
+    assert _OPTIONS_WITH_EXTRA_ARGS and _OPTIONS_WITHOUT_EXTRA_ARGS, (
+        "this test needs one housekeeper option with extra_llama_args and one without"
+    )
+    with_args = _OPTIONS_WITH_EXTRA_ARGS[0]
+    plain = _OPTIONS_WITHOUT_EXTRA_ARGS[0]
+
+    # The requested option isn't downloaded: the ready one with extra args serves.
+    env.models.ready = {with_args}
+    await _start(env, plain)
+    extra = list(HOUSEKEEPER_LLM_OPTIONS[with_args].extra_llama_args)
+    assert env.processes.commands[-1][-len(extra) :] == extra
+    await stop_titling()
+
+    # And the other way round: a plain fallback never inherits the requested option's args.
+    env.models.ready = {plain}
+    await _start(env, with_args)
+    assert "--override-kv" not in env.processes.commands[-1]
+
+
+# ---------------------------------------------------------------------------
 # Health check
 # ---------------------------------------------------------------------------
 
