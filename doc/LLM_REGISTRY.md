@@ -1477,13 +1477,28 @@ Changing a list is a code change:
 
 | tier | who | publishers |
 |---|---|---|
-| `top` | labs that train the models and publish their own GGUFs, plus llama.cpp's own conversions | Qwen, ornith-ai, ggml-org, google, mistralai, microsoft, ibm-granite, LiquidAI, nvidia, allenai, HuggingFaceTB, tiiuae, zai-org, poolside, NousResearch |
-| `known` | established quantizers that republish many labs' models | unsloth, bartowski, huihui-ai, lmstudio-community, mradermacher, MaziyarPanahi, QuantFactory, second-state |
+| `top` | labs that train the models and publish their own GGUFs, plus llama.cpp's own conversions | Qwen, ornith-ai, ggml-org, google, mistralai, microsoft, ibm-granite, LiquidAI, nvidia, allenai, HuggingFaceTB, tiiuae, zai-org, poolside, NousResearch, Nanbeige, thinkingmachines, openbmb, tencent, inclusionAI, arcee-ai, JetBrains, speakleash, IFM, LGAI-EXAONE, InternScience, internlm, XHToken, Zyphra, sarvamai, CohereLabs, stepfun-ai, Aleph-Alpha, RecursiveSI, baichuan-inc, meta-models, facebook, skt, ServiceNow-AI, ai21labs, EleutherAI, SupraLabs, deepseek-ai, moonshotai, MiniMaxAI, openai, baidu, XiaomiMiMo, meituan-longcat, Amazon-FMR, nex-agi, upstage, Kwaipilot, kakaocorp, naver-hyperclovax, swiss-ai, utter-project, trillionlabs, Motif-Technologies, RWKV, apple, amd, meta-llama |
+| `known` | established quantizers that republish many labs' models | unsloth, bartowski, huihui-ai, lmstudio-community, mradermacher, MaziyarPanahi, QuantFactory, second-state, empero-ai, prism-ml, jinaai, aisingapore, 0xSero, Abiray, aimeri, alphaZimuth, antirez, AtomicChat, audio-cpp, Baekpica, Blackfrost-AI, bottlecapai, ciruai, cstr, cvgro, cyankiwi, DavidAU, ddh0, dealignai, DeepBeepMeep, DevQuasar, Felladrin, FINAL-Bench, gbuzhf, gguf-org, goldhub, handy-computer, Hikari07jp, hotdogs, iapp, ilintar, Jackrong, jakeatx, kaitchup, kingjones777, litert-community, llmfan46, lm-kit, Lucebox, ManniX-ITA, mlx-community, molbal, mudler, Myric, NANI-Nithin, nerkyor, OBLITERATUS, oracomputing, orcarouter, OS-Software, peculiar-ragdoll, philbert440, pottokao, prithivMLmods, ProCreations, PrunaAI, qvac, RadixArk, ReadyArt, realrebelai, RedHatAI, Rumiii, sahilchachra, saidutta69, sakamakismile, SC117, spiritfather, SZLHOLDINGS, t8star, TheDrummer, Thox-ai, vantagewithai, vultr, WaveCut, weareapexcreators, webbrain-one, WhiskyAKM, YTan2000 |
 | `other` | everyone else | — |
 
-Some labs publish no GGUFs themselves (meta-llama, deepseek-ai, openai,
-moonshotai and MiniMaxAI each had 0 GGUF repos when the lists were drawn up),
-so their models reach the list only through repackagers.
+The search returns GGUF repos only, so being on the `top` list matters only
+for labs that publish GGUFs themselves. Some listed labs publish none (in the
+2026-12-13 survey, deepseek-ai, moonshotai, MiniMaxAI, openai, baidu,
+thinkingmachines and 15 others had 0 GGUF repos). They stay listed so that
+any GGUF they publish later ranks with the labs' own; until then their
+models reach the list only through repackagers. `empero-ai` sits in `known`
+although it fine-tunes rather than repackages: its GGUFs back two shipped
+catalog families (the Qwen38 distills). `prism-ml` (Ternary-Bonsai),
+`jinaai` (mostly embedding and reranker GGUFs) and `aisingapore` (SEA-LION,
+fine-tunes of other labs' models) are in `known` for the same reason: each
+publishes GGUFs but isn't clearly a lab training its own models. The rest
+of `known` came from a 2026-12-13 survey. It lists every account that
+published new quants or fine-tunes (in any format, not only GGUF) in at least
+five of the six 30-day windows before that date, and whose surveyed repos
+total at least 10,000 downloads. Accounts whose recent uploads are mostly
+MLX, AWQ, FP8 or LiteRT (mlx-community, cyankiwi, RedHatAI, litert-community,
+…) are listed even though the GGUF-only search rarely returns their repos. A
+lab that passes this rule still goes in `top`, not `known` (EleutherAI, SupraLabs).
 
 **Rows.** Each result carries `publisher_tier`, downloads, likes, `gated`,
 `last_modified`, and the `base_model:`/`license:` tag values. `in_catalog`
