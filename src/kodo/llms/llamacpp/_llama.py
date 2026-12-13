@@ -78,11 +78,13 @@ _NO_COMPRESSION_HEADERS = {"Accept-Encoding": "identity"}
 # sends its tier slug under — the field name the model's own Jinja template
 # reads. Muse Glimmer's template reads ``reasoning_strength``; llama.cpp does
 # not translate ``reasoning_effort`` onto it, so the wrong name is silently
-# ignored and the model stays at its template default.
+# ignored and the model stays at its template default. Inkling 2 Mini's reads
+# ``reasoning_effort`` and maps each tier slug onto its own 0.0..0.99 scale.
 _TIER_TEMPLATE_KWARG: dict[str, str] = {
     "gpt_oss_reasoning_effort": "reasoning_effort",
     "qwen4exp_reasoning_effort": "reasoning_effort",
     "qwen4_reasoning_effort": "reasoning_effort",
+    "inkling_reasoning_effort": "reasoning_effort",
     "muse_glimmer_reasoning_strength": "reasoning_strength",
 }
 
@@ -113,8 +115,8 @@ def _build_thinking_extra_body(
         LOCAL_INFERENCE.md §2a) — except ``UNLIMITED_THINKING_TIER``, which
         sends ``thinking_budget_tokens: -1`` and ``None`` here (no
         ``max_tokens`` at all). Families with no numeric budget (GPT-OSS,
-        Qwen3.8-Flash-Next, Qwen4-35B-A3B, Muse Glimmer) or no thinking family
-        at all get the flat ``_DEFAULT_MAX_TOKENS``.
+        Qwen3.8-Flash-Next, Qwen4-35B-A3B, Inkling 2 Mini, Muse Glimmer) or no
+        thinking family at all get the flat ``_DEFAULT_MAX_TOKENS``.
     """
     family = local_thinking_family(base_llm)
     if family is None:
@@ -148,7 +150,7 @@ def _build_thinking_extra_body(
 
     # The template-argument families (gpt_oss_reasoning_effort,
     # qwen4exp_reasoning_effort, qwen4_reasoning_effort,
-    # muse_glimmer_reasoning_strength) — the tier
+    # inkling_reasoning_effort, muse_glimmer_reasoning_strength) — the tier
     # slug IS the wire value in all of them, and none has a numeric budget to
     # size max_tokens against. They stay separate families because their tier
     # vocabularies differ (GPT-OSS tops out at "high", Qwen3.8-Flash-Next at

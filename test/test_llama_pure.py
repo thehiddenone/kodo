@@ -1193,6 +1193,41 @@ def test_build_thinking_extra_body_rejects_flash_nexts_medium_for_qwen4() -> Non
     assert extra_body == {"chat_template_kwargs": {"reasoning_effort": "high"}}
 
 
+def test_build_thinking_extra_body_inkling_sends_reasoning_effort() -> None:
+    """Inkling 2 Mini rides ``reasoning_effort`` with its own ladder, default 'high'."""
+    from kodo.llms.llamacpp._llama import _DEFAULT_MAX_TOKENS, _build_thinking_extra_body
+
+    extra_body, max_tokens = _build_thinking_extra_body("Inkling-2-Mini", override_tier="max")
+    assert extra_body == {"chat_template_kwargs": {"reasoning_effort": "max"}}
+    assert max_tokens == _DEFAULT_MAX_TOKENS
+    extra_body, _ = _build_thinking_extra_body("Inkling-2-Mini")
+    assert extra_body == {"chat_template_kwargs": {"reasoning_effort": "high"}}
+
+
+def test_build_thinking_extra_body_inkling_sends_each_tier_as_is() -> None:
+    """Every tier slug is the template's own effort name, with nothing alongside it:
+    the template never reads ``enable_thinking``."""
+    from kodo.llms import INKLING_REASONING_EFFORT_FAMILY, local_thinking_tiers
+    from kodo.llms.llamacpp._llama import _build_thinking_extra_body
+
+    for base_llm in INKLING_REASONING_EFFORT_FAMILY:
+        for tier in local_thinking_tiers(base_llm):
+            extra_body, _ = _build_thinking_extra_body(base_llm, override_tier=tier)
+            assert extra_body == {"chat_template_kwargs": {"reasoning_effort": tier}}, tier
+
+
+@pytest.mark.parametrize("stale_tier", ["off", "xhigh", "unlimited"])
+def test_build_thinking_extra_body_rejects_other_families_tiers_for_inkling(
+    stale_tier: str,
+) -> None:
+    """A tier Inkling's ladder lacks (left over from a model switch) falls back to its
+    default instead of reaching the template."""
+    from kodo.llms.llamacpp._llama import _build_thinking_extra_body
+
+    extra_body, _ = _build_thinking_extra_body("Inkling-2-Mini", override_tier=stale_tier)
+    assert extra_body == {"chat_template_kwargs": {"reasoning_effort": "high"}}
+
+
 def test_build_thinking_extra_body_handles_every_tier_of_every_family(tmp_path: Path) -> None:
     """Every shipped model with a thinking family must be buildable for every one of
     its tiers — guards a new family added to ``_thinking.py`` but never taught to

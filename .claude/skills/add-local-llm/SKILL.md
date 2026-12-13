@@ -132,7 +132,8 @@ file names the head picker. List rejected heads, and why, in the README.
 
 Apply guide §5. If the model needs a **new** template-argument family, the
 guide's five-item list spans two repos. The kodo-vsix half is in
-`../kodo-vsix` (`src/llm-registry-types.ts`, `src/webview/ModeControls.tsx`).
+`../kodo-vsix` (`src/llm-registry-types.ts`, and the tier tables in
+`src/webview/sessionParamLabels.ts`; `ModeControls.tsx` only imports them).
 
 ## 6. README and docs
 

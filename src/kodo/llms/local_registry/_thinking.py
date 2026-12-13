@@ -7,6 +7,7 @@ from __future__ import annotations
 
 __all__ = [
     "GPT_OSS_REASONING_EFFORT_FAMILY",
+    "INKLING_REASONING_EFFORT_FAMILY",
     "MUSE_GLIMMER_REASONING_STRENGTH_FAMILY",
     "QWEN4EXP_REASONING_EFFORT_FAMILY",
     "QWEN4_REASONING_EFFORT_FAMILY",
@@ -85,6 +86,23 @@ QWEN4EXP_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Qwen38-Flash-Next
 QWEN4_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Qwen4-35B-A3B"})
 
 #: base_llm values that take a per-request nested
+#: ``chat_template_kwargs.reasoning_effort`` of ``"low"|"medium"|"high"|"max"``.
+#: The same field name as the other reasoning-*effort* families but its own
+#: vocabulary and default: Inkling 2 Mini's template maps ``none``/``minimal``/
+#: ``low``/``medium``/``high``/``xhigh``/``max`` onto a number (0.0 .. 0.99,
+#: rendered as a "Thinking effort level" system line) and raises on any other
+#: string. kodo offers four of them: ``none``/``minimal`` are left out because
+#: the card says the minimum doesn't fully disable reasoning, and ``xhigh`` is
+#: left out because it renders the same 0.99 as ``max``, which llama.cpp's
+#: capability probe keeps as the canonical name. GPT-OSS's ladder lacks the
+#: 0.99 level and defaults to ``medium``; this template's own default is
+#: ``high`` (0.9). The template never reads ``enable_thinking``, so there is no
+#: ``off`` special case. Not the budget family: ``--reasoning-budget`` re-arms
+#: on each of the several thinking blocks this model emits
+#: (ggml-org/llama.cpp#32836). No launch-time CLI flags.
+INKLING_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Inkling-2-Mini"})
+
+#: base_llm values that take a per-request nested
 #: ``chat_template_kwargs.reasoning_strength`` of
 #: ``"low"|"medium"|"high"|"xhigh"``. The same per-request template-argument
 #: mechanism as the two reasoning-*effort* families, but under a different
@@ -118,6 +136,7 @@ _QWEN4EXP_TIERS: tuple[str, ...] = ("low", "medium", "xhigh")
 QWEN4_THINKING_OFF_TIER = "off"
 _QWEN4_TIERS: tuple[str, ...] = (QWEN4_THINKING_OFF_TIER, "low", "high", "xhigh")
 _MUSE_GLIMMER_TIERS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
+_INKLING_TIERS: tuple[str, ...] = ("low", "medium", "high", "max")
 
 #: Per-base_llm token budget for each finite Qwen-family tier — every tier but
 #: :data:`UNLIMITED_THINKING_TIER`, which has no budget and is deliberately
@@ -297,6 +316,9 @@ _QWEN4_DEFAULT_TIER = "high"
 #: Muse Glimmer's chat template defaults ``reasoning_strength`` to ``high``
 #: when the field is absent, so kodo starts where the model does.
 _MUSE_GLIMMER_DEFAULT_TIER = "high"
+#: Inkling 2 Mini's chat template defaults ``reasoning_effort`` to 0.9 (its
+#: ``high``) when the field is absent, so kodo starts where the model does.
+_INKLING_DEFAULT_TIER = "high"
 
 #: Injected before the end-of-thinking tag whenever a finite Qwen-family
 #: budget is exhausted (``--reasoning-budget-message``).
@@ -328,8 +350,8 @@ def local_thinking_family(base_llm: str) -> str | None:
     Returns:
         str | None: ``"qwen_reasoning_budget"``,
         ``"gpt_oss_reasoning_effort"``, ``"qwen4exp_reasoning_effort"``,
-        ``"qwen4_reasoning_effort"``, ``"muse_glimmer_reasoning_strength"``,
-        or ``None`` (includes every
+        ``"qwen4_reasoning_effort"``, ``"inkling_reasoning_effort"``,
+        ``"muse_glimmer_reasoning_strength"``, or ``None`` (includes every
         ``custom_*`` entry, whose ``base_llm`` is always ``""``).
     """
     if base_llm in QWEN_REASONING_BUDGET_FAMILY:
@@ -340,6 +362,8 @@ def local_thinking_family(base_llm: str) -> str | None:
         return "qwen4exp_reasoning_effort"
     if base_llm in QWEN4_REASONING_EFFORT_FAMILY:
         return "qwen4_reasoning_effort"
+    if base_llm in INKLING_REASONING_EFFORT_FAMILY:
+        return "inkling_reasoning_effort"
     if base_llm in MUSE_GLIMMER_REASONING_STRENGTH_FAMILY:
         return "muse_glimmer_reasoning_strength"
     return None
@@ -363,6 +387,8 @@ def local_thinking_tiers(base_llm: str) -> tuple[str, ...]:
         return _QWEN4EXP_TIERS
     if family == "qwen4_reasoning_effort":
         return _QWEN4_TIERS
+    if family == "inkling_reasoning_effort":
+        return _INKLING_TIERS
     if family == "muse_glimmer_reasoning_strength":
         return _MUSE_GLIMMER_TIERS
     return ()
@@ -377,7 +403,8 @@ def local_thinking_default_tier(base_llm: str) -> str:
     Returns:
         str: ``"high"`` for the Qwen reasoning-budget family, ``"medium"``
         for GPT-OSS, ``"xhigh"`` for Qwen3.8-Flash-Next, ``"high"`` for
-        Qwen4-35B-A3B and for Muse Glimmer, or ``""`` if *base_llm* has no thinking family.
+        Qwen4-35B-A3B, Inkling 2 Mini and Muse Glimmer, or ``""`` if *base_llm*
+        has no thinking family.
     """
     family = local_thinking_family(base_llm)
     if family == "gpt_oss_reasoning_effort":
@@ -386,6 +413,8 @@ def local_thinking_default_tier(base_llm: str) -> str:
         return _QWEN4EXP_DEFAULT_TIER
     if family == "qwen4_reasoning_effort":
         return _QWEN4_DEFAULT_TIER
+    if family == "inkling_reasoning_effort":
+        return _INKLING_DEFAULT_TIER
     if family == "muse_glimmer_reasoning_strength":
         return _MUSE_GLIMMER_DEFAULT_TIER
     if family == "qwen_reasoning_budget":

@@ -1899,8 +1899,10 @@ Each card also shows a ⚠ warning icon to the left of the pin/favorite star whe
 
 Some `base_llm` families support a controllable "thinking budget" — how much
 of the model's reasoning/`<think>` output llama-server is allowed to produce
-before it must answer. Four mechanisms exist, keyed off `base_llm` (never
-`entry.name`, so every quant of a base model shares one setting):
+before it must answer. Six mechanisms exist (the count said four until
+2026-12-13, already stale after `qwen4_reasoning_effort` landed), keyed off
+`base_llm` (never `entry.name`, so every quant of a base model shares one
+setting):
 
 - **`qwen_reasoning_budget`** (6 tiers: `minimal`, `low`, `medium`, `high`,
   `huge`, `unlimited`) — `Qwen36-27B`, `Qwen36-35B-A3B`, `Qwen35-9B`,
@@ -1977,6 +1979,22 @@ before it must answer. Four mechanisms exist, keyed off `base_llm` (never
   ggml-org/llama.cpp#33743, fix PR #33760 open). So for `off`,
   `_build_thinking_extra_body` sends `{"reasoning_effort": "off",
   "enable_thinking": false}`, which works before and after the fix.
+
+- **`inkling_reasoning_effort`** (4 tiers: `low`, `medium`, `high`, `max`) —
+  `Inkling-2-Mini` (`INKLING_REASONING_EFFORT_FAMILY`, 2026-12-13). The same
+  nested `chat_template_kwargs: {"reasoning_effort": "<tier>"}` per request,
+  no launch-time flags, `_DEFAULT_MAX_TOKENS`. Inkling's template maps
+  `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` onto a 0.0..0.99
+  "Thinking effort level" and raises on any other string. kodo offers four:
+  `none`/`minimal` are left out because the card says the minimum doesn't
+  disable reasoning, and `xhigh` because it renders the same 0.99 as `max`,
+  the name llama.cpp's capability probe keeps as canonical. Default `high`
+  (0.9), the template's own fallback, which is why it can't join
+  `gpt_oss_reasoning_effort` (default `medium`, no 0.99 level). The template
+  never reads `enable_thinking`, so no tier needs an extra field. It is not in
+  the budget family because `--reasoning-budget` re-arms on each of the
+  several thinking blocks this model emits (ggml-org/llama.cpp#32836). See
+  `catalog/Inkling-2-Mini/README.md`.
 
 - **`muse_glimmer_reasoning_strength`** (4 tiers: `low`, `medium`, `high`,
   `xhigh`) — `MuseGlimmer-30B` (`MUSE_GLIMMER_REASONING_STRENGTH_FAMILY`).
@@ -2343,6 +2361,19 @@ reuse `context-nanbeige43-3b`, whose native option is 512K. It writes no
 tokenizer `--override-kv` in their `base_llama_args` that a knob writing the
 flag would replace. The same test pins it.
 
+**`context-inkling2` caps a 1M native context at 256K** (`_knobs_inkling.py`,
+2026-12-13). Inkling 2 Mini's GGUF records `inkling2_loop.context_length =
+1048576`. It is a looped MoE whose middle 12 layers run three times, and
+llama.cpp keeps a KV slot per pass: 48 slots, but only 8 full-attention (the
+other 40 are a fixed 1024-token sliding window). So the cache is small (about
+4.7 GB at 256K, 18.4 GB at 1M, q8_0), but llama.cpp's compute buffer also grows
+to ~9 GiB at 1M. The maintainer chose **256K as the default** (`256k`,
+`--ctx-size 262144`), with `64k`, `128k` and `512k` as explicit `--ctx-size`
+options and `1m` (native, no args). 256K is within the 256K-ceiling test, so no
+exemption. No option needs YaRN, so the knob is absent from
+`context_knob_architectures()`. The family's memory totals are quoted at 256K.
+`test/test_local_registry_inkling_context.py` pins it.
+
 **MTP (Multi-Token Prediction) speculative decoding** is one knob shared
 across every family that has it, `spec-decoding-mtp`
 (`MTP_SPEC_DECODE_KNOB`, defined once in `_knobs_mtp.py`) — unlike the YaRN
@@ -2403,7 +2434,10 @@ each and no standalone heads, checked 2026-10-11), K2-Horizon-32B (no
 `k2-horizon.nextn_predict_layers` in any of its eight quants and no
 standalone heads, checked 2026-10-11), Nanbeige4.3-3B and Nanbeige4.3-33B (no
 `nextn_predict_layers` in any of their four and eight quants, no standalone
-heads, checked 2026-12-13), and Qwen38-Flash-Next (its quant
+heads, checked 2026-12-13), Inkling-2-Mini (no `inkling2_loop.nextn_predict_layers`
+in any of its ten quants, checked 2026-12-13; the repo's DSpark drafters are
+`dflash` block drafters that need `--spec-type draft-dspark`, not MTP heads),
+and Qwen38-Flash-Next (its quant
 GGUFs have no `nextn_predict_layers` — the head ships only as the repo's
 `MTP/` standalone files, which since 2026-10-04 reach it through the head
 picker, §4.0a).
@@ -2702,6 +2736,14 @@ chat), and its snippet, `generation_config.json` and GGUF header carry
 "none", "temperature": "t10", "nucleus-sampling": "k20-p095"}`. The four
 quantized entries also lose the `kv-cache: f16` default they had carried
 against the convention above; only BF16 keeps it. See the family README.
+
+**Update 2026-12-13 (Inkling-2-Mini):** an eleventh family ships sampling
+defaults, and the first to use `p100`. unsloth's `Mainline_Support/README.md`
+recommends "temperature 1.0 with no truncation (top-p 1.0, top-k off, min-p
+0)", and the GGUF's `general.sampling.*` keys and the base
+`generation_config.json` agree (the base card itself is silent). Every entry
+ships `{"tail-culling": "none", "temperature": "t10", "nucleus-sampling":
+"p100"}` (`--top-k 0 --top-p 1.00 --min-p 0.0`). See the family README.
 
 Because selections are stored sparsely (§4.6), changing a `knob_defaults`
 value in a later release reaches every user who never deliberately moved that

@@ -192,7 +192,10 @@ message.
   layer that has KV, `n_head_kv × (key_len + value_len) × bytes_per_element ×
   context`. Use the MLA latent (`kv_lora_rank + rope dim`) where present, and
   count recurrent/linear-attention layers (`head_count_kv = 0`) as about 0.
-  Multiply by `<arch>.num_loops` for a looped model (§8). Large vocabularies
+  Multiply by `<arch>.num_loops` for a looped model (§8), or, for a model
+  that loops only a core (`loop.start`/`loop.end`/`loop.count`, Inkling 2
+  Mini), count `block_count + (loop.count - 1) × (loop.end - loop.start)`
+  slots and size each by its own attention type (§8). Large vocabularies
   also grow the compute buffer: Nanbeige's 166K vocabulary takes ~3 GB at 128K.
   **Update 2026-12-13:** that ~3 GB was measured with llama-server's automatic
   4 slots, because `kodo-memcheck` didn't add the `--parallel 1` every real
@@ -333,7 +336,12 @@ families and their mechanics are in [LLM_REGISTRY.md](LLM_REGISTRY.md) §4.5.
      `test/test_llama_pure.py` walks every shipped tiered model);
   5. kodo-vsix: `THINKING_FAMILIES` in `src/llm-registry-types.ts` and the
      tier description table in `src/webview/ModeControls.tsx`. An older VSIX
-     coerces the unknown family to "no thinking mode".
+     coerces the unknown family to "no thinking mode". **Update 2026-12-13:**
+     the tables now live in `src/webview/sessionParamLabels.ts`: a
+     `_<FAMILY>_THINKING_DESC` table plus its row in `_THINKING_DESC`, which
+     `tsc` checks for completeness (`ModeControls.tsx` only imports them).
+     Each description's head ("Thinking: Max.") is the tier's display name,
+     and that name must have a glyph in `THINKING_GLYPH`.
 - **An `off` level in the effort vocabulary.** llama-server always passes
   `enable_thinking=true` to the template unless the request sets it, so a
   template that cross-checks the two (Qwen4's raises "Conflicting thinking
@@ -341,6 +349,15 @@ families and their mechanics are in [LLM_REGISTRY.md](LLM_REGISTRY.md) §4.5.
   (ggml-org/llama.cpp#33743). The `off` tier must also send
   `enable_thinking: false`; see `QWEN4_THINKING_OFF_TIER` in
   `_build_thinking_extra_body`.
+- **Aliased effort levels.** A template can map two names to one level
+  (Inkling 2 Mini's `xhigh` and `max` both render 0.99). llama.cpp's
+  capability probe (`common/jinja/caps.cpp`) treats levels that render the
+  same as aliases and keeps the highest name, so offer the canonical one.
+  Both still reach the template through `chat_template_kwargs`.
+- **Multiple thinking blocks defeat the budget family.** `--reasoning-budget`
+  re-arms on each new thinking block (ggml-org/llama.cpp#32836), so a model
+  that emits several per turn (Inkling 2 Mini) never stops thinking under a
+  budget. Use its effort kwarg instead.
 - **No usable mechanism**: no family. Say so in the README.
 
 A thinking-table slug must match a shipped `base_llm`, or kodo refuses to
@@ -469,7 +486,22 @@ Each of these has cost a real change before:
   Qwen4-35B-A3B's updated MTP layer into each quant's first shard three days
   after upload. Read the headers from the files as they are now (the
   per-file `lastCommit` in the Hub tree API shows the date), and say in the
-  README that older downloads differ.
+  README that older downloads differ. **Update 2026-12-13:** a rewrite can
+  also change the **architecture**. unsloth replaced every root quant of
+  `unsloth/Inkling-2-Mini-GGUF` on 2026-11-23, moving from its fork's
+  `inkling2` layout to mainline's `inkling2_loop`, and left a sub-folder
+  README saying the root files are the fork layout. Trust the header of the
+  file at the path you ship, not a README.
+- **Metal can push attention onto the CPU.** Metal's `supports_op` rejects a
+  `FLASH_ATTN_EXT` with an attention bias, and a quantized V cache (kodo's
+  q8_0 default) forces flash attention on, so such a model's attention runs
+  on the CPU on a Mac. Inkling 2 Mini generates ~3x slower at 8K and ~7x at
+  32K until ggml-org/llama.cpp#32808 lands, and an f16 cache doesn't help.
+  Search the model's issues for Metal reports, and say so in the `mac_tip`.
+- **Drafter GGUFs are not quants or MTP heads.** DSpark/DFlash block
+  drafters (`general.architecture = dflash`) need `--spec-type draft-dspark`,
+  which kodo has no knob for. `hf_quants.py` lists them apart since
+  2026-12-13; before that they showed up among the quants.
 - **An empty string tool argument can break the parser.** Before b13044
   (ggml-org/llama.cpp#33772), the `qwen3-coder` parser let an empty string
   parameter (`<parameter=x>\n</parameter>`) swallow the next one. kodo's
@@ -503,6 +535,13 @@ Each of these has cost a real change before:
   needs 20 GB at 128K. Measure with `kodo-memcheck` when you can.
   **Update 2026-12-13:** 17.9 GB, not 20. The 20 GB came from memcheck's
   4-slot launch (§4, `min_memory`); the KV share (12.5 GB) was right.
+  **Update 2026-12-13:** that formula holds only when every layer loops. A
+  model that loops a core (`<arch>.loop.start`/`loop.end`/`loop.count`,
+  Inkling 2 Mini's `inkling2_loop`) keeps `block_count + (loop.count - 1) ×
+  (loop.end - loop.start)` slots (24 + 2 × 12 = 48 there,
+  `src/models/inkling2-loop.cpp`), and each extra pass copies its layer's
+  attention type. Only 8 of Inkling's 48 are full-attention; the rest are
+  fixed-size sliding-window slots.
 - **Truncated templates.** kodo's own header reader cuts strings at 2000
   characters, so read the full `tokenizer.chat_template` with a tool that
   doesn't (§2).

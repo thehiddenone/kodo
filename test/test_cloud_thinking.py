@@ -11,6 +11,8 @@ only assert that someone typed the same thing twice.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from kodo.llms import (
     CLOUD_THINKING_FAMILIES,
     cloud_thinking_default_tier,
@@ -18,6 +20,7 @@ from kodo.llms import (
     cloud_thinking_tiers,
     get_cloud_registry,
     get_cloud_vendor_module,
+    get_local_registry,
     local_thinking_family,
 )
 from kodo.llms.local_registry._thinking import (
@@ -95,8 +98,12 @@ def test_family_slugs_are_unique_per_vendor() -> None:
     assert len(set(slugs)) == len(slugs)
 
 
-def test_cloud_family_slugs_never_collide_with_local_ones() -> None:
-    local_slugs = {"qwen_reasoning_budget", "gpt_oss_reasoning_effort"}
+def test_cloud_family_slugs_never_collide_with_local_ones(tmp_path: Path) -> None:
+    """Every local family a shipped entry uses, read off the registry."""
+    local_slugs = {
+        local_thinking_family(entry.base_llm) for entry in get_local_registry(tmp_path).values()
+    } - {None}
+    assert "qwen_reasoning_budget" in local_slugs
     assert {e.family for e in CLOUD_THINKING_FAMILIES.values()} & local_slugs == set()
 
 

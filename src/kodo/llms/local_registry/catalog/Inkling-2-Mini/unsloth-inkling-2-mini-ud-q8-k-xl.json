@@ -1,0 +1,32 @@
+{
+  "description": "Inkling 2 Mini UD-Q8_K_XL by Unsloth",
+  "repo_id": "unsloth/Inkling-2-Mini-GGUF",
+  "filename": "Inkling-2-Mini-UD-Q8_K_XL.gguf",
+  "quant_author": "Unsloth",
+  "quant_type": "UD-Q8_K_XL",
+  "size_hint": "22.9 GB",
+  "llm_author": "Thinking Machines Lab",
+  "license_name": "Apache License 2.0",
+  "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+  "gpu_tip": "~31GB total at 256K context (the default; ~28GB at 128K) — Unsloth's reference rung, mostly BF16 outside the native NVFP4 experts. An 8GB GPU (e.g. RTX 4060) plus a 32GB DDR5 kit covers it — only 8 of 128 experts (~3.4B parameters) are active per token, so llama.cpp's MoE expert offloading costs little speed.",
+  "mac_tip": "Needs ~31GB — fits a 48GB MacBook Pro (M4 Pro/Max or M5 Pro/Max) comfortably; a 36GB M4 Max/M5 Max is tight. On Apple Silicon, generation runs ~3x slower at 8K of context and ~7x slower at 32K (measured on an M3 Ultra) until llama.cpp #32808 lands: Metal can't run this model's attention bias yet, so its global attention falls back to the CPU.",
+  "context_window": 1048576,
+  "llamacpp_version": 13141,
+  "min_memory": 32,
+  "memory": 48,
+  "mtp_supported": false,
+  "knobs": [
+    "kv-cache",
+    "tail-culling",
+    "temperature",
+    "gpu-layers",
+    "cpu-moe",
+    "nucleus-sampling",
+    "context-inkling2"
+  ],
+  "knob_defaults": {
+    "tail-culling": "none",
+    "temperature": "t10",
+    "nucleus-sampling": "p100"
+  }
+}

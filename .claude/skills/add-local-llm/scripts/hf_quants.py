@@ -13,8 +13,10 @@ are listed separately, and so are standalone MTP heads (any file under an
 ``MTP/`` folder, or named ``mtp-*``/``mtp_*``, wherever it sits) — none of
 them are quants. Heads whose name says ``shared`` are flagged: they borrow
 the target model's tensors and can't be used (confirm with
-``gguf_header.py --tensors``; the name is only a hint). Set HF_TOKEN for
-gated repos.
+``gguf_header.py --tensors``; the name is only a hint). Separate speculative
+drafters (DSpark/DFlash block drafters, under a ``dspark/``/``dflash/``
+folder or named ``dspark-*``/``dflash-*``) are listed apart too: they are
+neither quants nor MTP heads. Set HF_TOKEN for gated repos.
 """
 
 from __future__ import annotations
@@ -32,6 +34,12 @@ _SHARD = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 def _is_mtp_head(path: str) -> bool:
     parts = path.lower().split("/")
     return "mtp" in parts[:-1] or parts[-1].startswith(("mtp-", "mtp_"))
+
+
+def _is_drafter(path: str) -> bool:
+    parts = path.lower().split("/")
+    prefixes = ("dspark", "dflash")
+    return any(p in prefixes for p in parts[:-1]) or parts[-1].startswith(prefixes)
 
 
 def _get(url: str) -> object:
@@ -77,6 +85,7 @@ def main() -> None:
     shards: dict[str, list[str]] = defaultdict(list)
     other: list[str] = []
     heads: list[str] = []
+    drafters: list[str] = []
     for item in tree:
         path = item.get("path", "")
         if item.get("type") != "file" or not path.endswith(".gguf"):
@@ -85,6 +94,9 @@ def main() -> None:
         if _is_mtp_head(path):
             flag = "  [shared: unusable]" if "shared" in base_name else ""
             heads.append(f"{path}  {item.get('size', 0) / 1e9:.2f} GB{flag}")
+            continue
+        if _is_drafter(path):
+            drafters.append(f"{path}  {item.get('size', 0) / 1e9:.2f} GB")
             continue
         if base_name.startswith("mmproj") or "imatrix" in base_name:
             other.append(f"{path}  {item.get('size', 0) / 1e9:.2f} GB")
@@ -100,6 +112,10 @@ def main() -> None:
     if heads:
         print("\nstandalone MTP heads (never quants; candidates for mtp_sidecars.json):")
         for line in heads:
+            print("  " + line)
+    if drafters:
+        print("\nseparate drafters (never quants, not MTP heads; read their headers):")
+        for line in drafters:
             print("  " + line)
     if other:
         print("\nnot quants (projectors / imatrix):")
