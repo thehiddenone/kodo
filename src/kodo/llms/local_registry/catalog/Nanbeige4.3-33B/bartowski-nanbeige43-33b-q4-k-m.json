@@ -1,0 +1,32 @@
+{
+  "description": "Nanbeige 4.3 33B Q4_K_M by bartowski",
+  "repo_id": "bartowski/Nanbeige_Nanbeige4.3-33B-GGUF",
+  "filename": "Nanbeige_Nanbeige4.3-33B-Q4_K_M.gguf",
+  "quant_author": "bartowski",
+  "quant_type": "Q4_K_M",
+  "size_hint": "20.8 GB",
+  "llm_author": "Nanbeige",
+  "license_name": "Apache License 2.0",
+  "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+  "gpu_tip": "~39GB total at 128K context, and the rung bartowski recommends as the general-purpose default. An 8GB GPU (e.g. RTX 3060 Ti) plus a 48GB DDR5 kit is enough, with llama.cpp's layer offloading filling in the gap.",
+  "mac_tip": "Needs ~39GB — fits a 48GB MacBook Pro (M4 Pro/Max or M5 Pro/Max) comfortably.",
+  "context_window": 524288,
+  "llamacpp_version": 13044,
+  "min_memory": 48,
+  "memory": 48,
+  "mtp_supported": false,
+  "knobs": [
+    "kv-cache",
+    "tail-culling",
+    "temperature",
+    "gpu-layers",
+    "cpu-moe",
+    "nucleus-sampling",
+    "context-nanbeige43-33b"
+  ],
+  "knob_defaults": {
+    "tail-culling": "none",
+    "temperature": "t10",
+    "nucleus-sampling": "k20-p095"
+  }
+}

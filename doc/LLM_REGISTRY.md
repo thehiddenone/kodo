@@ -1898,7 +1898,8 @@ before it must answer. Four mechanisms exist, keyed off `base_llm` (never
   `huge`, `unlimited`) — `Qwen36-27B`, `Qwen36-35B-A3B`, `Qwen35-9B`,
   `Gemma4-26B-A4B`, `Gemma4-31B`, `Ornith15-122B`, `Ornith15-35B-A3B`, `Ornith15-9B`,
   `Ornith10-35B-A3B`, `Ornith10-9B`, `Qwen38-27B`,
-  `Laguna-S-2.1`, `Laguna-XS-2.1`, `Nanbeige4.2-3B`, `Nemotron35-30B-A3B`,
+  `Laguna-S-2.1`, `Laguna-XS-2.1`, `Nanbeige4.2-3B`, `Nanbeige4.3-3B`,
+  `Nanbeige4.3-33B`, `Nemotron35-30B-A3B`,
   `Ling-3.0-Flash`, `Granite-4.2-30B`, `Granite-4.2-8B`, `Qwen38-9B-Distill`,
   `Qwen38-35B-A3B-Distill`
   (`QWEN_REASONING_BUDGET_FAMILY` in `kodo/llms/local_registry/`; notably
@@ -2313,6 +2314,17 @@ maintainer chose the **native 1M as the default** (`1m`, no args), with
 256K-ceiling test exempts it by name (`_KNOBS_ALLOWED_ABOVE_CEILING`, with
 the reason). The family's memory totals are therefore quoted at 1M.
 
+**`context-nanbeige43-3b` and `context-nanbeige43-33b` cap like K2-Horizon**
+(`_knobs_nanbeige.py`, 2026-12-13). Both Nanbeige 4.3 sizes record a native
+524288 (`nanbeige.context_length` / `llama.context_length`), and both keep
+a full GQA cache on every layer. The looped 3B caches 44 layers (22 physical
+layers x `num_loops = 2`, each loop with its own KV slot): about 12.5 GB at
+128K at q8_0, measured with `kodo-memcheck`. The 33B's 52 layers come to
+about 15 GB. Each knob offers `64k` / `128k` (default) / `256k` (all
+explicit `--ctx-size`) / `512k` (native, no args). There are two knobs only
+because their descriptions quote different cache sizes.
+`test/test_local_registry_nanbeige_context.py` pins them.
+
 **MTP (Multi-Token Prediction) speculative decoding** is one knob shared
 across every family that has it, `spec-decoding-mtp`
 (`MTP_SPEC_DECODE_KNOB`, defined once in `_knobs_mtp.py`) — unlike the YaRN
@@ -2371,7 +2383,9 @@ in the underlying weights, or unverifiable), Granite-4.2-30B and
 Granite-4.2-8B (no `granite.nextn_predict_layers` in any of their eight quants
 each and no standalone heads, checked 2026-10-11), K2-Horizon-32B (no
 `k2-horizon.nextn_predict_layers` in any of its eight quants and no
-standalone heads, checked 2026-10-11), and Qwen38-Flash-Next (its quant
+standalone heads, checked 2026-10-11), Nanbeige4.3-3B and Nanbeige4.3-33B (no
+`nextn_predict_layers` in any of their four and eight quants, no standalone
+heads, checked 2026-12-13), and Qwen38-Flash-Next (its quant
 GGUFs have no `nextn_predict_layers` — the head ships only as the repo's
 `MTP/` standalone files, which since 2026-10-04 reach it through the head
 picker, §4.0a).
@@ -2653,6 +2667,15 @@ top_k 20 / min_p 0, and the GGUF's `general.sampling.*` keys agree, so every
 `Qwen4-35B-A3B` entry ships `{"tail-culling": "none", "temperature": "t10",
 "nucleus-sampling": "k20-p095"}`, plus `kv-cache: f16` on BF16. See the
 family README.
+
+**Update 2026-12-13 (Nanbeige4.3-3B, Nanbeige4.3-33B):** an eighth and ninth
+family ship sampling defaults. Both Nanbeige cards give two rows: "Agentic
+and tool-use tasks" (temperature 1.0, top_p 0.95, top_k 20 on the 3B card)
+and "Reasoning and chat tasks" (temperature 0.6). The maintainer chose the
+agentic row, so every entry ships `{"tail-culling": "none", "temperature":
+"t10", "nucleus-sampling": "k20-p095"}`, plus `kv-cache: f16` on BF16. The
+3B's GGUF header embeds the chat row (`general.sampling.temp = 0.6`); the
+33B's has no sampling keys. See the family READMEs.
 
 Because selections are stored sparsely (§4.6), changing a `knob_defaults`
 value in a later release reaches every user who never deliberately moved that

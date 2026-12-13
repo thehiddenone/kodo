@@ -1,0 +1,32 @@
+{
+  "description": "Nanbeige 4.3 3B Q8_0 by Nanbeige",
+  "repo_id": "Nanbeige/Nanbeige4.3-3B-GGUF",
+  "filename": "Nanbeige4.3-3B-Q8_0.gguf",
+  "quant_author": "Nanbeige",
+  "quant_type": "Q8_0",
+  "size_hint": "4.43 GB",
+  "llm_author": "Nanbeige",
+  "license_name": "Apache License 2.0",
+  "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+  "gpu_tip": "~20GB total at 128K context, ~12.5GB of it KV cache, since the model runs its layers twice and each pass keeps its own cache. Nanbeige verified this build with a q8_0 KV cache, the default here. A 16GB GPU (e.g. RTX 4060 Ti 16GB) plus DDR5 system RAM covers it with a little layer offloading; the 64K context option (~12GB total) fits it on the GPU entirely.",
+  "mac_tip": "Needs ~20GB — fits a 24GB MacBook Pro (M4, M4 Pro, M5, or M5 Pro).",
+  "context_window": 524288,
+  "llamacpp_version": 13044,
+  "min_memory": 24,
+  "memory": 24,
+  "mtp_supported": false,
+  "knobs": [
+    "kv-cache",
+    "tail-culling",
+    "temperature",
+    "gpu-layers",
+    "cpu-moe",
+    "nucleus-sampling",
+    "context-nanbeige43-3b"
+  ],
+  "knob_defaults": {
+    "tail-culling": "none",
+    "temperature": "t10",
+    "nucleus-sampling": "k20-p095"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "description": "Nanbeige 4.3 3B BF16 by Nanbeige",
+  "repo_id": "Nanbeige/Nanbeige4.3-3B-GGUF",
+  "filename": "Nanbeige4.3-3B-BF16.gguf",
+  "quant_author": "Nanbeige",
+  "quant_type": "BF16",
+  "size_hint": "8.34 GB",
+  "llm_author": "Nanbeige",
+  "license_name": "Apache License 2.0",
+  "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+  "gpu_tip": "~35GB total at 128K context — the full-precision build, with the f16 KV cache alone at ~24GB, because the model runs its layers twice and each pass keeps its own cache. A 16GB GPU (e.g. RTX 4060 Ti 16GB) plus a 32GB DDR5 kit runs it via llama.cpp's layer offloading. Mainly a reference build: Q8_0 is near-lossless at half the weight and, with its q8_0 cache, about 15GB smaller in total.",
+  "mac_tip": "Needs ~35GB — fits a 48GB MacBook Pro (M4 Pro/Max or M5 Pro/Max) comfortably; a 36GB M4 Max or M5 Max is tight.",
+  "context_window": 524288,
+  "llamacpp_version": 13044,
+  "min_memory": 36,
+  "memory": 48,
+  "mtp_supported": false,
+  "knobs": [
+    "kv-cache",
+    "tail-culling",
+    "temperature",
+    "gpu-layers",
+    "cpu-moe",
+    "nucleus-sampling",
+    "context-nanbeige43-3b"
+  ],
+  "knob_defaults": {
+    "kv-cache": "f16",
+    "tail-culling": "none",
+    "temperature": "t10",
+    "nucleus-sampling": "k20-p095"
+  }
+}

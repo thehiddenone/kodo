@@ -1,0 +1,33 @@
+{
+  "description": "Nanbeige 4.3 33B BF16 by bartowski",
+  "repo_id": "bartowski/Nanbeige_Nanbeige4.3-33B-GGUF",
+  "filename": "Nanbeige_Nanbeige4.3-33B-bf16/Nanbeige_Nanbeige4.3-33B-bf16-00001-of-00002.gguf",
+  "quant_author": "bartowski",
+  "quant_type": "BF16",
+  "size_hint": "66.2 GB",
+  "llm_author": "Nanbeige",
+  "license_name": "Apache License 2.0",
+  "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+  "gpu_tip": "~98GB total at 128K context — the full-precision build, and with all 52 layers on full attention the f16 KV cache alone is ~28GB at that length. It is a dense model, so every layer that spills to system RAM costs real speed: a 24GB GPU (e.g. RTX 4090) plus a 96GB DDR5 kit runs it via llama.cpp's layer offloading, but slowly. The quantized builds below are the practical choice.",
+  "mac_tip": "Needs ~98GB — fits a 128GB MacBook Pro (M4 Max or M5 Max); no smaller config fits.",
+  "context_window": 524288,
+  "llamacpp_version": 13044,
+  "min_memory": 128,
+  "memory": 128,
+  "mtp_supported": false,
+  "knobs": [
+    "kv-cache",
+    "tail-culling",
+    "temperature",
+    "gpu-layers",
+    "cpu-moe",
+    "nucleus-sampling",
+    "context-nanbeige43-33b"
+  ],
+  "knob_defaults": {
+    "kv-cache": "f16",
+    "tail-culling": "none",
+    "temperature": "t10",
+    "nucleus-sampling": "k20-p095"
+  }
+}

@@ -192,6 +192,8 @@ message.
   layer that has KV, `n_head_kv × (key_len + value_len) × bytes_per_element ×
   context`. Use the MLA latent (`kv_lora_rank + rope dim`) where present, and
   count recurrent/linear-attention layers (`head_count_kv = 0`) as about 0.
+  Multiply by `<arch>.num_loops` for a looped model (§8). Large vocabularies
+  also grow the compute buffer: Nanbeige's 166K vocabulary takes ~3 GB at 128K.
   Sparse-attention layers can carry a second, indexer cache as well: for
   `qwen4exp`'s QSA, llama.cpp stores a raw and a pooled
   `attention.indexer.key_length` key per cell per layer
@@ -466,6 +468,21 @@ Each of these has cost a real change before:
   parameter (`<parameter=x>\n</parameter>`) swallow the next one. kodo's
   `edit_file` with an empty `new_string` does exactly that, so it is a
   pin-setting fix for every template routed to that parser.
+- **Early conversions can lack tokenizer keys that later fixes rely on.**
+  Nanbeige 4.3's tokenizer prepends its metaspace only at the start of the
+  input. llama.cpp honors that from b12751 (#31986), but only when the GGUF
+  has `tokenizer.ggml.metaspace.prepend_scheme = first`.
+  `mradermacher/Nanbeige4.3-33B-GGUF` lacks the key. With it missing, every
+  chat prompt is mis-tokenized (wrong role tokens, a stray space after each
+  special token) on any build. bartowski's and Nanbeige's own files have it,
+  so the 33B ships bartowski's (`catalog/Nanbeige4.3-33B/README.md`). When
+  the base `tokenizer.json` uses a Metaspace pre-tokenizer, compare this key
+  across candidate repos.
+- **Looped architectures multiply the KV cache.** A header with
+  `<arch>.num_loops > 1` (Nanbeige 4.x's `nanbeige`) runs its physical layers
+  that many times, and llama.cpp keeps a separate KV slot per loop. The cache
+  is `block_count × num_loops` layers' worth: Nanbeige4.3-3B's 4.4 GB Q8_0
+  needs 20 GB at 128K. Measure with `kodo-memcheck` when you can.
 - **Truncated templates.** kodo's own header reader cuts strings at 2000
   characters, so read the full `tokenizer.chat_template` with a tool that
   doesn't (§2).
