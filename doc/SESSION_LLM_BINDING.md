@@ -170,7 +170,8 @@ modes and agents with its own display names; `label` is the fallback.
 
 - **Activation** (`extension/session-llm-sync.ts`). When a session tab comes to
   the front (`panel.onDidChangeViewState`), the docked Secondary Side Bar
-  session view becomes visible (`onDidChangeVisibility`), either one's webview
+  session view becomes visible (`onDidChangeVisibility`; only when docked
+  sessions are turned on — off by default, SETTINGS.md §4.1), either one's webview
   takes focus (its `focused` message — the only signal for a click into a tab
   that is already active, or into the docked view; `session/session-host.ts`),
   a session is restored in front (after its `hello.ack`), or its window regains

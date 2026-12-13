@@ -14,11 +14,14 @@ crash or restart.
 >   a graceful close (`session.release`) frees it immediately. A window may also
 >   hand a session from one of its connections to another without releasing it
 >   — kodo-vsix moves a session between an editor tab and its docked
->   Secondary Side Bar view this way (2026-10-31) — and since the new
->   connection's `hello` can be handled before the old one's disconnect,
->   `drop_connection` starts the grace only when the dropped connection is
->   still the session's live one; a late drop of a replaced connection starts
->   none, or its expiry would free a session that is in use.
+>   Secondary Side Bar view this way (2026-10-31), and hands a docked session
+>   off into a tab the same way when the user turns on "Open Kōdo sessions in
+>   editor tabs" (on by default since 2026-12-13, which leaves the docked view
+>   unused; `ui-settings.json` `sessionsInTabs`, SETTINGS.md §4.1) — and
+>   since the new connection's `hello` can be handled before the old one's
+>   disconnect, `drop_connection` starts the grace only when the dropped
+>   connection is still the session's live one; a late drop of a replaced
+>   connection starts none, or its expiry would free a session that is in use.
 > - **Resume is client-driven:** each window persists its `session_id` and sends
 >   it in `hello`. The old workspace-level guide-session **marker** and its
 >   auto-resume are gone (`GuideMarker`/`locate_guide_session`

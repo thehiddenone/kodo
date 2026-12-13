@@ -16,6 +16,8 @@ Kodo is a machine-wide singleton server rooted at `~/.kodo`. Settings live in a 
 
 The local-model registry's user-added entries and the llama-server binary override live in a **separate** file, `~/.kodo/etc/local-llm-registry.json`, owned by `kodo/llms/_local_registry.py` — see LLM_REGISTRY.md §4. That file is not part of `settings.json` and is not affected by `config.reload`.
 
+The VS Code extension's own display preferences (where sessions open, timestamps, sidebar pins, …) live in a third file, `~/.kodo/etc/ui-settings.json`, which the server never reads — see §4.
+
 ---
 
 ## 2. Keys
@@ -426,3 +428,52 @@ session from the composer's agent button.
 ```
 
 An incompatible or missing file falls back to these compiled-in defaults key by key — there is no migration path from the older 3-tier/flat-`models`-dict schema.
+
+## 4. kodo-vsix UI settings (`ui-settings.json`)
+
+The VS Code extension keeps its own display preferences in a **separate** file,
+`~/.kodo/etc/ui-settings.json`. The server never reads or writes it, and it is
+not part of `settings.json` or `config.reload`: kodo-vsix reads it directly
+(`readUiSettings`, `src/extension/settings-io.ts`) and writes it from the Kōdo
+Settings panel (the panel-only `set_ui_settings` message, which carries only
+the keys the user changed), from the sidebar pins, from the attach-file dialog
+and from the local LLM pre-launch warning — always as a whole-file rewrite
+merged onto the file's current contents. There is no WS message for any of
+these keys. A missing file, or a missing or malformed
+key, reads as that key's default, so a key added in a later release takes its
+default for existing users too.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sessionsInTabs` | `true` | Where sessions open (Kōdo Settings › General › "Where sessions open", §4.1). |
+| `enterSubmits` | `true` | Enter sends the prompt and Shift+Enter adds a line (`false`: the reverse). |
+| `showTimestamps`, `timezone`, `clockFormat` | `false`, `"system"`, `"ymd_24h"` | The opt-in "Show Timestamps" line above each conversation entry ([WS_PROTOCOL.md](WS_PROTOCOL.md)'s `ts` field). |
+| `autoScroll` | `"auto"` | `"off"`, `"auto"` or `"always"` for the conversation feed. |
+| `showAllLocalLlmQuants` | `false` | Local Inference lists quants this machine cannot run too ([LLM_REGISTRY.md](LLM_REGISTRY.md)). |
+| `pinnedLocalModels`, `pinnedCloudVendors` | `[]` | Sidebar pins, in pin order. |
+| `dismissedLocalLaunchWarnings` | `[]` | Local LLMs whose pre-launch warning the user chose never to see again. |
+| `lastAttachDir` | `""` | The folder the attach-file dialog opens in. |
+
+### 4.1 `sessionsInTabs`
+
+Since 2026-12-13 every session opens as an ordinary editor tab by default, as
+it did before kodo-vsix added the docked session view in VS Code's Secondary
+Side Bar (2026-10-31). While the key is `true` the extension does not use the
+docked view at all: the view and its three `kodo.dock.*` commands are hidden
+(the positive context key `kodo.dockEnabled`, unset until the extension has
+activated), and every path that used to open a session in the dock — New
+Session, "Kōdo: Open Panel", the history picker, a workspace resume or reload,
+Create Project — opens a tab instead.
+
+Clearing the checkbox (`false`) brings back the docked behavior without a
+reload, on VS Code 1.106 or later: the view shows again and user-started
+sessions open in it. Setting it again hands the docked session off into an
+editor tab without releasing it (the same no-release hand-off as the dock's
+"Move to Editor Tab", so a turn in flight carries on — see
+[SESSIONS.md](SESSIONS.md)), and a docked session remembered from before (for
+example from a release that had no such option) opens in a tab once the
+extension reconnects to the server. The file is machine-wide, so another open
+window applies a change the next time it takes focus. A read of the file that
+fails (another window half-way through rewriting it, an I/O error, malformed
+JSON) changes nothing: the window keeps its current placement until a later
+read succeeds. A missing file reads as the defaults, so sessions open in tabs.
