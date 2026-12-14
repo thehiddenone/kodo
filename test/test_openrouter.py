@@ -553,7 +553,8 @@ async def test_raw_stream_usage_includes_cache_read_tokens() -> None:
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     usage: Usage = turn_ends[0].usage
-    assert usage.input_tokens == 100
+    # D5: input_tokens is the uncached part of the 100-token prompt.
+    assert usage.input_tokens == 80
     assert usage.output_tokens == 50
     assert usage.cache_write_tokens == 0
     assert usage.cache_read_tokens == 20
@@ -631,6 +632,28 @@ async def _request(
         ):
             pass
     return captured.value.kwargs
+
+
+async def _usage_of(kodo_dir: Path, usage: object, monkeypatch: pytest.MonkeyPatch) -> Usage:
+    async def _create(_self: object, **_kwargs: Any) -> object:
+        return _FakeAsyncStream([_make_chunk(content="hi", finish_reason="stop", usage=usage)])
+
+    monkeypatch.setattr(AsyncCompletions, "create", _create)
+    plugin = OpenRouterPlugin("test-key", kodo_dir)
+    events = [
+        e
+        async for e in plugin.stream_query(
+            stream_id="s",
+            model="openrouter/auto",
+            system="sys",
+            messages=[Message(role="user", content="hi")],
+            tools=[],
+            cache_breakpoints=[],
+        )
+    ]
+    turn_ends = [e for e in events if isinstance(e, TurnEnd)]
+    assert len(turn_ends) == 1
+    return turn_ends[0].usage
 
 
 def test_session_vocabulary_is_part_of_openrouters() -> None:
@@ -729,3 +752,26 @@ async def test_no_session_tier_sends_no_reasoning_field(
     for model in get_openrouter_catalog(openrouter_kodo_dir, include_deprecated=True):
         body = (await _request(openrouter_kodo_dir, model.id, level, monkeypatch))["extra_body"]
         assert body == {}, model.id
+
+
+async def test_input_tokens_exclude_cache_reads_and_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usage = _usage(1000, 50, cached_tokens=600, cost=0.25)
+    usage.prompt_tokens_details.cache_write_tokens = 300
+
+    result = await _usage_of(tmp_path, usage, monkeypatch)
+
+    assert result.input_tokens == 100
+    assert result.cache_read_tokens == 600
+    assert result.cache_write_tokens == 300
+    assert result.output_tokens == 50
+    assert result.usd_cost == pytest.approx(0.25)
+
+
+async def test_input_tokens_never_go_below_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usage = _usage(10, 5, cached_tokens=20)
+    result = await _usage_of(tmp_path, usage, monkeypatch)
+    assert result.input_tokens == 0

@@ -113,6 +113,9 @@ class OpenRouterPlugin(LLMPlugin):
       final chunk's ``usage.cost`` field
       (https://openrouter.ai/docs/use-cases/usage-accounting), which this
       plugin reads directly into ``Usage.provider_reported_cost``.
+      ``Usage.input_tokens`` is the uncached part of the prompt
+      (doc/CLOUD_CATALOG.md D5): ``prompt_tokens`` minus the cache reads and
+      writes it contains.
 
     Reasoning text arrives on ``delta.reasoning_details`` (a list of typed
     objects), not the flat ``delta.reasoning_content`` string
@@ -263,6 +266,7 @@ class OpenRouterPlugin(LLMPlugin):
         input_tokens = 0
         output_tokens = 0
         cache_read_tokens = 0
+        cache_write_tokens = 0
         # The model actually asked for is what we fall back to if a chunk
         # never carries its own `model` field for some reason -- in
         # practice every chunk does, and for "openrouter/auto" this is
@@ -291,10 +295,19 @@ class OpenRouterPlugin(LLMPlugin):
                 served_model = chunk.model
 
             if chunk.usage is not None:
-                input_tokens = chunk.usage.prompt_tokens
                 output_tokens = chunk.usage.completion_tokens
                 details = chunk.usage.prompt_tokens_details
-                cache_read_tokens = details.cached_tokens if details is not None else 0
+                cache_read_tokens = self.__token_count(details, "cached_tokens")
+                # Not in the OpenAI SDK's typed details model -- OpenRouter's
+                # own count of prompt tokens written to the cache
+                # (https://openrouter.ai/docs/guides/best-practices/prompt-caching:
+                # "`cache_write_tokens` counts prompt tokens written to the cache").
+                cache_write_tokens = self.__token_count(details, "cache_write_tokens")
+                # prompt_tokens counts the cached reads and writes too; Usage
+                # wants the uncached rest (doc/CLOUD_CATALOG.md D5).
+                input_tokens = max(
+                    chunk.usage.prompt_tokens - cache_read_tokens - cache_write_tokens, 0
+                )
                 # Not part of the OpenAI SDK's typed Usage model -- an
                 # OpenRouter extension field
                 # (https://openrouter.ai/docs/use-cases/usage-accounting),
@@ -359,7 +372,7 @@ class OpenRouterPlugin(LLMPlugin):
             usage=Usage(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
-                cache_write_tokens=0,
+                cache_write_tokens=cache_write_tokens,
                 cache_read_tokens=cache_read_tokens,
                 model=served_model,
                 provider_reported_cost=provider_cost,
@@ -385,6 +398,12 @@ class OpenRouterPlugin(LLMPlugin):
         # No effort selection: reasoning can only be switched on, and a
         # mandatory model reasons without being asked.
         return None if info.reasoning_mandatory else {"enabled": True}
+
+    @staticmethod
+    def __token_count(details: object, field: str) -> int:
+        """An integer field of ``usage.prompt_tokens_details``, ``0`` when absent."""
+        value = getattr(details, field, None) if details is not None else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
     @staticmethod
     def __extract_reasoning(delta: object) -> str:
