@@ -20,7 +20,7 @@ from unittest.mock import MagicMock
 import aiohttp
 import pytest
 from openai.resources.responses import AsyncResponses
-from openai.types.responses import Response, ResponseUsage
+from openai.types.responses import Response, ResponseIncompleteEvent, ResponseUsage
 from openai.types.responses.response import IncompleteDetails
 
 from kodo.llms import CloudCatalogView
@@ -666,3 +666,46 @@ async def test_recorded_usage_object_parses_into_uncached_input(
         raw["input_tokens"] - details["cached_tokens"] - details["cache_write_tokens"]
     )
     assert end.usage.output_tokens == raw["output_tokens"]
+
+
+async def test_a_response_cut_short_ends_the_turn_with_max_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream ending in `response.incomplete` (no `response.completed`) still ends the turn."""
+    recorded = json.loads((_FIXTURES / "responses_usage_incomplete.json").read_text())
+    response = Response.model_construct(
+        status="incomplete",
+        incomplete_details=IncompleteDetails(reason="max_output_tokens"),
+        usage=ResponseUsage.model_validate(recorded["usage"]),
+    )
+    incomplete = ResponseIncompleteEvent.model_construct(
+        type="response.incomplete", response=response, sequence_number=1
+    )
+
+    class _NoCompletedEvent(_FakeResponseStreamCtx):
+        async def get_final_response(self) -> MagicMock:
+            raise RuntimeError("Didn't receive a `response.completed` event.")
+
+    sent: dict[str, object] = {}
+
+    def fake_stream(*args: object, **kwargs: object) -> _FakeResponseStreamCtx:
+        sent.update(kwargs)
+        return _NoCompletedEvent([_make_text_delta("Hi"), incomplete])
+
+    monkeypatch.setattr(AsyncResponses, "stream", fake_stream)
+    view = await _recorded_catalog(tmp_path)
+    plugin = GPTPlugin("sk-test", view)
+    events = [
+        e
+        async for e in plugin.stream_query(
+            stream_id="s",
+            model=recorded["model"],
+            system="sys",
+            messages=[],
+            tools=[],
+            cache_breakpoints=[],
+        )
+    ]
+    end = _turn_end(events)
+    assert end.stop_reason == "max_tokens"
+    assert end.usage.output_tokens == recorded["usage"]["output_tokens"]

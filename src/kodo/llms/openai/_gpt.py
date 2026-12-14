@@ -12,6 +12,7 @@ from openai.types.responses import (
     Response,
     ResponseFunctionCallArgumentsDeltaEvent,
     ResponseFunctionToolCall,
+    ResponseIncompleteEvent,
     ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
     ResponseReasoningSummaryTextDeltaEvent,
@@ -240,6 +241,10 @@ class GPTPlugin(LLMPlugin):
 
         item_names: dict[str, str] = {}  # streaming item id -> tool name
         made_tool_call = False
+        # A response cut short (e.g. at max_output_tokens) ends with
+        # `response.incomplete`, not `response.completed`, and the SDK's
+        # get_final_response() raises on that -- keep the event's response.
+        incomplete: Response | None = None
 
         # model/input/tools are plain dicts/strings built above (not the SDK's
         # own narrow param TypedDicts/Literals), so this can't statically match
@@ -276,6 +281,8 @@ class GPTPlugin(LLMPlugin):
                         tool_name=item_names.get(raw_event.item_id, ""),
                         text=raw_event.delta,
                     )
+                elif isinstance(raw_event, ResponseIncompleteEvent):
+                    incomplete = raw_event.response
                 elif isinstance(raw_event, ResponseOutputItemDoneEvent):
                     item = raw_event.item
                     if isinstance(item, ResponseFunctionToolCall):
@@ -293,7 +300,7 @@ class GPTPlugin(LLMPlugin):
                         )
 
             if not cancel_event.is_set():
-                final = await stream.get_final_response()
+                final = incomplete if incomplete is not None else await stream.get_final_response()
                 yield TurnEnd(
                     usage=_usage_from(final, model),
                     stop_reason=_map_stop_reason(final, made_tool_call),
