@@ -45,9 +45,13 @@ from ._interface import (
 from ._llama_lease import LlamaLease
 from ._logger import LoggingLLMPlugin
 from ._openrouter_catalog import (
+    OPENROUTER_CATALOG_SCHEMA,
+    OPENROUTER_REASONING_EFFORTS,
     OpenRouterModelInfo,
     get_openrouter_catalog,
     get_openrouter_model,
+    is_drivable_openrouter_model,
+    parse_openrouter_model,
     refresh_openrouter_catalog,
     run_openrouter_catalog_refresh_loop,
 )
@@ -176,6 +180,8 @@ __all__ = [
     "LocalLLMEntry",
     "LoggingLLMPlugin",
     "Message",
+    "OPENROUTER_CATALOG_SCHEMA",
+    "OPENROUTER_REASONING_EFFORTS",
     "OpenRouterModelInfo",
     "QWEN_REASONING_BUDGET_FAMILY",
     "QWEN_TIER_TOKEN_BUDGETS",
@@ -229,6 +235,8 @@ __all__ = [
     "get_bedrock_model",
     "get_openrouter_catalog",
     "get_openrouter_model",
+    "is_drivable_openrouter_model",
+    "parse_openrouter_model",
     "get_profiles",
     "get_selected_mtp_sidecar",
     "is_historical_family",

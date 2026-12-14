@@ -1,0 +1,120 @@
+"""Shared pytest fixtures.
+
+OpenRouter: ``test/fixtures/openrouter/models_page{1,2}.json`` are 13 entries
+cut from OpenRouter's own unauthenticated ``GET /api/v1/models`` response,
+recorded 2026-12-13 (descriptions shortened, ``benchmarks`` dropped; the
+listing carries no account data). They were split over two pages, with a
+``links.next`` on the first, so the fetch's pagination is exercised; the real
+response held all 466 models on one page with ``links.next: null``. The
+entries cover a router, models with and without effort selection, a
+mandatory-reasoning model, a model without reasoning, an alias, an expiring
+model, and one of each kind the drivable filter drops (``:batch``-only, no
+tools, image output, and a ``reasoning`` object without ``"reasoning"`` in
+``supported_parameters``).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import aiohttp
+import pytest
+
+from kodo.llms import refresh_openrouter_catalog
+
+_OPENROUTER_FIXTURES = Path(__file__).parent / "fixtures" / "openrouter"
+
+
+class _OpenRouterPageResponse:
+    def __init__(self, payload: object) -> None:
+        self.__payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def json(self) -> object:
+        return self.__payload
+
+    async def __aenter__(self) -> _OpenRouterPageResponse:
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+class OpenRouterFakeApi:
+    """Serves the recorded pages in order and records the URLs requested."""
+
+    __pages: list[dict[str, object]]
+    __requested: list[str]
+
+    def __init__(self, pages: list[dict[str, object]]) -> None:
+        """Serve *pages*, one per request, in order.
+
+        Args:
+            pages (list[dict[str, object]]): The ``/models`` response bodies.
+        """
+        self.__pages = list(pages)
+        self.__requested = []
+
+    @property
+    def requested(self) -> tuple[str, ...]:
+        """The URLs requested so far, in order."""
+        return tuple(self.__requested)
+
+    def session(self) -> OpenRouterFakeApi:
+        """Stand-in for ``aiohttp.ClientSession()``."""
+        return self
+
+    def get(self, url: str, timeout: object = None) -> _OpenRouterPageResponse:
+        """Answer the next request with the next page."""
+        del timeout
+        self.__requested.append(url)
+        return _OpenRouterPageResponse(self.__pages[len(self.__requested) - 1])
+
+    async def __aenter__(self) -> OpenRouterFakeApi:
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+@pytest.fixture
+def openrouter_pages() -> list[dict[str, object]]:
+    """The two recorded ``/models`` pages, parsed."""
+    return [
+        json.loads((_OPENROUTER_FIXTURES / name).read_text(encoding="utf-8"))
+        for name in ("models_page1.json", "models_page2.json")
+    ]
+
+
+@pytest.fixture
+def openrouter_raw_models(openrouter_pages: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Every recorded ``/models`` entry, both pages, in order."""
+    entries: list[dict[str, object]] = []
+    for page in openrouter_pages:
+        data = page["data"]
+        assert isinstance(data, list)
+        entries.extend(data)
+    return entries
+
+
+@pytest.fixture
+def openrouter_api(
+    openrouter_pages: list[dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> OpenRouterFakeApi:
+    """``aiohttp.ClientSession`` replaced by the recorded OpenRouter pages."""
+    api = OpenRouterFakeApi(openrouter_pages)
+    monkeypatch.setattr(aiohttp, "ClientSession", api.session)
+    return api
+
+
+@pytest.fixture
+async def openrouter_kodo_dir(
+    tmp_path: Path, openrouter_api: OpenRouterFakeApi
+) -> AsyncIterator[Path]:
+    """A ``~/.kodo`` directory whose OpenRouter catalog was refreshed from the recordings."""
+    await refresh_openrouter_catalog(tmp_path)
+    yield tmp_path
