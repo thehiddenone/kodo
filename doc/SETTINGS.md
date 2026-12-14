@@ -308,7 +308,7 @@ own `llama-server` on the newly selected model.
 | `"qwen25-3b-titler"` | Qwen2.5 3B (Alibaba) — lighter/faster than the 4B, smaller download and memory footprint. |
 | `"qwen35-4b-titler"` | Qwen3.5 4B (Alibaba) — the largest option; best title/greeting nuance, biggest download. |
 | `"phi4-mini-titler"` | Phi-4 mini 3.8B (Microsoft) — a compact, cost-effective reasoner. |
-| `"nanbeige42-3b-titler"` | Nanbeige4.2 3B (Nanbeige) — another compact option, a different model family. Launches with a tokenizer `--override-kv` its GGUF needs (since 2026-12-13), which takes effect on llama.cpp b12751 or newer. |
+| `"nanbeige43-3b-titler"` | Nanbeige4.3 3B (Nanbeige) — another compact option, a different model family. Nanbeige's own Q4_K_M GGUF; tokenizes correctly on llama.cpp b12751 or newer. Replaced `"nanbeige42-3b-titler"` (Nanbeige4.2 3B) on 2026-12-13. |
 
 ```json
 { "housekeeper_llm": "minicpm5-2b-titler" }
@@ -316,7 +316,10 @@ own `llama-server` on the newly selected model.
 
 A missing or unrecognised value (e.g. hand-edited to an id no longer in the
 catalog) falls back to the compiled-in default,
-`kodo.titling.DEFAULT_HOUSEKEEPER_LLM_ID`. Adding a new option is a code
+`kodo.titling.DEFAULT_HOUSEKEEPER_LLM_ID`. A retired id is not migrated to
+its replacement: a user who had picked `"nanbeige42-3b-titler"` gets the
+default until they pick again. The retired model's download is deleted at the
+next titler start (doc/INTERNALS.md §10c, "Retired models"). Adding a new option is a code
 change to `kodo.titling.HOUSEKEEPER_LLM_OPTIONS` (`kodo/titling/_server.py`)
 — unlike the local chat-model registry (§2.2), there is no live "add a
 housekeeper LLM" webview action.

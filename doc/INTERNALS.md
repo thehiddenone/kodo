@@ -845,13 +845,28 @@ request and are what keep a hot setting like `1.5` from going incoherent.
 `extra_llama_args` (a flat `tuple[str, ...]`, default empty), appended after
 the shared `_LLAMA_ARGS` when *its* server launches. `start_titling` passes
 the args of the option that actually runs (`run_option`), so a ready fallback
-launches with its own args, never the requested model's. Only
-`nanbeige42-3b-titler` uses it: bartowski's Nanbeige4.2 GGUF lacks
-`tokenizer.ggml.metaspace.prepend_scheme`, so the option appends `--override-kv
-tokenizer.ggml.metaspace.prepend_scheme=str:first`
-(`catalog/Nanbeige4.2-3B/README.md` in `kodo.llms.local_registry`). A titler
-process adopted across a kodo restart keeps the argv it was started with
-until it is relaunched.
+launches with its own args, never the requested model's. No shipped option
+uses it since 2026-12-13: it was added for `nanbeige42-3b-titler`, whose
+bartowski GGUF lacked `tokenizer.ggml.metaspace.prepend_scheme`, and that
+option was replaced the same day by `nanbeige43-3b-titler`, Nanbeige's own
+GGUF, which carries the key. A titler process adopted across a kodo restart
+keeps the argv it was started with until it is relaunched.
+
+**Retired models** (added 2026-12-13). The titler cache (`~/.kodo/titler`,
+one `LocalModelManager`) keeps every model the user ever selected. When an
+id leaves `HOUSEKEEPER_LLM_OPTIONS`, nothing can select it again, so
+`purge_unknown_housekeeper_models` uninstalls every cached record whose id is
+not in the catalog (files and `manager-state.json` entry). `start_titling`
+runs it on every call, under `_lock` and after `_ensure_titler` has adopted,
+swapped or spawned the titler, so a survivor serving the retired model has
+already been terminated; it also runs when llama.cpp isn't installed. The
+purge holds the cross-process titler lock and spares the model a live
+runtime file names (deleting a mapped file fails on Windows and would leave
+files without a record); a live runtime file with no `model_id` skips the
+whole purge. Failures, including a lock timeout, are logged and swallowed.
+Only records are purged: a directory under `~/.kodo/titler` with no record
+is left alone. Tests: the "Retired-model purge" section of
+`test/test_titling_server.py`.
 
 **Port and orphans** (added 2026-12-13). A titler llama-server used to
 outlive its tracking. Two kodo servers could start at once and overwrite each

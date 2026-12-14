@@ -154,6 +154,11 @@ installed, so the fix takes effect only on b12751 and later. A titler process
 that is already running is adopted rather than relaunched, so the override
 applies from its next restart.
 
+**Update 2026-12-13 (later):** the titler option is gone. `kodo.titling` now
+offers `nanbeige43-3b-titler`, Nanbeige's own Nanbeige4.3-3B Q4_K_M, which
+carries the tokenizer key and needs no override. kodo deletes an already
+downloaded `nanbeige42-3b-titler` the next time it starts its titler.
+
 **Not wired:** `tool_call_format="json"` (the default `xml` is what
 llama.cpp's parser expects). MTP stays off (`mtp_supported: false`, as
 before).

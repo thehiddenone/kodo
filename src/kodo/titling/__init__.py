@@ -5,7 +5,9 @@ Public surface for :mod:`kodo.runtime._engine._titling`'s
 :func:`generate_title` for any first prompt over 8 words, and for
 ``server/_app.py``, which calls :func:`start_titling`/:func:`stop_titling`
 around kodo startup, llama.cpp install/update, and a `housekeeper_llm.set`
-model switch. See ``doc/SESSIONS.md`` and ``doc/WS_PROTOCOL.md``
+model switch. Each :func:`start_titling` also runs
+:func:`purge_unknown_housekeeper_models`, which deletes downloaded models
+that are no longer in the catalog. See ``doc/SESSIONS.md`` and ``doc/WS_PROTOCOL.md``
 (``session.name``/``session.naming``) for the wire contract this feeds, and
 doc/INTERNALS.md §10c for the titler's own dedicated-llama-server
 architecture.
@@ -39,6 +41,7 @@ from ._server import (
     generate_greeting,
     generate_project_name,
     generate_title,
+    purge_unknown_housekeeper_models,
     start_titling,
     stop_titling,
     titler_home_dir,
@@ -51,6 +54,7 @@ __all__ = [
     "generate_greeting",
     "generate_project_name",
     "generate_title",
+    "purge_unknown_housekeeper_models",
     "start_titling",
     "stop_titling",
     "titler_home_dir",

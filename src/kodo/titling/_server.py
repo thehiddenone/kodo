@@ -29,6 +29,8 @@ Public surface:
   user setting (``housekeeper_llm`` in ``~/.kodo/etc/settings.json``,
   doc/SETTINGS.md §2.7) owned and persisted by ``server/_app.py`` — this
   module only knows how to run whichever option id it's given.
+* :func:`purge_unknown_housekeeper_models` — deletes downloaded models whose
+  id is no longer in the catalog. :func:`start_titling` runs it every time.
 * :func:`start_titling` / :func:`stop_titling` — server lifecycle. Called by
   ``server/_app.py`` at startup (if llama.cpp is already installed), around a
   llama.cpp install/update (doc/INTERNALS.md §10c, §10), and whenever the
@@ -92,6 +94,7 @@ __all__ = [
     "generate_greeting",
     "generate_project_name",
     "generate_title",
+    "purge_unknown_housekeeper_models",
     "start_titling",
     "stop_titling",
     "titler_home_dir",
@@ -226,19 +229,19 @@ HOUSEKEEPER_LLM_OPTIONS: dict[str, HousekeeperLlmOption] = {
             "delivers high-performance, cost-effective reasoning for titles and greetings."
         ),
     ),
-    "nanbeige42-3b-titler": HousekeeperLlmOption(
-        repo_id="bartowski/Nanbeige_Nanbeige4.2-3B-GGUF",
-        filename="Nanbeige_Nanbeige4.2-3B-Q4_K_L.gguf",
-        model_id="nanbeige42-3b-titler",
-        display_name="Nanbeige4.2 3B",
-        # bartowski's conversion predates llama.cpp writing the tokenizer's
-        # Metaspace prepend_scheme (b11819), so without this every chat prompt
-        # gets a stray space after each special token and the wrong role
-        # tokens (llama.cpp honors the key from b12751). See
-        # catalog/Nanbeige4.2-3B/README.md in kodo.llms.local_registry.
-        extra_llama_args=("--override-kv", "tokenizer.ggml.metaspace.prepend_scheme=str:first"),
+    "nanbeige43-3b-titler": HousekeeperLlmOption(
+        repo_id="Nanbeige/Nanbeige4.3-3B-GGUF",
+        filename="Nanbeige4.3-3B-Q4_K_M.gguf",
+        model_id="nanbeige43-3b-titler",
+        display_name="Nanbeige4.3 3B",
+        # Nanbeige's own GGUF carries the tokenizer's Metaspace prepend_scheme
+        # that bartowski's Nanbeige4.2 conversion lacked, so unlike the 4.2
+        # entry this replaced it needs no --override-kv. llama.cpp honors the
+        # key from b12751; on an older install every chat prompt gets a stray
+        # space after each special token. See catalog/Nanbeige4.3-3B/README.md
+        # in kodo.llms.local_registry.
         description=(
-            "Nanbeige's Nanbeige4.2, 3B parameters. Another compact option sized "
+            "Nanbeige's Nanbeige4.3, 3B parameters. Another compact option sized "
             "like Qwen2.5 3B, from a different model family with its own phrasing "
             "style for titles and greetings."
         ),
@@ -1006,6 +1009,72 @@ def _schedule_background_download(option: HousekeeperLlmOption) -> None:
     asyncio.create_task(_run())
 
 
+def _uninstall_unknown_models() -> list[str]:
+    """Uninstall every titler-cache model whose id left the catalog; caller holds both locks.
+
+    Spares the model a live titler process is recorded as serving, so a file
+    in use is never deleted out from under it (Windows refuses, and the
+    record would be gone while the file stayed). A live process whose runtime
+    file predates ``model_id`` (``None``) could be serving any of them, so
+    nothing is removed until it is gone.
+    """
+    running = _find_running()
+    if running is not None and running.model_id is None:
+        _log.info(
+            "purge: titler pid=%d serves an unrecorded model — skipping the purge this time",
+            running.pid,
+        )
+        return []
+    in_use = running.model_id if running is not None else None
+    manager = _model_manager()
+    removed: list[str] = []
+    for record in manager.list_models():
+        model_id = record.model_id
+        if model_id in HOUSEKEEPER_LLM_OPTIONS:
+            continue
+        if model_id == in_use:
+            _log.info(
+                "purge: %r is no longer in the catalog but still being served — kept", model_id
+            )
+            continue
+        _log.info("purge: %r is no longer in the catalog — uninstalling it", model_id)
+        manager.uninstall(model_id)
+        removed.append(model_id)
+    return removed
+
+
+async def _purge_unknown_models() -> list[str]:
+    """Best-effort :func:`_uninstall_unknown_models` under the process lock (caller holds _lock)."""
+    try:
+        async with _titler_process_lock():
+            return await asyncio.to_thread(_uninstall_unknown_models)
+    except Exception:
+        _log.exception("purge: failed to remove retired housekeeper models")
+        return []
+
+
+async def purge_unknown_housekeeper_models() -> list[str]:
+    """Delete downloaded housekeeper models that are no longer in the catalog.
+
+    The titler's model cache (``~/.kodo/titler``) keeps every model the user
+    ever selected. When a release drops an entry from
+    :data:`HOUSEKEEPER_LLM_OPTIONS` (Nanbeige4.2 3B, replaced by Nanbeige4.3
+    3B, for example), nothing can select that model again, so its files are
+    dead weight. This uninstalls each such model: its files and its
+    ``manager-state.json`` record. A model that a live titler process is
+    still serving is kept until that process is gone.
+
+    :func:`start_titling` runs the same purge every time, after it has
+    adopted, swapped or spawned the titler, so callers rarely need this
+    directly. Best-effort: failures are logged, never raised.
+
+    Returns:
+        list[str]: The model ids that were uninstalled, in cache order.
+    """
+    async with _lock:
+        return await _purge_unknown_models()
+
+
 async def start_titling(kodo_dir: Path, housekeeper_llm_id: str | None = None) -> None:
     """Ensure the titler's llama-server is running *option*, downloading its model first if needed.
 
@@ -1043,6 +1112,10 @@ async def start_titling(kodo_dir: Path, housekeeper_llm_id: str | None = None) -
       back to) does this block on downloading the requested one synchronously
       — the same as the pre-fallback behavior.
 
+    Every call then runs :func:`purge_unknown_housekeeper_models`' purge,
+    whatever the outcome above, so a model dropped from the catalog is
+    deleted the first time a new kodo starts its titler.
+
     Args:
         kodo_dir (Path): User-level ``~/.kodo`` directory.
         housekeeper_llm_id (str | None): A key into
@@ -1054,7 +1127,6 @@ async def start_titling(kodo_dir: Path, housekeeper_llm_id: str | None = None) -
             (``server/_app.py``'s ``_current_housekeeper_llm_id``) and pass
             it through explicitly.
     """
-    global _active
     option = _resolve_housekeeper_option(housekeeper_llm_id)
     _log.info(
         "start_titling: called (kodo_dir=%s, model_id=%r, current _active=%r)",
@@ -1063,128 +1135,134 @@ async def start_titling(kodo_dir: Path, housekeeper_llm_id: str | None = None) -
         _active,
     )
     async with _lock:
-        if _active is not None and _active.is_running:
-            if _active.model_id == option.model_id:
-                _log.info(
-                    "start_titling: already running %r at %s — no-op",
-                    option.model_id,
-                    _active.base_url,
-                )
-                return
-            manager = _model_manager()
-            if manager.get_model_path(option.model_id) is None:
-                _log.info(
-                    "start_titling: requested %r isn't downloaded yet — keeping %r running as a "
-                    "fallback and downloading %r in the background for a future call",
-                    option.model_id,
-                    _active.model_id,
-                    option.model_id,
-                )
-                _schedule_background_download(option)
-                return
+        await _ensure_titler(kodo_dir, option)
+        # After _ensure_titler, never before: it terminates a survivor that
+        # serves a model other than the one started, which may well be the
+        # retired model about to be deleted.
+        await _purge_unknown_models()
+
+
+async def _ensure_titler(kodo_dir: Path, option: HousekeeperLlmOption) -> None:
+    """:func:`start_titling`'s body, run under ``_lock``: adopt, swap or spawn the titler."""
+    global _active
+    if _active is not None and _active.is_running:
+        if _active.model_id == option.model_id:
             _log.info(
-                "start_titling: switching housekeeper model %r -> %r — stopping current server",
+                "start_titling: already running %r at %s — no-op",
+                option.model_id,
+                _active.base_url,
+            )
+            return
+        manager = _model_manager()
+        if manager.get_model_path(option.model_id) is None:
+            _log.info(
+                "start_titling: requested %r isn't downloaded yet — keeping %r running as a "
+                "fallback and downloading %r in the background for a future call",
+                option.model_id,
                 _active.model_id,
                 option.model_id,
             )
-            await _active.stop()
-            _active = None
-        elif _active is not None:
-            _log.info(
-                "start_titling: existing _active reference is no longer running "
-                "(is_running=False) — will attempt a fresh (re)start"
-            )
-        try:
-            install = find_installed(kodo_dir)
-            if install is None:
-                _log.info("start_titling: llama.cpp is not installed — titling unavailable")
-                return
-            _log.info("start_titling: llama.cpp found at %s", install.executable)
+            _schedule_background_download(option)
+            return
+        _log.info(
+            "start_titling: switching housekeeper model %r -> %r — stopping current server",
+            _active.model_id,
+            option.model_id,
+        )
+        await _active.stop()
+        _active = None
+    elif _active is not None:
+        _log.info(
+            "start_titling: existing _active reference is no longer running "
+            "(is_running=False) — will attempt a fresh (re)start"
+        )
+    try:
+        install = find_installed(kodo_dir)
+        if install is None:
+            _log.info("start_titling: llama.cpp is not installed — titling unavailable")
+            return
+        _log.info("start_titling: llama.cpp found at %s", install.executable)
 
-            manager = _model_manager()
-            run_option = option
-            model_path = manager.get_model_path(option.model_id)
-            if model_path is None:
-                fallback = _find_ready_fallback(manager, exclude_model_id=option.model_id)
-                if fallback is not None:
-                    _log.info(
-                        "start_titling: %r isn't downloaded yet — falling back to already-ready "
-                        "%r and downloading %r in the background for a future call",
-                        option.model_id,
-                        fallback.model_id,
-                        option.model_id,
-                    )
-                    _schedule_background_download(option)
-                    run_option = fallback
-                    model_path = manager.get_model_path(fallback.model_id)
-                else:
-                    _log.info(
-                        "start_titling: downloading titler model %s/%s "
-                        "(no ready fallback available)",
-                        option.repo_id,
-                        option.filename,
-                    )
-                    await manager.download_model(option.model_id, option.repo_id, option.filename)
-                    model_path = manager.get_model_path(option.model_id)
-            else:
-                _log.info("start_titling: titler model already cached at %s", model_path)
-            if model_path is None:
-                _log.warning(
-                    "start_titling: titler model download did not complete — titling unavailable"
+        manager = _model_manager()
+        run_option = option
+        model_path = manager.get_model_path(option.model_id)
+        if model_path is None:
+            fallback = _find_ready_fallback(manager, exclude_model_id=option.model_id)
+            if fallback is not None:
+                _log.info(
+                    "start_titling: %r isn't downloaded yet — falling back to already-ready "
+                    "%r and downloading %r in the background for a future call",
+                    option.model_id,
+                    fallback.model_id,
+                    option.model_id,
                 )
-                return
+                _schedule_background_download(option)
+                run_option = fallback
+                model_path = manager.get_model_path(fallback.model_id)
+            else:
+                _log.info(
+                    "start_titling: downloading titler model %s/%s (no ready fallback available)",
+                    option.repo_id,
+                    option.filename,
+                )
+                await manager.download_model(option.model_id, option.repo_id, option.filename)
+                model_path = manager.get_model_path(option.model_id)
+        else:
+            _log.info("start_titling: titler model already cached at %s", model_path)
+        if model_path is None:
+            _log.warning(
+                "start_titling: titler model download did not complete — titling unavailable"
+            )
+            return
 
-            # run_option, not option: when a ready fallback is served instead,
-            # its own extra args apply, never the requested model's.
-            server = TitlerServer(
-                install.executable,
-                model_path,
-                kodo_dir,
-                run_option.model_id,
-                run_option.extra_llama_args,
-            )
-            async with _titler_process_lock():
-                running = _find_running()
-                if running is not None and running.model_id == run_option.model_id:
+        # run_option, not option: when a ready fallback is served instead,
+        # its own extra args apply, never the requested model's.
+        server = TitlerServer(
+            install.executable,
+            model_path,
+            kodo_dir,
+            run_option.model_id,
+            run_option.extra_llama_args,
+        )
+        async with _titler_process_lock():
+            running = _find_running()
+            if running is not None and running.model_id == run_option.model_id:
+                _log.info(
+                    "start_titling: adopting existing titler process pid=%d port=%d model_id=%r",
+                    running.pid,
+                    running.port,
+                    running.model_id,
+                )
+                server.adopt(running)
+            else:
+                if running is not None:
+                    # Runtime file points at a survivor running a *different*
+                    # (or unrecorded, pre-catalog) model than requested —
+                    # can't adopt it as serving run_option.model_id, and
+                    # leaving it alive would leak the process and squat on
+                    # _PORT.
                     _log.info(
-                        "start_titling: adopting existing titler process pid=%d port=%d "
-                        "model_id=%r",
+                        "start_titling: existing titler process pid=%d runs model_id=%r, "
+                        "not the requested %r — terminating it before starting fresh",
                         running.pid,
-                        running.port,
                         running.model_id,
+                        run_option.model_id,
                     )
-                    server.adopt(running)
-                else:
-                    if running is not None:
-                        # Runtime file points at a survivor running a *different*
-                        # (or unrecorded, pre-catalog) model than requested —
-                        # can't adopt it as serving run_option.model_id, and
-                        # leaving it alive would leak the process and squat on
-                        # _PORT.
-                        _log.info(
-                            "start_titling: existing titler process pid=%d runs model_id=%r, "
-                            "not the requested %r — terminating it before starting fresh",
-                            running.pid,
-                            running.model_id,
-                            run_option.model_id,
-                        )
-                        await _terminate_and_wait(running.pid)
-                        _remove_runtime()
-                    _log.info(
-                        "start_titling: no adoptable titler process found — spawning a new one"
-                    )
-                    await server.start()
-            _active = server
-            _log.info(
-                "start_titling: _active is now set (model_id=%r, is_running=%s, base_url=%s)",
-                _active.model_id,
-                _active.is_running,
-                _active.base_url,
-            )
-        except Exception:
-            _log.exception(
-                "start_titling: failed to start titler llama-server; titling will be unavailable"
-            )
+                    await _terminate_and_wait(running.pid)
+                    _remove_runtime()
+                _log.info("start_titling: no adoptable titler process found — spawning a new one")
+                await server.start()
+        _active = server
+        _log.info(
+            "start_titling: _active is now set (model_id=%r, is_running=%s, base_url=%s)",
+            _active.model_id,
+            _active.is_running,
+            _active.base_url,
+        )
+    except Exception:
+        _log.exception(
+            "start_titling: failed to start titler llama-server; titling will be unavailable"
+        )
 
 
 async def stop_titling() -> None:

@@ -25,6 +25,7 @@ titler's runtime file live in a throwaway ``~/.kodo``.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -49,6 +50,7 @@ from kodo.titling import (
     generate_greeting,
     generate_project_name,
     generate_title,
+    purge_unknown_housekeeper_models,
     start_titling,
     stop_titling,
     titler_home_dir,
@@ -376,31 +378,53 @@ async def test_greeting_and_project_name_ride_the_started_server(env: _Env) -> N
 # ---------------------------------------------------------------------------
 
 _PREPEND_OVERRIDE = ("--override-kv", "tokenizer.ggml.metaspace.prepend_scheme=str:first")
-_OPTIONS_WITH_EXTRA_ARGS = tuple(
-    sorted(k for k, option in HOUSEKEEPER_LLM_OPTIONS.items() if option.extra_llama_args)
+
+
+@pytest.fixture
+def with_and_without_extra_args(monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+    """Two catalog ids: the first given ``extra_llama_args`` for this test, the second without.
+
+    No shipped option needs extra args since Nanbeige4.2 left the catalog, so
+    the test states that precondition itself rather than borrowing it from
+    whichever entry happens to carry some.
+    """
+    with_args, plain = [k for k in HOUSEKEEPER_LLM_OPTIONS if k != DEFAULT_HOUSEKEEPER_LLM_ID][:2]
+    monkeypatch.setitem(
+        HOUSEKEEPER_LLM_OPTIONS,
+        with_args,
+        dataclasses.replace(HOUSEKEEPER_LLM_OPTIONS[with_args], extra_llama_args=_PREPEND_OVERRIDE),
+    )
+    monkeypatch.setitem(
+        HOUSEKEEPER_LLM_OPTIONS,
+        plain,
+        dataclasses.replace(HOUSEKEEPER_LLM_OPTIONS[plain], extra_llama_args=()),
+    )
+    return with_args, plain
+
+
+def test_nanbeige43_titler_needs_no_tokenizer_override() -> None:
+    """Nanbeige's own 4.3 GGUF carries the prepend_scheme key bartowski's 4.2 lacked."""
+    assert "nanbeige42-3b-titler" not in HOUSEKEEPER_LLM_OPTIONS
+    option = HOUSEKEEPER_LLM_OPTIONS["nanbeige43-3b-titler"]
+    assert option.repo_id == "Nanbeige/Nanbeige4.3-3B-GGUF"
+    assert option.extra_llama_args == ()
+
+
+async def test_an_option_s_extra_args_end_its_launch_command(
+    env: _Env, with_and_without_extra_args: tuple[str, str]
+) -> None:
+    with_args, _ = with_and_without_extra_args
+    env.models.ready = {with_args}
+
+    await _start(env, with_args)
+
+    assert env.processes.commands[-1][-len(_PREPEND_OVERRIDE) :] == list(_PREPEND_OVERRIDE)
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    sorted(k for k, option in HOUSEKEEPER_LLM_OPTIONS.items() if not option.extra_llama_args),
 )
-_OPTIONS_WITHOUT_EXTRA_ARGS = tuple(
-    sorted(k for k, option in HOUSEKEEPER_LLM_OPTIONS.items() if not option.extra_llama_args)
-)
-
-
-def test_nanbeige42_titler_overrides_its_tokenizer_prepend_scheme() -> None:
-    """bartowski's Nanbeige4.2 GGUF lacks the key, so its launch must supply it."""
-    option = HOUSEKEEPER_LLM_OPTIONS["nanbeige42-3b-titler"]
-    assert option.extra_llama_args == _PREPEND_OVERRIDE
-
-
-@pytest.mark.parametrize("model_id", _OPTIONS_WITH_EXTRA_ARGS)
-async def test_an_option_s_extra_args_end_its_launch_command(env: _Env, model_id: str) -> None:
-    env.models.ready = {model_id}
-
-    await _start(env, model_id)
-
-    extra = list(HOUSEKEEPER_LLM_OPTIONS[model_id].extra_llama_args)
-    assert env.processes.commands[-1][-len(extra) :] == extra
-
-
-@pytest.mark.parametrize("model_id", _OPTIONS_WITHOUT_EXTRA_ARGS)
 async def test_an_option_without_extra_args_gets_no_override(env: _Env, model_id: str) -> None:
     env.models.ready = {model_id}
 
@@ -410,19 +434,14 @@ async def test_an_option_without_extra_args_gets_no_override(env: _Env, model_id
 
 
 async def test_a_fallback_launches_with_its_own_extra_args_not_the_requested_ones(
-    env: _Env,
+    env: _Env, with_and_without_extra_args: tuple[str, str]
 ) -> None:
-    assert _OPTIONS_WITH_EXTRA_ARGS and _OPTIONS_WITHOUT_EXTRA_ARGS, (
-        "this test needs one housekeeper option with extra_llama_args and one without"
-    )
-    with_args = _OPTIONS_WITH_EXTRA_ARGS[0]
-    plain = _OPTIONS_WITHOUT_EXTRA_ARGS[0]
+    with_args, plain = with_and_without_extra_args
 
     # The requested option isn't downloaded: the ready one with extra args serves.
     env.models.ready = {with_args}
     await _start(env, plain)
-    extra = list(HOUSEKEEPER_LLM_OPTIONS[with_args].extra_llama_args)
-    assert env.processes.commands[-1][-len(extra) :] == extra
+    assert env.processes.commands[-1][-len(_PREPEND_OVERRIDE) :] == list(_PREPEND_OVERRIDE)
     await stop_titling()
 
     # And the other way round: a plain fallback never inherits the requested option's args.
@@ -803,3 +822,149 @@ async def test_failed_background_download_is_logged_and_retried_on_the_next_call
     await _drain_background_tasks()
     assert env.models.downloads == [_OTHER_MODEL_ID, _OTHER_MODEL_ID]
     assert _OTHER_MODEL_ID in env.models.ready
+
+
+# ---------------------------------------------------------------------------
+# Retired-model purge
+# ---------------------------------------------------------------------------
+
+# Was a catalog entry until Nanbeige4.3 3B replaced it; any id not in the
+# catalog behaves the same.
+_RETIRED_ID = "nanbeige42-3b-titler"
+
+
+def _seed_downloaded(*model_ids: str) -> None:
+    """Record each id as fully downloaded in the titler cache, with a file on disk."""
+    root = titler_home_dir()
+    state: dict[str, object] = {}
+    for model_id in model_ids:
+        filename = f"{model_id}.gguf"
+        (root / model_id).mkdir(parents=True)
+        (root / model_id / filename).write_bytes(b"GGUF")
+        state[model_id] = {
+            "model_id": model_id,
+            "repo_id": f"someone/{model_id}",
+            "revision": "main",
+            "commit_hash": None,
+            "files": [
+                {
+                    "filename": filename,
+                    "role": "main",
+                    "repo_id": f"someone/{model_id}",
+                    "revision": "main",
+                    "size": 4,
+                    "etag": "etag",
+                    "downloaded_bytes": 4,
+                    "status": "completed",
+                    "error": "",
+                    "bytes_per_second": None,
+                }
+            ],
+            "created_at": "2026-08-10T03:57:44+00:00",
+            "updated_at": "2026-08-10T03:58:22+00:00",
+        }
+    (root / "manager-state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def _cached_ids() -> set[str]:
+    return {record.model_id for record in LocalModelManager(titler_home_dir()).list_models()}
+
+
+def test_the_retired_id_is_not_in_the_catalog() -> None:
+    assert _RETIRED_ID not in HOUSEKEEPER_LLM_OPTIONS
+
+
+async def test_start_titling_deletes_a_model_that_left_the_catalog(env: _Env) -> None:
+    _seed_downloaded(DEFAULT_HOUSEKEEPER_LLM_ID, _OTHER_MODEL_ID, _RETIRED_ID)
+
+    await _start(env)
+
+    assert _cached_ids() == {DEFAULT_HOUSEKEEPER_LLM_ID, _OTHER_MODEL_ID}
+    assert not (titler_home_dir() / _RETIRED_ID).exists()
+    assert (titler_home_dir() / _OTHER_MODEL_ID / f"{_OTHER_MODEL_ID}.gguf").is_file()
+    assert await _titling_works()
+
+
+async def test_the_purge_runs_even_when_llama_cpp_is_not_installed(env: _Env) -> None:
+    (env.kodo_dir / "llama.cpp" / "llama-meta.json").unlink()
+    _seed_downloaded(DEFAULT_HOUSEKEEPER_LLM_ID, _RETIRED_ID)
+
+    await _start(env)
+
+    assert env.processes.commands == []
+    assert _cached_ids() == {DEFAULT_HOUSEKEEPER_LLM_ID}
+
+
+async def test_an_orphan_serving_a_retired_model_is_stopped_and_its_model_deleted(
+    env: _Env,
+) -> None:
+    orphan = env.processes.new_pid()
+    env.processes.alive.add(orphan)
+    _write_runtime_file(
+        {
+            "pid": orphan,
+            "created": env.processes.created[orphan],
+            "port": 8043,
+            "model_id": _RETIRED_ID,
+        }
+    )
+    _seed_downloaded(DEFAULT_HOUSEKEEPER_LLM_ID, _RETIRED_ID)
+
+    await _start(env)
+
+    assert orphan not in env.processes.alive
+    assert _cached_ids() == {DEFAULT_HOUSEKEEPER_LLM_ID}
+
+
+async def test_purge_returns_what_it_removed_and_is_idempotent(env: _Env) -> None:
+    _seed_downloaded(DEFAULT_HOUSEKEEPER_LLM_ID, _RETIRED_ID, "qwen3-06b-titler")
+
+    assert await purge_unknown_housekeeper_models() == [_RETIRED_ID, "qwen3-06b-titler"]
+    assert await purge_unknown_housekeeper_models() == []
+    assert _cached_ids() == {DEFAULT_HOUSEKEEPER_LLM_ID}
+
+
+async def test_purge_keeps_a_retired_model_a_live_titler_still_serves(env: _Env) -> None:
+    survivor = env.processes.new_pid()
+    env.processes.alive.add(survivor)
+    _write_runtime_file(
+        {
+            "pid": survivor,
+            "created": env.processes.created[survivor],
+            "port": 8043,
+            "model_id": _RETIRED_ID,
+        }
+    )
+    _seed_downloaded(_RETIRED_ID, "qwen3-06b-titler")
+
+    assert await purge_unknown_housekeeper_models() == ["qwen3-06b-titler"]
+    assert _cached_ids() == {_RETIRED_ID}
+
+    # Once that titler is gone, the next purge takes its model too.
+    env.processes.alive.discard(survivor)
+    assert await purge_unknown_housekeeper_models() == [_RETIRED_ID]
+
+
+async def test_purge_removes_nothing_while_a_titler_of_unrecorded_model_runs(env: _Env) -> None:
+    survivor = env.processes.new_pid()
+    env.processes.alive.add(survivor)
+    _write_runtime_file({"pid": survivor, "created": env.processes.created[survivor], "port": 8043})
+    _seed_downloaded(DEFAULT_HOUSEKEEPER_LLM_ID, _RETIRED_ID)
+
+    assert await purge_unknown_housekeeper_models() == []
+    assert _cached_ids() == {DEFAULT_HOUSEKEEPER_LLM_ID, _RETIRED_ID}
+
+
+async def test_a_purge_that_cannot_get_the_titler_lock_is_skipped_without_raising(
+    env: _Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    _seed_downloaded(DEFAULT_HOUSEKEEPER_LLM_ID, _RETIRED_ID)
+    release = _hold_titler_lock()
+    try:
+        with caplog.at_level(logging.INFO, logger=_LOGGER):
+            assert await purge_unknown_housekeeper_models() == []
+    finally:
+        release()
+
+    assert "failed to remove retired housekeeper models" in caplog.text
+    assert _cached_ids() == {DEFAULT_HOUSEKEEPER_LLM_ID, _RETIRED_ID}

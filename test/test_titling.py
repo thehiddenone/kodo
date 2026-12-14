@@ -37,6 +37,22 @@ from kodo.titling._server import (
 
 
 @pytest.fixture(autouse=True)
+def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point ``~`` at a throwaway directory so no test touches the real ``~/.kodo/titler``.
+
+    ``start_titling`` purges models that left the catalog from
+    ``titler_home_dir()``, which follows ``HOME`` rather than the ``kodo_dir``
+    argument, and it takes the cross-process lock there. Without this, a test
+    that calls it deletes the developer's real downloads. Tests that set
+    ``HOME`` themselves still win: their ``setenv`` runs after this one.
+    """
+    home = tmp_path / "isolated-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+
+@pytest.fixture(autouse=True)
 def _reset_active_server() -> None:
     """Every test starts with a clean set of module-level singletons."""
     _server._active = None
@@ -245,6 +261,9 @@ class _FakeManager:
     def get_model_path(self, model_id: str) -> Path | None:
         return self._model_path
 
+    def list_models(self) -> list[object]:
+        return []
+
     async def download_model(self, model_id: str, repo_id: str, filename: str) -> None:
         self.download_calls.append((model_id, repo_id, filename))
 
@@ -263,6 +282,9 @@ class _PerModelFakeManager:
 
     def get_model_path(self, model_id: str) -> Path | None:
         return self._paths.get(model_id)
+
+    def list_models(self) -> list[object]:
+        return []
 
     async def download_model(self, model_id: str, repo_id: str, filename: str) -> None:
         self.download_calls.append((model_id, repo_id, filename))
