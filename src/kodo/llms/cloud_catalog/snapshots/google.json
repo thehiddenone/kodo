@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "vendor": "google",
+  "generated_at": 1797222151.663821,
+  "fetched_at": null,
+  "models": [
+    {
+      "vendor": "google",
+      "model_id": "gemini-3.6-flash",
+      "name": "Gemini 3.6 Flash",
+      "description": "Google Gemini 3.6 Flash",
+      "recommendation": "",
+      "context_window": 1048576,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 0,
+      "deprecated": false
+    },
+    {
+      "vendor": "google",
+      "model_id": "gemini-3.5-flash-lite",
+      "name": "Gemini 3.5 Flash-Lite",
+      "description": "Google Gemini 3.5 Flash-Lite",
+      "recommendation": "",
+      "context_window": 1048576,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 0,
+      "deprecated": false
+    }
+  ]
+}
