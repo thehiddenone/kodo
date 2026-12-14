@@ -1,4 +1,4 @@
-"""Meta LLM plugin — Muse Spark 1.2 via Meta's OpenAI-Responses-API-compatible Model API."""
+"""Meta LLM plugin — Muse Wonder, Spark and Ember via Meta's Responses-API-compatible Model API."""
 
 from ._catalog import CATALOG_SOURCE
 from ._muse import MusePlugin

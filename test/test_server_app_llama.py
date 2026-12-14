@@ -27,6 +27,7 @@ from kodo.llms import (
     CATALOG_VENDORS,
     DEFAULT_BEDROCK_REGION,
     OPENROUTER_CATALOG_SCHEMA,
+    CloudModelInfo,
     LocalLLMEntry,
     catalog_source,
     get_cloud_registry,
@@ -778,8 +779,17 @@ async def test_hello_ack_carries_every_catalog_vendor(
 
 @pytest.mark.parametrize("vendor", CATALOG_VENDORS)
 async def test_cloud_models_refresh_writes_the_catalog_and_replies_with_it(
-    vendor: str, ws: aiohttp.ClientWebSocketResponse
+    vendor: str, ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    source = catalog_source(vendor)
+    assert source is not None
+    if source.live:  # replay the shipped snapshot instead of calling the vendor's API
+        shipped = CloudCatalogStore(Path("/nonexistent-kodo-dir")).read(vendor).models
+
+        async def replay(api_key: str, session: object) -> list[CloudModelInfo]:
+            return list(shipped)
+
+        monkeypatch.setattr(source, "fetch", replay)
     reply = await _request(ws, "cloud.models.refresh", vendor=vendor, api_key="sk-x")
     assert reply["type"] == "cloud.models.refresh.ack"
     assert reply["vendor"] == vendor

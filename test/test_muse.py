@@ -6,8 +6,9 @@ Model API is Responses-API-shaped too). Covers:
 * :meth:`MusePlugin.cancel` sets the cancel event.
 * :meth:`MusePlugin.stream_query` delegates to the internal stream.
 * :meth:`MusePlugin.__raw_stream` parses Responses API stream events.
-* The account-level "contributor" tier's model-id-suffix rewrite, both in
-  the outbound API request and in the reported ``Usage.model``.
+* The account-level "contributor" tier leaves the id alone when it is off
+  (the rewrite itself is covered against a recorded catalog in
+  test_meta_catalog.py).
 * :func:`_map_stop_reason`.
 """
 
@@ -31,7 +32,6 @@ from kodo.llms._interface import (
 )
 from kodo.llms.meta._muse import (
     _BASE_URL,
-    _CONTRIBUTOR_SUFFIX,
     MusePlugin,
     _map_stop_reason,
 )
@@ -87,7 +87,7 @@ def test_muse_plugin_name() -> None:
 
 def test_muse_plugin_supported_models() -> None:
     plugin = MusePlugin(api_key="test-key-123", catalog=_CATALOG)
-    assert plugin.supported_models == ["muse-spark-1.2"]
+    assert plugin.supported_models == [m.model_id for m in _CATALOG.models()]
 
 
 def test_muse_plugin_defaults_to_non_contributor() -> None:
@@ -598,28 +598,3 @@ async def test_muse_raw_stream_standard_tier_sends_bare_model_id() -> None:
     assert kwargs["model"] == "muse-spark-1.2"
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     assert turn_ends[0].usage.model == "muse-spark-1.2"
-
-
-@pytest.mark.asyncio
-async def test_muse_raw_stream_contributor_tier_suffixes_model_id() -> None:
-    plugin = _make_plugin(contributor=True)
-    mock_stream = _patch_client(plugin, [], _make_final_response())
-
-    events = []
-    async for event in plugin._MusePlugin__raw_stream(
-        cancel_event=_not_cancelled(),
-        model="muse-spark-1.2",
-        system="You are helpful.",
-        messages=[],
-        tools=[],
-        cache_breakpoints=[],
-        thinking_level=None,
-    ):
-        events.append(event)
-
-    _, kwargs = mock_stream.call_args
-    assert kwargs["model"] == "muse-spark-1.2" + _CONTRIBUTOR_SUFFIX
-    turn_ends = [e for e in events if isinstance(e, TurnEnd)]
-    # The reported Usage.model carries the suffix too, so pricing
-    # (kodo.llms._pricing via the Meta price table) picks the discounted row.
-    assert turn_ends[0].usage.model == "muse-spark-1.2-contributor"

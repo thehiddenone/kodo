@@ -30,8 +30,9 @@ from kodo.llms._interface import (
     TurnEnd,
     Usage,
 )
-from kodo.llms.cloud_catalog import CloudCatalogView
+from kodo.llms.cloud_catalog import CloudCatalogView, clamp_thinking_tier
 
+from ._catalog import CONTRIBUTOR_SUFFIX
 from ._convert import build_input_items, build_tool_defs
 from ._retry import with_retry_iter
 
@@ -44,32 +45,33 @@ _log = logging.getLogger(__name__)
 # key instead of an OpenAI one.
 _BASE_URL = "https://api.meta.ai/v1"
 
-# Reasoning effort is session-controlled: the engine passes the session's
-# thinking_level (kodo.llms._cloud_thinking's "meta" family) on every call and
-# it lands verbatim in the Responses API's `reasoning.effort`
-# (https://dev.meta.ai/docs/reasoning). Meta has no effort-tiered lineup
-# (kodo/llms/meta/_catalog_table.py's MODELS comment) -- Muse Spark 1.2 is
-# one model spanning all four of kodo's capability tiers -- so the session
-# tier is the *only* thing that varies reasoning depth here.
+# Request shape, per model, read only from the catalog (doc/CLOUD_CATALOG.md
+# §7): every Muse reasoning model takes the same Responses API body
+# (https://dev.meta.ai/docs/muse-ember.md: "Muse Ember accepts the same request
+# body as Muse Spark"), so the only per-model differences are
 #
-# Muse Spark's scale is Responses-API-shaped like OpenAI's but genuinely
-# different in its ends: it has a "minimal" level and no "max", and it rejects
-# "none" with a 400 (reasoning cannot be disabled at all). Meta documents no
-# default value -- omitting the parameter leaves the model to pick its own
-# depth -- so the family default stays "medium", the fixed value this plugin
-# sent on every call before the control existed.
-# The vocabulary and its default are the catalog thinking family in
-# kodo/llms/meta/_catalog_table.py; each model's own catalog
-# `thinking_tiers` clamps the session tier
-# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
-# that takes no tier gets no effort field at all.
+# * ``reasoning.effort``: the session tier (kodo.llms._cloud_thinking's
+#   "meta_reasoning_effort" family, kodo/llms/meta/_catalog_table.py) clamped
+#   to the model's catalog ``thinking_tiers`` by
+#   CloudCatalogView.request_tier; a model with no tiers gets no effort field
+#   and reasons at its own default. Meta rejects "none" with a 400, so there is
+#   no way to switch reasoning off.
+# * the contributor-mode id: when the account-level contributor tier is on,
+#   a model whose catalog entry carries the ``contributor_model_id`` hint (the
+#   API lists ``<id>-contributor``) is called by that id, with the tier
+#   clamped again to the ``contributor_max_tier`` hint when the variant
+#   accepts fewer tiers (muse-spark-1.3-contributor has no "max"). A
+#   catalogued model without a variant (Muse Wonder, Muse Ember, Muse Spark
+#   1.1) is called by its own id at standard rates. A model absent from the
+#   catalog gets the suffix appended, as before the catalog existed.
+#
+# ``max_output_tokens`` is never sent: Kōdo leaves the output budget to the
+# API, as it always has; the catalog's value is informational.
 
 
-# The suffix Meta's Model API model id gets when the account-level
-# "contributor" tier is active (settings.json's meta_contributor_tier,
-# threaded in via MusePlugin's constructor) -- see kodo/llms/meta/_catalog_table.py's PRICES
-# for the discounted pricing row it selects.
-_CONTRIBUTOR_SUFFIX = "-contributor"
+# Model ids already warned about having no contributor variant (once per
+# process, since a plugin is built per turn).
+_warned_no_contributor: set[str] = set()
 
 
 def _reasoning_param(tier: str) -> dict[str, object]:
@@ -105,12 +107,13 @@ class MusePlugin(LLMPlugin):
     not a separate registry model -- it is a per-plugin-instance flag,
     resolved from ``settings.json``'s ``meta_contributor_tier`` by
     ``kodo/runtime/_engine/_llm.py``'s vendor factory and passed in here.
-    When set, every outbound call's model id gets a ``-contributor`` suffix
-    (both the actual API request and the ``Usage.model`` reported back, so
-    kodo.llms.meta._catalog_table's PRICES price it at the discounted rate) --
-    ``supported_models``/the cloud registry still only ever expose the bare
-    ``muse-spark-1.2`` id, since the toggle is account-wide, not a model a
-    user picks per effort tier.
+    When set, a call to a model that has a contributor-mode variant goes to
+    that variant's id (``muse-spark-1.3`` -> ``muse-spark-1.3-contributor``),
+    both in the API request and in the ``Usage.model`` reported back, so
+    kodo.llms.meta._catalog_table's PRICES price it at the discounted rate;
+    a model without one is called by its own id. ``supported_models``/the
+    cloud registry only ever expose the bare ids, since the toggle is
+    account-wide, not a model a user picks per effort tier.
     """
 
     __client: openai.AsyncOpenAI
@@ -158,19 +161,19 @@ class MusePlugin(LLMPlugin):
 
         Args:
             stream_id (str): Caller-supplied ID; pass to :meth:`cancel` to abort.
-            model (str): Muse model identifier, e.g. ``"muse-spark-1.2"`` --
-                rewritten with the ``-contributor`` suffix before it reaches
+            model (str): Muse model identifier, e.g. ``"muse-spark-1.3"`` --
+                replaced by its contributor-mode variant before it reaches
                 the API when this plugin instance was constructed with
-                ``contributor=True``.
+                ``contributor=True`` and the model has one.
             system (str): System prompt text (sent as ``instructions=``).
             messages (list[Message]): Conversation history.
             tools (list[ToolSpec]): Tools the model may invoke.
             cache_breakpoints (list[int]): Accepted for interface parity;
                 ignored -- Responses API caching is automatic.
             thinking_level (str | None): The session's reasoning tier for the
-                ``"meta"`` thinking family (``"minimal"``/``"low"``/
-                ``"medium"``/``"high"``/``"xhigh"``), or ``None`` for the
-                family default. Forwarded verbatim as ``reasoning.effort``.
+                ``"meta"`` thinking family (``"minimal"`` ... ``"max"``), or
+                ``None`` for the family default. Sent as ``reasoning.effort``,
+                clamped to the tiers the model accepts.
         Yields:
             StreamEvent: Token/reasoning deltas, tool calls, then :class:`TurnEnd`.
         """
@@ -241,7 +244,7 @@ class MusePlugin(LLMPlugin):
     ) -> AsyncIterator[StreamEvent]:
         del cache_breakpoints  # Responses API caching is automatic -- see _convert.py
 
-        api_model = f"{model}{_CONTRIBUTOR_SUFFIX}" if self.__contributor else model
+        api_model, tier = self.__request_model_and_tier(model, thinking_level)
         input_items = build_input_items(messages)
         tool_defs = build_tool_defs(tools)
 
@@ -256,8 +259,7 @@ class MusePlugin(LLMPlugin):
             model=api_model,
             instructions=system,
             input=input_items,
-            # The bare id (not api_model) is the catalog key.
-            reasoning=_reasoning_param(self.__catalog.request_tier(model, thinking_level)),
+            reasoning=_reasoning_param(tier),
             # kodo resends full conversation history every turn (like the
             # Anthropic and OpenAI plugins) and never uses
             # previous_response_id chaining, so there is no reason to let
@@ -318,3 +320,30 @@ class MusePlugin(LLMPlugin):
                     model=api_model,
                 )
                 yield TurnEnd(usage=usage, stop_reason=_map_stop_reason(final, made_tool_call))
+
+    def __request_model_and_tier(self, model: str, thinking_level: str | None) -> tuple[str, str]:
+        """The id to call and the ``reasoning.effort`` to send for *model*.
+
+        See the request-shape comment at the top of this module.
+        """
+        tier = self.__catalog.request_tier(model, thinking_level)
+        if not self.__contributor:
+            return model, tier
+        info = self.__catalog.get(model)
+        if info is None:
+            return f"{model}{CONTRIBUTOR_SUFFIX}", tier
+        variant = info.hints.get("contributor_model_id")
+        if not isinstance(variant, str) or not variant:
+            if model not in _warned_no_contributor:
+                _warned_no_contributor.add(model)
+                _log.warning(
+                    "Meta model %s has no contributor-mode variant; calling it at standard rates",
+                    model,
+                )
+            return model, tier
+        ceiling = info.hints.get("contributor_max_tier")
+        family = self.__catalog.thinking_family
+        if isinstance(ceiling, str) and ceiling in info.thinking_tiers and family is not None:
+            allowed = info.thinking_tiers[: info.thinking_tiers.index(ceiling) + 1]
+            tier = clamp_thinking_tier(tier, allowed, family.tiers) if tier else tier
+        return variant, tier

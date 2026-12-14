@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Iterator
 from importlib import resources
 from pathlib import Path
 
@@ -47,6 +48,44 @@ def _source(vendor: str) -> CloudCatalogSource:
     source = catalog_source(vendor)
     assert source is not None, vendor
     return source
+
+
+def _snapshot_models(vendor: str) -> list[CloudModelInfo]:
+    raw = json.loads(
+        resources.files("kodo.llms.cloud_catalog")
+        .joinpath("snapshots", f"{vendor}.json")
+        .read_text(encoding="utf-8")
+    )
+    models = (CloudModelInfo.from_json(m) for m in raw["models"])
+    return [m for m in models if m is not None]
+
+
+@pytest.fixture(autouse=True)
+def _offline_sources() -> Iterator[None]:
+    """Make every live source behave like a table-backed one: no network, no key.
+
+    A vendor whose live ``fetch`` has landed would otherwise call its API
+    here; it replays its shipped snapshot instead (vendor fetches are tested
+    against recorded responses in each vendor's own test module). A private
+    ``MonkeyPatch`` keeps a test's own ``monkeypatch.undo()`` from lifting it.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        for vendor in CATALOG_VENDORS:
+            source = _source(vendor)
+            if not source.live:
+                continue
+            models = _snapshot_models(vendor)
+
+            async def replay(
+                api_key: str,
+                session: aiohttp.ClientSession,
+                _models: list[CloudModelInfo] = models,
+            ) -> list[CloudModelInfo]:
+                return list(_models)
+
+            patch.setattr(source, "fetch", replay)
+            patch.setattr(type(source), "live", property(lambda self: False))
+        yield
 
 
 async def _fetch(vendor: str) -> list[CloudModelInfo]:
