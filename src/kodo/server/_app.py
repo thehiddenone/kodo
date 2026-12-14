@@ -44,8 +44,10 @@ from kodo.agents import (
 from kodo.binutils import ensure_all_utils
 from kodo.harbor import AGENT_BASICS_SUITE, TERMINUS_2, HarborRunError, ListedModel, SuiteCatalog
 from kodo.llms import (
+    CATALOG_VENDORS,
     CLOUD_THINKING_FAMILIES,
     DEFAULT_BEDROCK_REGION,
+    CloudModelInfo,
     LLMGateway,
     LocalLLMEntry,
     add_local_entry,
@@ -55,7 +57,9 @@ from kodo.llms import (
     detect_vram_gb,
     get_active_profile,
     get_bedrock_catalog,
+    get_cloud_catalog_status,
     get_cloud_registry,
+    get_cloud_tier_default,
     get_cloud_vendor_display_name,
     get_knob_selections,
     get_llama_server_override_path,
@@ -71,6 +75,7 @@ from kodo.llms import (
     parse_llama_args,
     parse_llama_args_text,
     refresh_bedrock_catalog,
+    refresh_cloud_catalog,
     refresh_openrouter_catalog,
     remove_local_entry,
     remove_profile,
@@ -114,6 +119,7 @@ from kodo.project import (
     kodo_user_dir,
 )
 from kodo.runtime import (
+    CLOUD_TIERS,
     CheckpointState,
     MirrorDirtyError,
     delete_global_security_rules,
@@ -160,6 +166,7 @@ from kodo.transport import (
     MSG_CHECKPOINT_ROLL_FORWARD,
     MSG_CHECKPOINT_ROLLBACK,
     MSG_CHECKPOINT_UNDO,
+    MSG_CLOUD_MODELS_REFRESH,
     MSG_COMMAND_CONTROL_SET,
     MSG_COMPACT_NOW,
     MSG_CONFIG_RELOAD,
@@ -585,23 +592,57 @@ def _local_registry_payload() -> dict[str, object]:
     }
 
 
-def _cloud_registry_payload(kodo_dir: Path) -> dict[str, object]:
+def _cloud_model_payload(model: CloudModelInfo) -> dict[str, object]:
+    """One catalog model as ``cloud_registry[vendor].models[]`` carries it (doc/WS_PROTOCOL.md).
+
+    ``pricing`` is the base tier only, USD per million tokens; ``None`` means
+    "price unknown".
+    """
+    pricing = model.pricing
     return {
-        vendor: {
-            "display_name": get_cloud_vendor_display_name(vendor),
-            "models": [
-                {
-                    "model_id": m.model_id,
-                    "name": m.name,
-                    "description": m.description,
-                    "context_window": m.context_window,
-                    "recommendation": m.recommendation,
-                }
-                for m in models
-            ],
-        }
-        for vendor, models in get_cloud_registry(kodo_dir).items()
+        "model_id": model.model_id,
+        "name": model.name,
+        "description": model.description,
+        "recommendation": model.recommendation,
+        "context_window": model.context_window,
+        "max_output_tokens": model.max_output_tokens,
+        "pricing": (
+            {
+                "input": pricing.base.input,
+                "output": pricing.base.output,
+                "cache_write": pricing.base.cache_write,
+                "cache_read": pricing.base.cache_read,
+            }
+            if pricing is not None
+            else None
+        ),
+        "thinking_tiers": list(model.thinking_tiers),
+        "thinking_default": model.thinking_default,
     }
+
+
+def _cloud_vendor_payload(vendor: str, kodo_dir: Path) -> dict[str, object]:
+    """One catalog vendor's ``cloud_registry`` object (and ``cloud.models.refresh.ack`` registry).
+
+    Visible models only; ``fetched_at`` is ``None`` while the shipped snapshot
+    is in use, ``refresh_error`` the last refresh failure in this process, and
+    ``tier_defaults`` each effort tier's default model (doc/CLOUD_CATALOG.md D2).
+    """
+    status = get_cloud_catalog_status(vendor, kodo_dir)
+    return {
+        "display_name": get_cloud_vendor_display_name(vendor),
+        "fetched_at": status.fetched_at,
+        "refresh_error": status.refresh_error,
+        "tier_defaults": {
+            tier: get_cloud_tier_default(vendor, tier, kodo_dir) for tier in CLOUD_TIERS
+        },
+        "models": [_cloud_model_payload(m) for m in get_cloud_registry(kodo_dir).get(vendor, ())],
+    }
+
+
+def _cloud_registry_payload(kodo_dir: Path) -> dict[str, object]:
+    """``hello.ack``'s ``cloud_registry``: every catalog vendor's object."""
+    return {vendor: _cloud_vendor_payload(vendor, kodo_dir) for vendor in CATALOG_VENDORS}
 
 
 def _openrouter_catalog_payload(kodo_dir: Path) -> list[dict[str, object]]:
@@ -658,8 +699,8 @@ def _llama_payload(settings: dict[str, object] | None = None) -> dict[str, objec
     return {
         "cloud_registry": _cloud_registry_payload(kodo_dir),
         "active_cloud_vendor": active_vendor,
-        # Fetched/cached dynamically, not compiled in like cloud_registry
-        # above -- see kodo.llms._openrouter_catalog's module docstring.
+        # OpenRouter's own fetched/cached catalog -- see
+        # kodo.llms._openrouter_catalog's module docstring.
         "openrouter_catalog": _openrouter_catalog_payload(kodo_dir),
         # Same deal, per-region and credential-gated -- see
         # kodo.llms._bedrock_catalog's module docstring for why this one has
@@ -2734,6 +2775,40 @@ async def _handle_bedrock_models_refresh(req: Request) -> None:
     )
 
 
+async def _handle_cloud_models_refresh(req: Request) -> None:
+    """Re-fetch one direct vendor's model catalog — see MSG_CLOUD_MODELS_REFRESH.
+
+    Shaped like ``_handle_bedrock_models_refresh`` above: the key comes in
+    the request (a control-connection handler has no session to pull one
+    over), the fetch is awaited, and the reply carries the vendor's catalog
+    as it stands afterwards. An unknown vendor or an empty key is an
+    ``ok: false`` reply, not an error frame; a failed fetch keeps the
+    last-known-good catalog (``refresh_cloud_catalog``'s own fallback) and
+    reports why. The key is never stored or logged.
+    """
+    kodo_dir = kodo_user_dir()
+    vendor = str(req.env.payload.get("vendor", ""))
+    api_key = str(req.env.payload.get("api_key", ""))
+    error: str | None
+    if vendor not in CATALOG_VENDORS:
+        error = f"Unknown cloud catalog vendor {vendor!r}"
+    elif not api_key:
+        error = "No API key"
+    else:
+        error = (await refresh_cloud_catalog(vendor, api_key, kodo_dir)).error
+    await req.reply(
+        {
+            "type": "cloud.models.refresh.ack",
+            "vendor": vendor,
+            "ok": error is None,
+            "error": error,
+            "registry": (
+                _cloud_vendor_payload(vendor, kodo_dir) if vendor in CATALOG_VENDORS else None
+            ),
+        }
+    )
+
+
 async def _handle_bedrock_profiles_list(req: Request) -> None:
     """``bedrock.profiles.list`` — the AWS profiles on this machine (MSG_BEDROCK_PROFILES_LIST)."""
     profiles = await asyncio.to_thread(list_bedrock_profiles)
@@ -3416,6 +3491,7 @@ def create_app(config: Config) -> web.Application:
     conn_registry.register_handler(MSG_LOCAL_LLM_HF_SEARCH, _handle_local_llm_hf_search)
     conn_registry.register_handler(MSG_OPENROUTER_MODELS_REFRESH, _handle_openrouter_models_refresh)
     conn_registry.register_handler(MSG_BEDROCK_MODELS_REFRESH, _handle_bedrock_models_refresh)
+    conn_registry.register_handler(MSG_CLOUD_MODELS_REFRESH, _handle_cloud_models_refresh)
     conn_registry.register_handler(MSG_BEDROCK_PROFILES_LIST, _handle_bedrock_profiles_list)
     conn_registry.register_handler(MSG_BEDROCK_TOKEN_GENERATE, _handle_bedrock_token_generate)
     conn_registry.register_handler(MSG_LOCAL_LLM_UNINSTALL, _handle_local_llm_uninstall)

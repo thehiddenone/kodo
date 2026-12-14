@@ -8,6 +8,7 @@ turn and the multi-round silent tool loop — driven against a fake
 
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,9 @@ import pytest
 from kodo.agents import AgentRegistry
 from kodo.common import ApiKey
 from kodo.llms import (
+    CATALOG_VENDORS,
     CLOUD_THINKING_FAMILIES,
+    CloudModelInfo,
     LLMRouting,
     Message,
     ThinkingDelta,
@@ -26,7 +29,11 @@ from kodo.llms import (
     ToolCallEvent,
     TurnEnd,
     Usage,
+    catalog_source,
+    get_cloud_catalog_status,
+    is_cloud_catalog_stale,
 )
+from kodo.llms.cloud_catalog import CloudCatalogStore
 from kodo.project import kodo_user_dir
 from kodo.runtime import WorkflowEngine
 from kodo.runtime._engine import _llm
@@ -590,6 +597,96 @@ async def test_resolve_plugin_falls_back_to_settings_vendor_when_model_unknown()
 
     assert model_id == "totally-unknown-model-id"
     assert routing.vendor == "anthropic"
+
+
+# ---------------------------------------------------------------------------
+# Opportunistic catalog refresh (doc/CLOUD_CATALOG.md §8 trigger 5)
+# ---------------------------------------------------------------------------
+
+
+def _live_source(vendor: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make *vendor*'s source live with a recording fetch; returns the keys it was called with."""
+    source = catalog_source(vendor)
+    assert source is not None
+    keys: list[str] = []
+    models = [CloudModelInfo(vendor=vendor, model_id="fetched-model", name="f")]
+
+    async def fetch(api_key: str, session: object) -> list[CloudModelInfo]:
+        keys.append(api_key)
+        return models
+
+    monkeypatch.setattr(type(source), "live", property(lambda self: True))
+    monkeypatch.setattr(source, "fetch", fetch)
+    return keys
+
+
+async def _settle() -> None:
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+async def test_resolving_a_stale_vendor_starts_a_background_refresh(
+    vendor: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keys = _live_source(vendor, monkeypatch)
+    engine = _make_engine(
+        settings={"mode": "cloud", "active_cloud_vendor": vendor},
+        key_provider=_FakeKeyProvider(api_key="sk-live"),
+    )
+    await engine._resolve_plugin("medium")
+    await _settle()
+    assert keys == ["sk-live"]
+    assert get_cloud_catalog_status(vendor, tmp_path).fetched_at is not None
+    assert not is_cloud_catalog_stale(vendor, tmp_path)
+
+
+async def test_a_fresh_catalog_is_not_refreshed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vendor = CATALOG_VENDORS[0]
+    keys = _live_source(vendor, monkeypatch)
+    CloudCatalogStore(tmp_path).write(
+        vendor, [CloudModelInfo(vendor=vendor, model_id="m", name="m")], time.time()
+    )
+    engine = _make_engine(settings={"mode": "cloud", "active_cloud_vendor": vendor})
+    await engine._resolve_plugin("medium")
+    await _settle()
+    assert keys == []
+
+
+async def test_a_table_backed_vendor_is_not_refreshed(tmp_path: Path) -> None:
+    vendor = CATALOG_VENDORS[0]
+    source = catalog_source(vendor)
+    assert source is not None and not source.live, "premise: the source is table-backed"
+    engine = _make_engine(settings={"mode": "cloud", "active_cloud_vendor": vendor})
+    await engine._resolve_plugin("medium")
+    await _settle()
+    assert get_cloud_catalog_status(vendor, tmp_path).fetched_at is None
+
+
+async def test_the_turn_never_waits_for_the_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vendor = CATALOG_VENDORS[0]
+    source = catalog_source(vendor)
+    assert source is not None
+    release = asyncio.Event()
+
+    async def hanging_fetch(api_key: str, session: object) -> list[CloudModelInfo]:
+        await release.wait()
+        raise RuntimeError("vendor down")
+
+    monkeypatch.setattr(type(source), "live", property(lambda self: True))
+    monkeypatch.setattr(source, "fetch", hanging_fetch)
+    engine = _make_engine(settings={"mode": "cloud", "active_cloud_vendor": vendor})
+    plugin, _model_id, routing = await asyncio.wait_for(engine._resolve_plugin("medium"), 1.0)
+    assert routing.vendor == vendor and plugin.name == vendor
+    release.set()
+    await _settle()
+    status = get_cloud_catalog_status(vendor, tmp_path)
+    assert status.fetched_at is None
+    assert status.refresh_error is not None and "vendor down" in status.refresh_error
 
 
 # ---------------------------------------------------------------------------

@@ -23,8 +23,17 @@ from aiohttp.test_utils import TestServer
 from huggingface_hub.errors import GatedRepoError
 
 from kodo.common import Envelope
-from kodo.llms import DEFAULT_BEDROCK_REGION, LocalLLMEntry
+from kodo.llms import (
+    CATALOG_VENDORS,
+    DEFAULT_BEDROCK_REGION,
+    LocalLLMEntry,
+    catalog_source,
+    get_cloud_registry,
+    get_cloud_tier_default,
+    get_cloud_vendor_display_name,
+)
 from kodo.llms.bedrock import BedrockToken, BedrockTokenError
+from kodo.llms.cloud_catalog import CloudCatalogStore
 from kodo.llms.llamacpp import LlamaInstall, LlamaServer, LlamaServerConfig, RunningServer
 from kodo.llms.local import LocalModelError, LocalModelManager, ModelRecord
 from kodo.llms.local_registry import (
@@ -642,6 +651,129 @@ async def test_bedrock_refresh_uses_the_request_credentials_and_default_region(
         "region": DEFAULT_BEDROCK_REGION,
     }
     assert calls == [("k", DEFAULT_BEDROCK_REGION)]
+
+
+_CLOUD_VENDOR_KEYS = {"display_name", "fetched_at", "refresh_error", "tier_defaults", "models"}
+_CLOUD_MODEL_KEYS = {
+    "model_id",
+    "name",
+    "description",
+    "recommendation",
+    "context_window",
+    "max_output_tokens",
+    "pricing",
+    "thinking_tiers",
+    "thinking_default",
+}
+
+
+def _expected_vendor_payload(vendor: str) -> dict[str, object]:
+    kodo_dir = kodo_user_dir()
+    models = get_cloud_registry(kodo_dir)[vendor]
+    return {
+        "display_name": get_cloud_vendor_display_name(vendor),
+        "tier_defaults": {
+            t: get_cloud_tier_default(vendor, t, kodo_dir) for t in ("low", "medium", "high", "max")
+        },
+        "model_ids": [m.model_id for m in models],
+        "pricing": [
+            None
+            if m.pricing is None
+            else {
+                "input": m.pricing.base.input,
+                "output": m.pricing.base.output,
+                "cache_write": m.pricing.base.cache_write,
+                "cache_read": m.pricing.base.cache_read,
+            }
+            for m in models
+        ],
+        "thinking_tiers": [list(m.thinking_tiers) for m in models],
+    }
+
+
+def _check_vendor_payload(vendor: str, payload: object) -> None:
+    assert isinstance(payload, dict)
+    assert set(payload) == _CLOUD_VENDOR_KEYS
+    expected = _expected_vendor_payload(vendor)
+    assert payload["display_name"] == expected["display_name"]
+    assert payload["tier_defaults"] == expected["tier_defaults"]
+    models = payload["models"]
+    assert isinstance(models, list)
+    assert all(set(m) == _CLOUD_MODEL_KEYS for m in models)
+    assert [m["model_id"] for m in models] == expected["model_ids"]
+    assert [m["pricing"] for m in models] == expected["pricing"]
+    assert [m["thinking_tiers"] for m in models] == expected["thinking_tiers"]
+
+
+async def test_hello_ack_carries_every_catalog_vendor(
+    ws: aiohttp.ClientWebSocketResponse,
+) -> None:
+    ack = await _request(ws, "hello", client="test", window_id="w1")
+    registry = ack["cloud_registry"]
+    assert isinstance(registry, dict)
+    assert list(registry) == list(CATALOG_VENDORS)
+    for vendor in CATALOG_VENDORS:
+        _check_vendor_payload(vendor, registry[vendor])
+        assert registry[vendor]["fetched_at"] is None  # the shipped snapshot
+        assert registry[vendor]["refresh_error"] is None
+
+
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+async def test_cloud_models_refresh_writes_the_catalog_and_replies_with_it(
+    vendor: str, ws: aiohttp.ClientWebSocketResponse
+) -> None:
+    reply = await _request(ws, "cloud.models.refresh", vendor=vendor, api_key="sk-x")
+    assert reply["type"] == "cloud.models.refresh.ack"
+    assert reply["vendor"] == vendor
+    assert reply["ok"] is True and reply["error"] is None
+    _check_vendor_payload(vendor, reply["registry"])
+    registry = reply["registry"]
+    assert isinstance(registry, dict) and registry["fetched_at"] is not None
+
+
+async def test_cloud_models_refresh_failure_reports_the_error_without_the_key(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vendor = CATALOG_VENDORS[0]
+    source = catalog_source(vendor)
+    assert source is not None
+
+    async def failing_fetch(api_key: str, session: object) -> list[object]:
+        raise RuntimeError(f"bad key {api_key}")
+
+    monkeypatch.setattr(source, "fetch", failing_fetch)
+    reply = await _request(ws, "cloud.models.refresh", vendor=vendor, api_key="sk-secret-123")
+    assert reply["ok"] is False
+    error = reply["error"]
+    assert isinstance(error, str) and "bad key" in error and "sk-secret-123" not in error
+    registry = reply["registry"]
+    assert isinstance(registry, dict)
+    assert registry["refresh_error"] == error
+    assert registry["fetched_at"] is None
+
+
+async def test_cloud_models_refresh_of_an_unknown_vendor_is_not_ok(
+    ws: aiohttp.ClientWebSocketResponse,
+) -> None:
+    reply = await _request(ws, "cloud.models.refresh", vendor="openrouter", api_key="k")
+    assert reply == {
+        "type": "cloud.models.refresh.ack",
+        "vendor": "openrouter",
+        "ok": False,
+        "error": reply["error"],
+        "registry": None,
+    }
+    assert isinstance(reply["error"], str) and reply["error"]
+
+
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+async def test_cloud_models_refresh_with_an_empty_key_is_not_ok(
+    vendor: str, ws: aiohttp.ClientWebSocketResponse
+) -> None:
+    reply = await _request(ws, "cloud.models.refresh", vendor=vendor, api_key="")
+    assert reply["ok"] is False and reply["error"]
+    _check_vendor_payload(vendor, reply["registry"])
+    assert not CloudCatalogStore(kodo_user_dir()).path(vendor).exists()
 
 
 async def test_bedrock_profiles_are_listed(

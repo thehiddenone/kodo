@@ -29,14 +29,17 @@ from kodo.llms import (
     TokenDelta,
     ToolCallEvent,
     TurnEnd,
+    catalog_source,
     cloud_thinking_default_tier,
     cloud_thinking_tiers,
     default_cache_breakpoints,
     find_cloud_vendor,
     get_cloud_vendor_module,
     get_local_registry,
+    is_cloud_catalog_stale,
     local_thinking_default_tier,
     local_thinking_tiers,
+    refresh_cloud_catalog_in_background,
 )
 from kodo.llms.alibaba import QwenPlugin
 from kodo.llms.anthropic import ClaudePlugin
@@ -116,6 +119,22 @@ _VENDOR_PLUGIN_FACTORIES: dict[str, _PluginFactory] = {
 # _thinking_tiers_for/_thinking_default_for below are the one branch point
 # that consults both. OpenRouter was the first vendor wired this way
 # (doc/LLM_REGISTRY.md §3a); every other vendor followed the same path.
+
+
+def _refresh_stale_catalog(vendor: str, api_key: str, kodo_dir: Path) -> None:
+    """Start a background refresh of *vendor*'s catalog when it is stale (doc/CLOUD_CATALOG.md §8).
+
+    The server's opportunistic trigger: a session that has just resolved a key
+    for a catalog vendor whose catalog is the shipped snapshot or older than
+    the TTL kicks off one refresh — at most one in flight per vendor, never
+    awaited by the turn, a failure only logged (by the refresh itself). A
+    table-backed source (not ``live``) has nothing to fetch and is skipped.
+    """
+    source = catalog_source(vendor)
+    if source is None or not source.live or not api_key:
+        return
+    if is_cloud_catalog_stale(vendor, kodo_dir):
+        refresh_cloud_catalog_in_background(vendor, api_key, kodo_dir)
 
 
 def _thinking_tiers_for(base_llm: str) -> tuple[str, ...]:
@@ -224,7 +243,9 @@ class LLMPlumbingMixin:
                 raise RuntimeError(f"API key request rejected: {key_result.error}")
             return key_result.api_key
 
-        plugin = factory(await current_key(), settings, current_key, kodo_dir)
+        api_key = await current_key()
+        _refresh_stale_catalog(vendor, api_key, kodo_dir)
+        plugin = factory(api_key, settings, current_key, kodo_dir)
         routing = LLMRouting(residence="cloud", vendor=vendor)
         return LoggingLLMPlugin(plugin, self._llm_logs_dir()), model_key, routing
 

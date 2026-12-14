@@ -761,6 +761,25 @@ MSG_OPENROUTER_MODELS_REFRESH = "openrouter.models.refresh"
 # (kodo.llms.refresh_bedrock_catalog's own fallback) rather than an error.
 MSG_BEDROCK_MODELS_REFRESH = "bedrock.models.refresh"
 
+# Client → Server. Control connection only. Re-fetch one direct cloud vendor's
+# model catalog (kodo.llms.cloud_catalog, doc/CLOUD_CATALOG.md §8) — sent by
+# kodo-vsix when a vendor's catalog is stale (fetched_at null or older than
+# 12 h) on hello.ack and on a 12 h timer, when a key is added or made active,
+# and from the vendor tab's "Refresh model list" button.
+#
+# Like MSG_BEDROCK_MODELS_REFRESH, the payload carries the key —
+# ``{vendor: "anthropic", api_key: "<key>"}`` — because a control-connection
+# handler has no session to pull one over; the server never stores it.
+#
+# Replies ``cloud.models.refresh.ack`` ``{vendor, ok, error, registry}``:
+# ``registry`` is that vendor's object exactly as hello.ack's
+# ``cloud_registry[vendor]`` carries it (after the refresh), ``error`` the
+# failure text (never containing the key) or null. An unknown vendor or an
+# empty key is an ``ok: false`` reply (``registry`` null for an unknown
+# vendor), never an error frame; a failed fetch keeps the last-known-good
+# catalog.
+MSG_CLOUD_MODELS_REFRESH = "cloud.models.refresh"
+
 # Client → Server. Control connection only. List the AWS profiles on this
 # machine for the Bedrock tab's profile dropdown. Replies
 # ``bedrock.profiles.list.ack`` ``{profiles: ["default", ...]}``.
