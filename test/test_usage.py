@@ -93,14 +93,8 @@ def test_opus_is_more_expensive_than_sonnet() -> None:
     assert opus.usd_cost > sonnet.usd_cost
 
 
-def test_unknown_model_falls_back_to_sonnet_pricing() -> None:
-    known = Usage(
-        input_tokens=500,
-        output_tokens=500,
-        cache_write_tokens=0,
-        cache_read_tokens=0,
-        model="claude-sonnet-4-6",
-    )
+def test_an_unpriced_claude_model_costs_nothing_rather_than_a_guess() -> None:
+    """An id the pricing table does not list is "price unknown" (doc D1), not Sonnet-priced."""
     unknown = Usage(
         input_tokens=500,
         output_tokens=500,
@@ -108,7 +102,7 @@ def test_unknown_model_falls_back_to_sonnet_pricing() -> None:
         cache_read_tokens=0,
         model="claude-future-99-99",
     )
-    assert abs(known.usd_cost - unknown.usd_cost) < 1e-9
+    assert unknown.usd_cost == 0.0
 
 
 # ---------------------------------------------------------------------------
