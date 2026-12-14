@@ -340,7 +340,15 @@ behavior unless the design said otherwise.
 **Store and refresh**
 
 * The memo key is the file's (inode, mtime_ns, size); the snapshot is read
-  once per process. A cache file whose `vendor` differs from its name is
+  once per process.
+* A cache write also records `"snapshot_generated_at"`: the `generated_at`
+  of the snapshot shipped at that moment. A cache whose recorded value is
+  older than the shipped snapshot's (an upgrade superseded it) loses to the
+  snapshot until the next refresh rewrites it, so a model list a release
+  adds or retires takes effect on upgrade without a re-fetch, like a table
+  update. A cache without the key keeps winning. The comparison uses only
+  the two snapshot stamps, never the local clock, so a wrong clock cannot
+  hide a fresh cache. A cache file whose `vendor` differs from its name is
   ignored like a schema mismatch.
 * `refresh_error` is kept **in process only** (per `~/.kodo` directory and
   vendor) and cleared by the next successful refresh; it is not persisted.

@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import time
+from importlib import resources
 from pathlib import Path
 
 import aiohttp
@@ -232,6 +233,44 @@ def test_user_cache_wins_over_the_snapshot(vendor: str, tmp_path: Path) -> None:
     catalog = CloudCatalogStore(tmp_path).read(vendor)
     assert [m.model_id for m in catalog.models] == [f"{vendor}-cached-only"]
     assert catalog.fetched_at == 1234.5
+
+
+def _shipped_generated_at(vendor: str) -> float:
+    raw = json.loads(
+        resources.files("kodo.llms.cloud_catalog")
+        .joinpath("snapshots", f"{vendor}.json")
+        .read_text(encoding="utf-8")
+    )
+    generated_at = raw["generated_at"]
+    assert isinstance(generated_at, float), vendor
+    return generated_at
+
+
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+def test_a_cache_written_against_an_older_snapshot_loses_to_the_shipped_one(
+    vendor: str, tmp_path: Path
+) -> None:
+    shipped = _shipped_generated_at(vendor)
+    document = _one_model_document(vendor, f"{vendor}-cached-only", 1234.5)
+    _write_cache(tmp_path, vendor, {**document, "snapshot_generated_at": shipped - 1.0})
+    snapshot = CloudCatalogStore(tmp_path / "empty").read(vendor)
+    assert CloudCatalogStore(tmp_path).read(vendor) == snapshot
+
+    _write_cache(tmp_path, vendor, {**document, "snapshot_generated_at": shipped})
+    assert [m.model_id for m in CloudCatalogStore(tmp_path).read(vendor).models] == [
+        f"{vendor}-cached-only"
+    ]
+
+
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+def test_a_written_cache_records_the_shipped_snapshot_it_supersedes(
+    vendor: str, tmp_path: Path
+) -> None:
+    store = CloudCatalogStore(tmp_path)
+    store.write(vendor, [CloudModelInfo(vendor=vendor, model_id="fresh", name="fresh")], 1.0)
+    raw = json.loads(store.path(vendor).read_text(encoding="utf-8"))
+    assert raw["snapshot_generated_at"] == _shipped_generated_at(vendor)
+    assert [m.model_id for m in store.read(vendor).models] == ["fresh"]
 
 
 @pytest.mark.parametrize(
