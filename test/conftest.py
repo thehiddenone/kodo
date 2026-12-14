@@ -7,10 +7,11 @@ listing carries no account data). They were split over two pages, with a
 ``links.next`` on the first, so the fetch's pagination is exercised; the real
 response held all 466 models on one page with ``links.next: null``. The
 entries cover a router, models with and without effort selection, a
-mandatory-reasoning model, a model without reasoning, an alias, an expiring
-model, and one of each kind the drivable filter drops (``:batch``-only, no
-tools, image output, and a ``reasoning`` object without ``"reasoning"`` in
-``supported_parameters``).
+mandatory-reasoning model, a model without reasoning, an alias (tokenizer
+``"Router"``, but not a router), an expiring model, a kept model with a
+``reasoning`` object but no ``"reasoning"`` in ``supported_parameters`` (a
+parsing case), and one of each kind the drivable filter drops
+(``:batch``-only, no tools, image output).
 """
 
 from __future__ import annotations
@@ -28,13 +29,24 @@ _OPENROUTER_FIXTURES = Path(__file__).parent / "fixtures" / "openrouter"
 
 
 class _OpenRouterPageResponse:
+    """One recorded ``/models`` page, as an ``aiohttp`` response context manager."""
+
+    __payload: object
+
     def __init__(self, payload: object) -> None:
+        """Answer *payload* as the JSON body.
+
+        Args:
+            payload (object): The ``/models`` response body.
+        """
         self.__payload = payload
 
     def raise_for_status(self) -> None:
+        """Never raise: every recorded page is a 200."""
         return None
 
     async def json(self) -> object:
+        """The recorded body."""
         return self.__payload
 
     async def __aenter__(self) -> _OpenRouterPageResponse:

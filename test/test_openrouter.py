@@ -18,7 +18,7 @@ import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import openai
@@ -40,35 +40,9 @@ from kodo.llms import (
     get_openrouter_model,
 )
 from kodo.llms.openrouter import OpenRouterPlugin
-from kodo.llms.openrouter._openrouter import _map_finish_reason
 
 #: A ``~/.kodo`` directory with no OpenRouter catalog: every model is unknown.
 _NO_CATALOG = Path("/nonexistent-kodo-dir")
-
-# ---------------------------------------------------------------------------
-# _map_finish_reason -- pure
-# ---------------------------------------------------------------------------
-
-
-def test_map_finish_reason_stop() -> None:
-    assert _map_finish_reason("stop") == "end_turn"
-
-
-def test_map_finish_reason_tool_calls() -> None:
-    assert _map_finish_reason("tool_calls") == "tool_use"
-
-
-def test_map_finish_reason_length() -> None:
-    assert _map_finish_reason("length") == "max_tokens"
-
-
-def test_map_finish_reason_unknown_passthrough() -> None:
-    assert _map_finish_reason("content_filter") == "content_filter"
-
-
-def test_map_finish_reason_none_is_end_turn() -> None:
-    assert _map_finish_reason(None) == "end_turn"
-
 
 # ---------------------------------------------------------------------------
 # OpenRouterPlugin -- properties
@@ -605,15 +579,29 @@ _SESSION_TIERS = cloud_thinking_tiers("openrouter")
 
 
 class _Captured(Exception):
-    def __init__(self, kwargs: dict[str, Any]) -> None:
+    """Carries the keyword arguments of an intercepted SDK call out of the plugin."""
+
+    __kwargs: dict[str, object]
+
+    def __init__(self, kwargs: dict[str, object]) -> None:
+        """Capture *kwargs*.
+
+        Args:
+            kwargs (dict[str, object]): The call's keyword arguments.
+        """
         super().__init__("captured")
-        self.kwargs = kwargs
+        self.__kwargs = kwargs
+
+    @property
+    def kwargs(self) -> dict[str, object]:
+        """The captured keyword arguments."""
+        return self.__kwargs
 
 
-async def _request(
+async def _extra_body(
     kodo_dir: Path, model: str, level: str | None, monkeypatch: pytest.MonkeyPatch
-) -> dict[str, Any]:
-    """The keyword arguments the plugin hands the SDK's ``chat.completions.create``."""
+) -> dict[str, object]:
+    """The ``extra_body`` the plugin hands the SDK's ``chat.completions.create``."""
 
     async def _recorder(_self: object, **kwargs: Any) -> object:
         raise _Captured(dict(kwargs))
@@ -631,12 +619,16 @@ async def _request(
             thinking_level=level,
         ):
             pass
-    return captured.value.kwargs
+    return cast(dict[str, object], captured.value.kwargs["extra_body"])
 
 
-async def _usage_of(kodo_dir: Path, usage: object, monkeypatch: pytest.MonkeyPatch) -> Usage:
+async def _turn_end_of(
+    chunk: MagicMock, kodo_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> TurnEnd:
+    """The one ``TurnEnd`` of a ``stream_query`` whose stream is the single *chunk*."""
+
     async def _create(_self: object, **_kwargs: Any) -> object:
-        return _FakeAsyncStream([_make_chunk(content="hi", finish_reason="stop", usage=usage)])
+        return _FakeAsyncStream([chunk])
 
     monkeypatch.setattr(AsyncCompletions, "create", _create)
     plugin = OpenRouterPlugin("test-key", kodo_dir)
@@ -653,7 +645,29 @@ async def _usage_of(kodo_dir: Path, usage: object, monkeypatch: pytest.MonkeyPat
     ]
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     assert len(turn_ends) == 1
-    return turn_ends[0].usage
+    return turn_ends[0]
+
+
+async def _usage_of(kodo_dir: Path, usage: object, monkeypatch: pytest.MonkeyPatch) -> Usage:
+    chunk = _make_chunk(content="hi", finish_reason="stop", usage=usage)
+    return (await _turn_end_of(chunk, kodo_dir, monkeypatch)).usage
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "stop_reason"),
+    [
+        ("stop", "end_turn"),
+        ("tool_calls", "tool_use"),
+        ("length", "max_tokens"),
+        ("content_filter", "content_filter"),
+        (None, "end_turn"),
+    ],
+)
+async def test_finish_reason_maps_to_the_stop_reason(
+    finish_reason: str | None, stop_reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chunk = _make_chunk(content="hi", finish_reason=finish_reason, usage=_usage(10, 5))
+    assert (await _turn_end_of(chunk, _NO_CATALOG, monkeypatch)).stop_reason == stop_reason
 
 
 def test_session_vocabulary_is_part_of_openrouters() -> None:
@@ -669,7 +683,7 @@ async def test_every_catalogued_model_gets_a_reasoning_field_it_accepts(
     assert models
     for model in models:
         for tier in _SESSION_TIERS:
-            body = (await _request(openrouter_kodo_dir, model.id, tier, monkeypatch))["extra_body"]
+            body = await _extra_body(openrouter_kodo_dir, model.id, tier, monkeypatch)
             reasoning = body.get("reasoning")
             label = f"{model.id} @ {tier}"
             if not model.supports_reasoning:
@@ -681,7 +695,7 @@ async def test_every_catalogued_model_gets_a_reasoning_field_it_accepts(
                     label
                 )
             else:
-                assert reasoning is not None, label
+                assert isinstance(reasoning, dict), label
                 effort = reasoning["effort"]
                 assert effort in model.reasoning_efforts and effort != "none", label
                 if tier in model.reasoning_efforts:
@@ -701,7 +715,7 @@ async def test_an_unsupported_tier_is_clamped_to_the_nearest_lower_effort(
             below = [e for e in efforts if order.index(e) < order.index(tier)]
             above = [e for e in efforts if order.index(e) > order.index(tier)]
             expected = below[-1] if below else above[0]
-            body = (await _request(openrouter_kodo_dir, model.id, tier, monkeypatch))["extra_body"]
+            body = await _extra_body(openrouter_kodo_dir, model.id, tier, monkeypatch)
             assert body["reasoning"] == {"effort": expected}, f"{model.id} @ {tier}"
             clamped += 1
     assert clamped, "no recorded model lacks a session tier"
@@ -730,7 +744,7 @@ async def test_mandatory_model_without_effort_selection_is_sent_no_reasoning_fie
         encoding="utf-8",
     )
     for tier in _SESSION_TIERS:
-        body = (await _request(tmp_path, "x/always-thinks", tier, monkeypatch))["extra_body"]
+        body = await _extra_body(tmp_path, "x/always-thinks", tier, monkeypatch)
         assert "reasoning" not in body
 
 
@@ -739,9 +753,7 @@ async def test_model_absent_from_the_catalog_gets_the_session_tier_unclamped(
 ) -> None:
     assert get_openrouter_model(openrouter_kodo_dir, "unknown/model") is None
     for tier in _SESSION_TIERS:
-        body = (await _request(openrouter_kodo_dir, "unknown/model", tier, monkeypatch))[
-            "extra_body"
-        ]
+        body = await _extra_body(openrouter_kodo_dir, "unknown/model", tier, monkeypatch)
         assert body == {"reasoning": {"effort": tier}}
 
 
@@ -750,7 +762,7 @@ async def test_no_session_tier_sends_no_reasoning_field(
     level: str | None, openrouter_kodo_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for model in get_openrouter_catalog(openrouter_kodo_dir, include_deprecated=True):
-        body = (await _request(openrouter_kodo_dir, model.id, level, monkeypatch))["extra_body"]
+        body = await _extra_body(openrouter_kodo_dir, model.id, level, monkeypatch)
         assert body == {}, model.id
 
 
