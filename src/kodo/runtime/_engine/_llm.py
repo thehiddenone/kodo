@@ -97,8 +97,8 @@ _VENDOR_PLUGIN_FACTORIES: dict[str, _PluginFactory] = {
     "kodo.llms.kimi": lambda api_key, _settings, _key_source, kodo_dir: KimiPlugin(
         api_key, CloudCatalogView("kimi", kodo_dir)
     ),
-    "kodo.llms.openrouter": lambda api_key, _settings, _key_source, _kodo_dir: OpenRouterPlugin(
-        api_key
+    "kodo.llms.openrouter": lambda api_key, _settings, _key_source, kodo_dir: OpenRouterPlugin(
+        api_key, kodo_dir
     ),
     "kodo.llms.bedrock": lambda api_key, settings, key_source, _kodo_dir: BedrockPlugin(
         api_key, str(settings.get("bedrock_region", DEFAULT_BEDROCK_REGION)), key_source

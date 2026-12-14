@@ -15,25 +15,35 @@ chunk's own ``model`` field, and cost is read off ``usage.cost`` into
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import openai
 import pytest
+from openai.resources.chat.completions import AsyncCompletions
 
-from kodo.llms._interface import (
+from kodo.llms import (
+    OPENROUTER_CATALOG_SCHEMA,
+    OPENROUTER_REASONING_EFFORTS,
+    Message,
     ThinkingDelta,
     TokenDelta,
     ToolCallArgDelta,
     ToolCallEvent,
     TurnEnd,
     Usage,
+    cloud_thinking_tiers,
+    get_openrouter_catalog,
+    get_openrouter_model,
 )
-from kodo.llms.openrouter._openrouter import (
-    OpenRouterPlugin,
-    _map_finish_reason,
-)
+from kodo.llms.openrouter import OpenRouterPlugin
+from kodo.llms.openrouter._openrouter import _map_finish_reason
+
+#: A ``~/.kodo`` directory with no OpenRouter catalog: every model is unknown.
+_NO_CATALOG = Path("/nonexistent-kodo-dir")
 
 # ---------------------------------------------------------------------------
 # _map_finish_reason -- pure
@@ -66,12 +76,12 @@ def test_map_finish_reason_none_is_end_turn() -> None:
 
 
 def test_openrouter_plugin_name() -> None:
-    plugin = OpenRouterPlugin(api_key="test-key-123")
+    plugin = OpenRouterPlugin(api_key="test-key-123", kodo_dir=_NO_CATALOG)
     assert plugin.name == "openrouter"
 
 
 def test_openrouter_plugin_supported_models_includes_auto() -> None:
-    plugin = OpenRouterPlugin(api_key="test-key-123")
+    plugin = OpenRouterPlugin(api_key="test-key-123", kodo_dir=_NO_CATALOG)
     assert "openrouter/auto" in plugin.supported_models
 
 
@@ -82,13 +92,13 @@ def test_openrouter_plugin_supported_models_includes_auto() -> None:
 
 @pytest.mark.asyncio
 async def test_openrouter_plugin_cancel_no_stream_id() -> None:
-    plugin = OpenRouterPlugin(api_key="test-key-123")
+    plugin = OpenRouterPlugin(api_key="test-key-123", kodo_dir=_NO_CATALOG)
     await plugin.cancel("nonexistent-stream")  # should not raise
 
 
 @pytest.mark.asyncio
 async def test_openrouter_plugin_cancel_sets_event() -> None:
-    plugin = OpenRouterPlugin(api_key="test-key-123")
+    plugin = OpenRouterPlugin(api_key="test-key-123", kodo_dir=_NO_CATALOG)
     event = asyncio.Event()
     plugin._OpenRouterPlugin__cancel_events["stream-1"] = event
 
@@ -98,7 +108,7 @@ async def test_openrouter_plugin_cancel_sets_event() -> None:
 
 @pytest.mark.asyncio
 async def test_openrouter_plugin_cancel_unknown_stream_is_noop() -> None:
-    plugin = OpenRouterPlugin(api_key="test-key-123")
+    plugin = OpenRouterPlugin(api_key="test-key-123", kodo_dir=_NO_CATALOG)
     event = asyncio.Event()
     plugin._OpenRouterPlugin__cancel_events["stream-1"] = event
 
@@ -114,7 +124,7 @@ async def test_openrouter_plugin_cancel_unknown_stream_is_noop() -> None:
 @pytest.mark.asyncio
 async def test_openrouter_stream_query_yields_from_inner() -> None:
     """stream_query delegates to __stream_with_retry which yields from __raw_stream."""
-    plugin = OpenRouterPlugin(api_key="test-key-123")
+    plugin = OpenRouterPlugin(api_key="test-key-123", kodo_dir=_NO_CATALOG)
     captured_args: dict[str, Any] = {}
 
     async def _fake_with_retry(**kwargs: Any) -> Any:
@@ -209,7 +219,7 @@ def _not_cancelled() -> MagicMock:
 
 
 def _make_plugin() -> OpenRouterPlugin:
-    plugin = OpenRouterPlugin(api_key="test-key")
+    plugin = OpenRouterPlugin(api_key="test-key", kodo_dir=_NO_CATALOG)
     plugin._OpenRouterPlugin__client = MagicMock(spec=openai.AsyncOpenAI)
     return plugin
 
@@ -260,58 +270,6 @@ async def _run_raw_stream(
     ):
         events.append(event)
     return events
-
-
-# ---------------------------------------------------------------------------
-# __raw_stream -- thinking_level -> reasoning.effort
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_raw_stream_sends_reasoning_effort_when_thinking_level_set() -> None:
-    plugin = _make_plugin()
-    captured: dict[str, Any] = {}
-    _patch_client(
-        plugin,
-        [_make_chunk(content="hi", finish_reason="stop", usage=_usage(1, 1))],
-        captured_kwargs=captured,
-    )
-
-    await _run_raw_stream(plugin, "openrouter/auto", thinking_level="high")
-
-    assert captured["extra_body"] == {"reasoning": {"effort": "high"}}
-    assert captured["model"] == "openrouter/auto"
-
-
-@pytest.mark.asyncio
-async def test_raw_stream_omits_reasoning_when_thinking_level_none() -> None:
-    plugin = _make_plugin()
-    captured: dict[str, Any] = {}
-    _patch_client(
-        plugin,
-        [_make_chunk(content="hi", finish_reason="stop", usage=_usage(1, 1))],
-        captured_kwargs=captured,
-    )
-
-    await _run_raw_stream(plugin, "openrouter/auto", thinking_level=None)
-
-    assert captured["extra_body"] == {}
-
-
-@pytest.mark.asyncio
-async def test_raw_stream_ignores_unrecognized_thinking_level() -> None:
-    """Only kodo's own low/medium/high/max vocabulary is ever forwarded."""
-    plugin = _make_plugin()
-    captured: dict[str, Any] = {}
-    _patch_client(
-        plugin,
-        [_make_chunk(content="hi", finish_reason="stop", usage=_usage(1, 1))],
-        captured_kwargs=captured,
-    )
-
-    await _run_raw_stream(plugin, "openrouter/auto", thinking_level="xhigh")
-
-    assert captured["extra_body"] == {}
 
 
 # ---------------------------------------------------------------------------
@@ -413,9 +371,9 @@ async def test_raw_stream_usage_model_reflects_actual_served_model() -> None:
     _patch_client(
         plugin,
         [
-            _make_chunk(content="hi", model="anthropic/claude-sonnet-4"),
+            _make_chunk(content="hi", model="anthropic/claude-sonnet-5"),
             _make_chunk(
-                finish_reason="stop", usage=_usage(10, 5), model="anthropic/claude-sonnet-4"
+                finish_reason="stop", usage=_usage(10, 5), model="anthropic/claude-sonnet-5"
             ),
         ],
     )
@@ -423,7 +381,7 @@ async def test_raw_stream_usage_model_reflects_actual_served_model() -> None:
     events = await _run_raw_stream(plugin, "openrouter/auto")
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
-    assert turn_ends[0].usage.model == "anthropic/claude-sonnet-4"
+    assert turn_ends[0].usage.model == "anthropic/claude-sonnet-5"
 
 
 @pytest.mark.asyncio
@@ -453,7 +411,7 @@ async def test_raw_stream_captures_provider_reported_cost() -> None:
         [_make_chunk(content="hi", finish_reason="stop", usage=_usage(100, 50, cost=0.00234))],
     )
 
-    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-4")
+    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-5")
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     usage: Usage = turn_ends[0].usage
@@ -469,7 +427,7 @@ async def test_raw_stream_missing_cost_leaves_provider_reported_cost_none() -> N
         [_make_chunk(content="hi", finish_reason="stop", usage=_usage(100, 50, cost=None))],
     )
 
-    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-4")
+    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-5")
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     assert turn_ends[0].usage.provider_reported_cost is None
@@ -591,7 +549,7 @@ async def test_raw_stream_usage_includes_cache_read_tokens() -> None:
         [_make_chunk(content="hi", finish_reason="stop", usage=_usage(100, 50, cached_tokens=20))],
     )
 
-    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-4")
+    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-5")
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     usage: Usage = turn_ends[0].usage
@@ -609,7 +567,7 @@ async def test_raw_stream_usage_missing_cache_details_defaults_to_zero() -> None
         [_make_chunk(content="hi", finish_reason="stop", usage=_usage(10, 5, cached_tokens=None))],
     )
 
-    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-4")
+    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-5")
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     assert turn_ends[0].usage.cache_read_tokens == 0
@@ -620,7 +578,7 @@ async def test_raw_stream_stop_reason_max_tokens() -> None:
     plugin = _make_plugin()
     _patch_client(plugin, [_make_chunk(finish_reason="length", usage=_usage(10, 5))])
 
-    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-4")
+    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-5")
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     assert turn_ends[0].stop_reason == "max_tokens"
@@ -631,7 +589,143 @@ async def test_raw_stream_no_tool_call_is_end_turn() -> None:
     plugin = _make_plugin()
     _patch_client(plugin, [_make_chunk(content="hi", finish_reason="stop", usage=_usage(10, 5))])
 
-    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-4")
+    events = await _run_raw_stream(plugin, "anthropic/claude-sonnet-5")
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     assert turn_ends[0].stop_reason == "end_turn"
+
+
+# ---------------------------------------------------------------------------
+# Request shape and usage through the public stream_query, against the
+# OpenRouter catalog recorded 2026-12-13 (conftest.py's openrouter_kodo_dir)
+# ---------------------------------------------------------------------------
+
+_SESSION_TIERS = cloud_thinking_tiers("openrouter")
+
+
+class _Captured(Exception):
+    def __init__(self, kwargs: dict[str, Any]) -> None:
+        super().__init__("captured")
+        self.kwargs = kwargs
+
+
+async def _request(
+    kodo_dir: Path, model: str, level: str | None, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """The keyword arguments the plugin hands the SDK's ``chat.completions.create``."""
+
+    async def _recorder(_self: object, **kwargs: Any) -> object:
+        raise _Captured(dict(kwargs))
+
+    monkeypatch.setattr(AsyncCompletions, "create", _recorder)
+    plugin = OpenRouterPlugin("test-key", kodo_dir)
+    with pytest.raises(_Captured) as captured:
+        async for _ in plugin.stream_query(
+            stream_id="s",
+            model=model,
+            system="sys",
+            messages=[Message(role="user", content="hi")],
+            tools=[],
+            cache_breakpoints=[],
+            thinking_level=level,
+        ):
+            pass
+    return captured.value.kwargs
+
+
+def test_session_vocabulary_is_part_of_openrouters() -> None:
+    """Clamping ranks session tiers inside OpenRouter's own effort order."""
+    assert _SESSION_TIERS
+    assert set(_SESSION_TIERS) <= set(OPENROUTER_REASONING_EFFORTS)
+
+
+async def test_every_catalogued_model_gets_a_reasoning_field_it_accepts(
+    openrouter_kodo_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models = get_openrouter_catalog(openrouter_kodo_dir, include_deprecated=True)
+    assert models
+    for model in models:
+        for tier in _SESSION_TIERS:
+            body = (await _request(openrouter_kodo_dir, model.id, tier, monkeypatch))["extra_body"]
+            reasoning = body.get("reasoning")
+            label = f"{model.id} @ {tier}"
+            if not model.supports_reasoning:
+                assert reasoning is None, label
+            elif model.reasoning_efforts is None:
+                assert reasoning == {"effort": tier}, label
+            elif not [e for e in model.reasoning_efforts if e != "none"]:
+                assert reasoning == (None if model.reasoning_mandatory else {"enabled": True}), (
+                    label
+                )
+            else:
+                assert reasoning is not None, label
+                effort = reasoning["effort"]
+                assert effort in model.reasoning_efforts and effort != "none", label
+                if tier in model.reasoning_efforts:
+                    assert effort == tier, label
+
+
+async def test_an_unsupported_tier_is_clamped_to_the_nearest_lower_effort(
+    openrouter_kodo_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order = OPENROUTER_REASONING_EFFORTS
+    clamped = 0
+    for model in get_openrouter_catalog(openrouter_kodo_dir, include_deprecated=True):
+        efforts = [e for e in (model.reasoning_efforts or ()) if e != "none"]
+        for tier in _SESSION_TIERS:
+            if not efforts or tier in efforts:
+                continue
+            below = [e for e in efforts if order.index(e) < order.index(tier)]
+            above = [e for e in efforts if order.index(e) > order.index(tier)]
+            expected = below[-1] if below else above[0]
+            body = (await _request(openrouter_kodo_dir, model.id, tier, monkeypatch))["extra_body"]
+            assert body["reasoning"] == {"effort": expected}, f"{model.id} @ {tier}"
+            clamped += 1
+    assert clamped, "no recorded model lacks a session tier"
+
+
+async def test_mandatory_model_without_effort_selection_is_sent_no_reasoning_field(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No recorded drivable model has this shape today, so the cache states it."""
+    cache = tmp_path / "etc" / "openrouter-models.json"
+    cache.parent.mkdir(parents=True)
+    cache.write_text(
+        json.dumps(
+            {
+                "schema": OPENROUTER_CATALOG_SCHEMA,
+                "models": [
+                    {
+                        "id": "x/always-thinks",
+                        "supports_reasoning": True,
+                        "reasoning_efforts": [],
+                        "reasoning_mandatory": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    for tier in _SESSION_TIERS:
+        body = (await _request(tmp_path, "x/always-thinks", tier, monkeypatch))["extra_body"]
+        assert "reasoning" not in body
+
+
+async def test_model_absent_from_the_catalog_gets_the_session_tier_unclamped(
+    openrouter_kodo_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert get_openrouter_model(openrouter_kodo_dir, "unknown/model") is None
+    for tier in _SESSION_TIERS:
+        body = (await _request(openrouter_kodo_dir, "unknown/model", tier, monkeypatch))[
+            "extra_body"
+        ]
+        assert body == {"reasoning": {"effort": tier}}
+
+
+@pytest.mark.parametrize("level", [None, "xhigh", "none", ""])
+async def test_no_session_tier_sends_no_reasoning_field(
+    level: str | None, openrouter_kodo_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for model in get_openrouter_catalog(openrouter_kodo_dir, include_deprecated=True):
+        body = (await _request(openrouter_kodo_dir, model.id, level, monkeypatch))["extra_body"]
+        assert body == {}, model.id

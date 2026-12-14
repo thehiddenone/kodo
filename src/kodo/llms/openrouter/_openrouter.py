@@ -6,9 +6,11 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import openai
 
+from kodo.llms import OPENROUTER_REASONING_EFFORTS, get_openrouter_model
 from kodo.llms._interface import (
     LLMPlugin,
     Message,
@@ -21,6 +23,7 @@ from kodo.llms._interface import (
     TurnEnd,
     Usage,
 )
+from kodo.llms.cloud_catalog import clamp_thinking_tier
 
 from ._convert import build_chat_messages, build_openai_tools
 from ._retry import with_retry_iter
@@ -37,13 +40,12 @@ _log = logging.getLogger(__name__)
 # for Gemini/Qwen/DeepSeek/Kimi.
 _BASE_URL = "https://openrouter.ai/api/v1"
 
-# OpenRouter's unified `reasoning.effort` parameter accepts several literal
-# values kodo never sends ("minimal", "xhigh", "none") -- only these four are
-# valid `thinking_level`s for the synthetic "openrouter" thinking family
-# (kodo/runtime/_engine/_llm.py's _OPENROUTER_THINKING_TIERS), so they're the
-# only ones this plugin ever forwards. Unsupported models are documented to
-# silently ignore the whole `reasoning` field
-# (https://openrouter.ai/docs/use-cases/reasoning-tokens).
+# The session tiers of the synthetic "openrouter" thinking family
+# (kodo.llms._cloud_thinking) -- the only thinking_level values this plugin
+# acts on. Each is then clamped to the target model's own
+# `reasoning.supported_efforts` from OpenRouter's catalog
+# (kodo.llms._openrouter_catalog), over OpenRouter's full effort vocabulary,
+# so a "max" session sends "xhigh" to a model whose highest effort is xhigh.
 _VALID_EFFORTS = frozenset({"low", "medium", "high", "max"})
 
 
@@ -79,8 +81,9 @@ class OpenRouterPlugin(LLMPlugin):
     vendor's cloud model catalog (:mod:`kodo.llms.cloud_catalog`) — it is either
     the special router pseudo-model ``"openrouter/auto"`` or any of the 400+
     models in OpenRouter's own dynamically fetched catalog
-    (:mod:`kodo.llms._openrouter_catalog`), so this plugin never assumes
-    anything about which specific model it's talking to.
+    (:mod:`kodo.llms._openrouter_catalog`). The plugin reads that catalog
+    only for the target model's reasoning facts; a model absent from it is
+    still sent, with the session tier unclamped.
 
     Two consequences of that follow through the streaming loop:
 
@@ -92,8 +95,14 @@ class OpenRouterPlugin(LLMPlugin):
       :class:`~kodo.llms.llamacpp._llama.LlamaPlugin` uses for local models,
       extended to this one cloud vendor (see
       ``kodo.runtime._engine._llm.LLMPlumbingMixin._thinking_kwargs``) —
-      mapped directly onto OpenRouter's own unified ``reasoning.effort``
-      parameter (https://openrouter.ai/docs/use-cases/reasoning-tokens).
+      mapped onto OpenRouter's own unified ``reasoning.effort`` parameter
+      (https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
+      clamped per model (:meth:`__reasoning`): no ``reasoning`` field for a
+      model without reasoning support; the session tier, or the nearest
+      effort the model lists in ``supported_efforts``, for one with effort
+      selection; ``{"enabled": true}`` for a reasoning model with no effort
+      selection that can switch reasoning off. ``"none"`` is never sent, so
+      a model whose reasoning is ``mandatory`` is never asked to disable it.
     * **Cost is read off the response, not computed from a pricing table.**
       Every catalog vendor's cost multiplies token counts by its model's
       catalog price (:mod:`kodo.llms._pricing`). That doesn't scale to 400+
@@ -112,16 +121,20 @@ class OpenRouterPlugin(LLMPlugin):
 
     __client: openai.AsyncOpenAI
     __cancel_events: dict[str, asyncio.Event]
+    __kodo_dir: Path
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, kodo_dir: Path) -> None:
         """Initialise with an OpenRouter API key.
 
         Args:
             api_key (str): OpenRouter API key (not written to disk per NFR-06).
+            kodo_dir (Path): The user-level ``~/.kodo`` directory whose
+                OpenRouter catalog cache supplies each model's reasoning facts.
         """
         # max_retries=0: kodo.llms._provider_retry/_gateway own retry/backoff.
         self.__client = openai.AsyncOpenAI(api_key=api_key, base_url=_BASE_URL, max_retries=0)
         self.__cancel_events = {}
+        self.__kodo_dir = kodo_dir
 
     @property
     def name(self) -> str:
@@ -151,7 +164,7 @@ class OpenRouterPlugin(LLMPlugin):
         Args:
             stream_id (str): Caller-supplied ID; pass to :meth:`cancel` to abort.
             model (str): OpenRouter model identifier (``"openrouter/auto"``
-                or any catalog model id, e.g. ``"anthropic/claude-sonnet-4"``).
+                or any catalog model id, e.g. ``"anthropic/claude-sonnet-5"``).
             system (str): System prompt text (sent as the first ``system`` message).
             messages (list[Message]): Conversation history.
             tools (list[ToolSpec]): Tools the model may invoke.
@@ -159,8 +172,10 @@ class OpenRouterPlugin(LLMPlugin):
                 ignored -- see the class docstring.
             thinking_level (str | None): The session's reasoning-effort
                 tier for the synthetic "openrouter" thinking family
-                (``"low"``/``"medium"``/``"high"``/``"max"``), or ``None``.
-                Forwarded verbatim as OpenRouter's ``reasoning.effort``.
+                (``"low"``/``"medium"``/``"high"``/``"max"``), or ``None``
+                (no ``reasoning`` field: the model's own default). Sent as
+                OpenRouter's ``reasoning.effort``, clamped to the model's own
+                supported efforts (see the class docstring).
 
         Yields:
             StreamEvent: Token/reasoning deltas, tool calls, then :class:`TurnEnd`.
@@ -237,8 +252,9 @@ class OpenRouterPlugin(LLMPlugin):
         oai_tools = build_openai_tools(tools)
 
         extra_body: dict[str, object] = {}
-        if thinking_level in _VALID_EFFORTS:
-            extra_body["reasoning"] = {"effort": thinking_level}
+        reasoning = self.__reasoning(model, thinking_level)
+        if reasoning is not None:
+            extra_body["reasoning"] = reasoning
 
         tool_ids: dict[int, str] = {}
         tool_names: dict[int, str] = {}
@@ -350,6 +366,25 @@ class OpenRouterPlugin(LLMPlugin):
             ),
             stop_reason=_map_finish_reason(finish_reason),
         )
+
+    def __reasoning(self, model: str, thinking_level: str | None) -> dict[str, object] | None:
+        """The ``reasoning`` request field for *model* at *thinking_level*; ``None`` omits it."""
+        if thinking_level is None or thinking_level not in _VALID_EFFORTS:
+            return None
+        info = get_openrouter_model(self.__kodo_dir, model)
+        if info is None or info.reasoning_efforts is None:
+            # Absent from the catalog, or a model that takes every effort.
+            return {"effort": thinking_level}
+        if not info.supports_reasoning:
+            return None
+        efforts = [e for e in info.reasoning_efforts if e != "none"]
+        if efforts:
+            return {
+                "effort": clamp_thinking_tier(thinking_level, efforts, OPENROUTER_REASONING_EFFORTS)
+            }
+        # No effort selection: reasoning can only be switched on, and a
+        # mandatory model reasons without being asked.
+        return None if info.reasoning_mandatory else {"enabled": True}
 
     @staticmethod
     def __extract_reasoning(delta: object) -> str:
