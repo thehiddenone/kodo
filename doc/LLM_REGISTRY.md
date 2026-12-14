@@ -609,59 +609,98 @@ OpenAI/Meta/Google all do for their own shapes, flagged in that module's
 docstring as an assumption to revisit if a stricter requirement turns up
 later.
 
-Today's DeepSeek entry (`kodo/llms/deepseek/`, plugin class `DeepSeekPlugin`)
-— `deepseek-v4-pro`/`deepseek-v4-flash` (source: web research —
-morphllm.com, cloudzero.com, flowith.io, benchlm.ai, openrouter.ai, as of
-2026-08-16; DeepSeek's legacy `deepseek-chat`/`deepseek-reasoner` aliases
-were deprecated 2026-07-24 in favor of these explicit model ids, so both the
-model ids and the pricing table carry the same "hand-picked from external
-sources" epistemic status as the OpenAI/Google/Alibaba tables). Two SKUs
-against kodo's four effort tiers — unlike every other multi-SKU vendor here
-(OpenAI/Alibaba's "middle SKU covers two tiers", Google's asymmetric 3-1),
-DeepSeek splits evenly: `deepseek-v4-flash` covers `low`/`medium`,
-`deepseek-v4-pro` covers `high`/`max` (`kodo/llms/deepseek/_catalog_table.py`'s `TIER_PREFERENCES`) — a plain 2-2 split, since DeepSeek's own
-naming already makes the capability/cost gap explicit (Pro is the
-deep-reasoning flagship, Flash the fast/cheap everyday model), unlike
-Google's Flash/Flash-Lite pair where "Flash" itself is the strong SKU.
-**Like Google/Alibaba (and unlike Anthropic/OpenAI/Meta), DeepSeek is built
-against Chat Completions** (`client.chat.completions.create`), via
-DeepSeek's own OpenAI-compatible endpoint
-(<https://api-docs.deepseek.com/>, `https://api.deepseek.com/v1`) — so
-`kodo/llms/deepseek/_convert.py`/`_deepseek.py` are adapted from
-`kodo/llms/alibaba/_convert.py`/`_qwen.py` rather than copied from
-OpenAI's/Meta's Responses-API converters. Reasoning ("thinking") is enabled
-unconditionally for both models, same posture as Alibaba, but with a
-**graded** `reasoning_effort` string (`"high"` for Flash, `"max"` for Pro)
-nested alongside a `thinking.type: "enabled"` toggle inside `extra_body` —
-neither is a standard OpenAI Chat Completions parameter (per DeepSeek's own
-docs), and this is a third distinct shape from Gemini's direct
-`reasoning_effort=` kwarg and Qwen's flat boolean `enable_thinking`, so
-`_deepseek.py`'s `_REASONING_EFFORT` table picks one fixed effort string per
-model (not per kodo tier), same "no per-tier knob to thread through the
-silent-turn helpers for one vendor's benefit alone" rationale as every other
-vendor's table here. Streamed reasoning text arrives on
-`delta.reasoning_content`, the same field name/shape Gemini/Qwen use. Prompt
-caching is automatic on DeepSeek's side (its disk-backed context cache), so
-`cache_breakpoints` is accepted and ignored, same as OpenAI/Meta/Google/
-Alibaba. Pricing (`kodo/llms/deepseek/_catalog_table.py`'s `PRICES`) is $0.435/$0.87/$0.003625
-and $0.14/$0.28/$0.0028 per-million input/output/cached-input for Pro and
-Flash respectively; `cache_write` is `0.0` (no separate cache-write charge on
-this endpoint) — note the two models' cache-read discount ratios don't match
-each other (~1/120 for Pro vs. ~1/50 for Flash), which reads as ordinary
-aggregator noise across sources rather than a documented per-model policy,
-flagged rather than silently reconciled. Since DeepSeek is reached through
-the `openai` Python SDK pointed at a custom `base_url` (same pattern as
-Meta/Google/Alibaba), `deepseek/_retry.py` wires the shared
-`_provider_retry` core with the identical `openai.*` exception classes the
-other four vendors' `_retry.py` use.
+DeepSeek (`kodo/llms/deepseek/`, plugin class `DeepSeekPlugin`) **lists its
+models from DeepSeek's own API** (doc/CLOUD_CATALOG.md). The catalog source
+(`kodo/llms/deepseek/_catalog.py`) calls `GET https://api.deepseek.com/models`
+(<https://api-docs.deepseek.com/api/list-models>). The answer is one page: the
+documented envelope is `{"object": "list", "data": [...]}` with no paging
+fields, and a live `?limit=1` request still returned the whole list. An
+answer that announces more pages (`has_more: true`) is rejected rather than
+silently truncated.
 
-**DeepSeek has no `thought_signature`-style tool-call replay requirement.**
-Gemini's thinking models reject a replayed tool call missing its exact
-per-call signature (HTTP 400, see above); no equivalent hard requirement was
-found in DeepSeek's docs. `kodo/llms/deepseek/_convert.py` therefore drops a
-persisted `thinking` block outright on replay, same as OpenAI/Meta/Google/
-Alibaba all do for their own shapes, flagged in that module's docstring as
-an assumption to revisit if a stricter requirement turns up later.
+*Filter.* An entry is kept when its `id` is a non-empty string and both its
+`input_modalities` and its `output_modalities` contain `"text"` (a missing
+list counts as text, since DeepSeek may omit a metadata field it has no value
+for; its speech, OCR and search APIs are separate endpoints that never appear
+in `/models`). Nothing is filtered by id: previews and experimental ids are
+kept, and DeepSeek lists aliases (`deepseek-flash` is served by
+DeepSeek-V4.1-Flash-1017), not dated snapshots. The API has no deprecation or
+shutdown field; DeepSeek retires a model by dropping it from the list (a
+retired id answers 404 on `GET /models/{id}`, while chat requests to the old
+name are still routed to its successor). Should a listed id be one the change
+log announces as retired (`RETIRED_MODELS`: `deepseek-v4-flash`,
+`deepseek-v4-flash-vision-exp`, `deepseek-chat`, `deepseek-reasoner`), it is
+marked deprecated: hidden from pickers, still resolvable.
+
+*From the API:* the id, display name (`name`, e.g. `DeepSeek-V4.1-Flash`),
+`context_window` (1,048,576; DeepSeek's figure counts input plus output, and
+kōdo uses it unchanged as the input budget), `max_output_tokens` (393,216),
+and the effort levels with their default (`effort.supported_levels` →
+`thinking_tiers`, `effort.default_level` → `thinking_default`; both models
+list `low`/`high`/`max`, default `high`). On 2026-12-13 the API lists
+`deepseek-flash` and `deepseek-v4-pro`; neither is deprecated.
+
+*From kōdo's table* (`kodo/llms/deepseek/_catalog_table.py`, every table
+citing the vendor page it came from), only what the API lacks:
+
+* **Prices** (`PRICES`, USD per million input / output / cache-hit tokens,
+  from <https://api-docs.deepseek.com/quick_start/pricing>): `deepseek-v4-pro`
+  $1.32 / $3.96 / $0.044, `deepseek-flash` $0.30 / $1.20 / $0.006, no
+  cache-write charge. DeepSeek bills by time of day — off-peak is half the
+  peak rate; peak is 01:00–04:00 and 06:00–10:00 UTC, Monday to Friday — which
+  a catalog price cannot express, so kōdo prices every call at the **peak**
+  rate and an estimate never undercounts. The retired `deepseek-v4-flash` and
+  `deepseek-v4-flash-vision-exp` names, which DeepSeek still serves with
+  V4.1 Flash "billed at the Flash price", keep the Flash row so old session
+  logs stay priced; `deepseek-chat`/`deepseek-reasoner` were shut down on
+  2026-07-24 and stay unpriced.
+* **Display rank** (`DISPLAY_ORDER`): the API lists models alphabetically, so
+  `deepseek-v4-pro` (the larger, dearer model) is placed first, then
+  `deepseek-flash`; any other listed model follows in the API's order.
+* **Blurbs** (`RECOMMENDATIONS`) and the **retired-id list** above.
+* **Tier defaults** (`TIER_PREFERENCES`): `low`/`medium` run `deepseek-flash`
+  (fallback `deepseek-v4-pro`), `high`/`max` run `deepseek-v4-pro` (fallback
+  `deepseek-flash`).
+* **Thinking vocabulary** (`THINKING_FAMILY`, `deepseek_reasoning_effort`):
+  the ordered union of the listed models' effort levels, `low`/`high`/`max`,
+  default `high` — the flagship's `effort.default_level` and DeepSeek's
+  documented default. DeepSeek folds `minimal` into `low` and
+  `medium`/`xhigh` into `high`, so those are never offered.
+
+**DeepSeek is built against Chat Completions** (`client.chat.completions.create`)
+on DeepSeek's OpenAI-compatible endpoint (`https://api.deepseek.com/v1`), so
+`kodo/llms/deepseek/_convert.py`/`_deepseek.py` are adapted from
+`kodo/llms/alibaba/_convert.py`/`_qwen.py`. The request shape is read from
+the model's catalog entry: a model with effort levels gets
+`extra_body={"thinking": {"type": "enabled"}}` plus the session tier, clamped
+to its own levels (`CloudCatalogView.request_tier`), as a top-level
+`reasoning_effort`; a catalogued model without levels gets neither field; a
+model absent from the catalog gets the thinking shape with the tier
+unclamped. `max_tokens` is not sent, so DeepSeek's documented defaults apply
+(64K in thinking mode, 128K at `max`): the 384K ceiling would only let a turn
+run far longer, and input plus output is capped by the context length.
+Streamed reasoning arrives on `delta.reasoning_content`. Prompt caching is
+automatic on DeepSeek's side, so `cache_breakpoints` is accepted and ignored.
+**Usage** (doc/CLOUD_CATALOG.md D5): DeepSeek's `prompt_tokens` "equals
+prompt_cache_hit_tokens + prompt_cache_miss_tokens", so `Usage.input_tokens`
+is `prompt_tokens` minus the cache-hit count (`prompt_tokens_details.
+cached_tokens`, else `prompt_cache_hit_tokens`; never below 0) and the hit
+count is `cache_read_tokens` — cached tokens are billed once, at the cache
+rate. Since DeepSeek is reached through the `openai` Python SDK pointed at a
+custom `base_url`, `deepseek/_retry.py` wires the shared `_provider_retry`
+core with the same `openai.*` exception classes as the other
+OpenAI-SDK vendors.
+
+**DeepSeek requires the reasoning back.** "For requests carrying the tools
+parameter, the reasoning_content must be fully passed back to the API in all
+subsequent requests — even for turns where the model did not perform a tool
+call. If your code does not correctly pass back reasoning_content, the API
+will return a 400 error" (<https://api-docs.deepseek.com/guides/thinking_mode>).
+`kodo/llms/deepseek/_convert.py` therefore sends every replayed assistant
+message with `reasoning_content`: the text of its persisted `thinking` blocks,
+or `""` when it had none (without tools the field is ignored). Verified live
+on 2026-12-13: a replayed tool-call turn without the field was rejected with
+HTTP 400; with it (and `""` on a text-only turn) the request was accepted.
 
 Today's Kimi entry (`kodo/llms/kimi/`, plugin class `KimiPlugin`) — Moonshot
 AI's current (source: web research — morphllm.com, benchlm.ai, requesty.ai,
@@ -2553,7 +2592,7 @@ payload unconditionally rather than derived from an installed-model registry.
 | `meta` | `meta_reasoning_effort` | minimal, low, medium, high, xhigh, max | `high` | Responses API `reasoning.effort` (`max` only on the models that accept it) |
 | `google` | `google_thinking_level` | minimal, low, medium, high, xhigh | `medium` | Chat Completions `reasoning_effort` (Google maps it onto Gemini's thinking levels; `xhigh` on Gemini 4 Neon/Hydrogen only, `minimal` not on Gemini 4 or 3.8 Flash) |
 | `alibaba` | `alibaba_reasoning_effort` | low, medium, high, xhigh | `high` | `extra_body.reasoning_effort`, alongside the always-on `enable_thinking`; models without documented values get none |
-| `deepseek` | `deepseek_reasoning_effort` | low, high, max | `high` | top-level `reasoning_effort`, alongside `extra_body.thinking.type` |
+| `deepseek` | `deepseek_reasoning_effort` | low, high, max | `high` | top-level `reasoning_effort`, alongside `extra_body.thinking.type`, clamped to each model's API-listed `effort.supported_levels`; omitted for a model that lists none |
 | `kimi` | `kimi_reasoning_effort` | low, high, max | `max` | top-level `reasoning_effort` (K3 only) |
 | `openrouter` | `openrouter_reasoning_effort` | low, medium, high, max | `medium` | `reasoning.effort`, clamped per model to its `supported_efforts` — see §3a |
 | `bedrock` | `bedrock_effort` | low, medium, high, xhigh, max | `high` | `additionalModelRequestFields.output_config.effort` + `thinking.type: "adaptive"`, **Claude models only** — see §3b |
