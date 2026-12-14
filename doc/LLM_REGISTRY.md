@@ -116,7 +116,9 @@ The vendor subsections below describe the lineup each vendor's
 `_catalog_table.py` carries today; where they name a vendor's former
 `_usage.py`, `_cloud_registry.py` tuple or `kodo/server/_config.py` tier
 defaults, those tables now live in that vendor's `_catalog_table.py`
-(`PRICES`, `MODELS`, `TIER_PREFERENCES`).
+(`PRICES`, `TIER_PREFERENCES`, and `MODELS` for a vendor whose model list is
+still a table; Anthropic's comes from its Models API, so its table has no
+`MODELS`).
 
 **Anthropic** (`kodo/llms/anthropic/`, plugin class `ClaudePlugin`) is a
 **live** catalog: `AnthropicCatalogSource.fetch` (`_catalog.py`) calls
@@ -2316,7 +2318,10 @@ Four rules explain every entry in that table:
    that never touches the control behaves as it did before the control
    existed (`anthropic`'s `high` is its flagship Fable 5.2's API default;
    Opus 5.5 and Haiku 5.5 default to `medium`, which their catalog
-   `thinking_default` records; `meta`'s `medium` is the fixed value the plugin
+   `thinking_default` records for display only: the session tier starts at
+   the family default `high` and is clamped per model, so a session that
+   never touches the control sends `high` to Opus 5.5 and Haiku 5.5, one level
+   above their API default; `meta`'s `medium` is the fixed value the plugin
    used to send).
 3. **Tier sets are vendor-scoped, never model-scoped.** One session talks to
    several of a vendor's models within a single turn — each agent capability
