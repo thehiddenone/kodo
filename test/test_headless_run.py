@@ -58,11 +58,15 @@ class _FakeKodo:
         agents: tuple[str, ...] = ("kodo_problem_solver",),
         thinking_ok: bool = True,
         failing_request: str | None = None,
+        catalog_vendors: tuple[str, ...] = (),
+        refresh_error: str | None = None,
     ) -> None:
         self.turn = turn
         self.agents = agents
         self.thinking_ok = thinking_ok
         self.failing_request = failing_request
+        self.catalog_vendors = catalog_vendors
+        self.refresh_error = refresh_error
         self.received: list[dict[str, object]] = []
 
     async def handle(self, request: web.Request) -> web.WebSocketResponse:
@@ -87,7 +91,20 @@ class _FakeKodo:
         if kind == self.failing_request:
             return {"type": "error", "code": "bad_request", "message": f"{kind} refused"}
         if kind == "hello":
-            return {"type": "hello.ack", "session_id": _SESSION_ID, "state": {"phase": "intake"}}
+            ack: dict[str, object] = {
+                "type": "hello.ack",
+                "session_id": _SESSION_ID,
+                "state": {"phase": "intake"},
+            }
+            if self.catalog_vendors:
+                ack["cloud_registry"] = {v: {"models": []} for v in self.catalog_vendors}
+            return ack
+        if kind == "cloud.models.refresh":
+            return {
+                "type": "cloud.models.refresh.ack",
+                "ok": self.refresh_error is None,
+                "error": self.refresh_error,
+            }
         if kind == "top_agents.list":
             return {"type": "top_agents.list.ack", "agents": [{"name": a} for a in self.agents]}
         if kind == "thinking_level.set":
@@ -407,6 +424,54 @@ async def test_completed_cloud_run_reports_the_turn_and_exports_the_transcript(
     started = events[0]
     assert started["type"] == "run.start"
     assert not Path(str(started["home"])).exists()
+
+
+async def test_a_catalog_vendor_is_refreshed_with_the_environment_key_after_hello(
+    sandbox: Path, spawn: Callable[..., _Spawner]
+) -> None:
+    kodo = _FakeKodo(catalog_vendors=("anthropic",))
+    spawn(kodo)
+
+    result, events = await _run(
+        HeadlessOptions(prompt="go", model="anthropic/claude-sonnet-5", cwd=sandbox)
+    )
+
+    assert result.outcome == RunOutcome.COMPLETED.value, result.error
+    walk = [str(r["type"]) for r in kodo.received]
+    assert walk[:3] == ["hello", "cloud.models.refresh", "top_agents.list"]
+    refresh = kodo.received[1]
+    assert refresh["vendor"] == "anthropic" and refresh["api_key"] == "k-test"
+    assert "k-test" not in json.dumps(events)
+    assert not [e for e in events if e["type"] == "warning"]
+
+
+async def test_a_failed_catalog_refresh_only_warns(
+    sandbox: Path, spawn: Callable[..., _Spawner]
+) -> None:
+    kodo = _FakeKodo(catalog_vendors=("anthropic",), refresh_error="HTTP 503")
+    spawn(kodo)
+
+    result, events = await _run(
+        HeadlessOptions(prompt="go", model="anthropic/claude-sonnet-5", cwd=sandbox)
+    )
+
+    assert result.outcome == RunOutcome.COMPLETED.value, result.error
+    warnings = [str(e["message"]) for e in events if e["type"] == "warning"]
+    assert any("anthropic model catalog" in w and "HTTP 503" in w for w in warnings)
+    assert "k-test" not in json.dumps(events)
+
+
+async def test_a_vendor_without_a_catalog_is_not_refreshed(
+    sandbox: Path, spawn: Callable[..., _Spawner], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k-or")
+    kodo = _FakeKodo(catalog_vendors=("anthropic",))
+    spawn(kodo)
+
+    result, _ = await _run(HeadlessOptions(prompt="go", model="openrouter/x/y", cwd=sandbox))
+
+    assert result.outcome == RunOutcome.COMPLETED.value, result.error
+    assert "cloud.models.refresh" not in [str(r["type"]) for r in kodo.received]
 
 
 async def test_kept_home_and_existing_kodo_dir_survive_the_run(

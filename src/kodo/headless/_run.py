@@ -7,7 +7,9 @@
    fails here already when no environment variable carries its API key.
 3. Spawn ``kodo-server --headless-sandbox <cwd> [--llama-url <url>]`` with the
    isolated home, via :class:`~._server.ServerProcess`.
-4. Drive one session: ``hello`` → ``agent.set`` → ``workspace.folders`` (the
+4. Drive one session: ``hello`` → (a cloud-catalog vendor only: refresh its
+   model catalog with the environment's key, ``cloud.models.refresh``, 20 s
+   cap, a failure only warns) → ``agent.set`` → ``workspace.folders`` (the
    one root) → ``mode.set {autonomous}`` → optional ``thinking_level.set`` →
    ``prompt.submit`` → wait for the turn to end (bounded by ``timeout``).
 5. Always clean up — stop the turn on timeout or signal, shut down the server
@@ -39,6 +41,7 @@ from pathlib import Path
 from kodo.common import bedrock_region, resolve_vendor_api_key, vendor_credential_env_names
 from kodo.transport import (
     MSG_AGENT_SET,
+    MSG_CLOUD_MODELS_REFRESH,
     MSG_MODE_SET,
     MSG_PROMPT_SUBMIT,
     MSG_THINKING_LEVEL_SET,
@@ -60,6 +63,10 @@ _log = logging.getLogger(__name__)
 _LLAMA_READY_TIMEOUT = 300.0
 _STOP_SETTLE_TIMEOUT = 30.0
 _SERVER_START_TIMEOUT = 60.0
+# How long the startup catalog refresh may take before the run goes ahead on
+# the shipped (or cached) catalog (doc/CLOUD_CATALOG.md §8 trigger 6).
+_CATALOG_REFRESH_TIMEOUT = 20.0
+_WARNING_DETAIL_CHARS = 300
 
 
 @dataclass(frozen=True)
@@ -297,7 +304,8 @@ class HeadlessRun:
 
     async def __setup_session(self, client: HeadlessClient, cwd: Path) -> None:
         opts = self.__options
-        await client.hello()
+        ack = await client.hello()
+        await self.__refresh_cloud_catalog(client, ack)
         catalog = await client.request(MSG_TOP_AGENTS_LIST, session_scoped=False)
         raw_agents = catalog.get("agents")
         names = (
@@ -322,6 +330,36 @@ class HeadlessRun:
                 raise _StartupError(
                     f"Thinking level {opts.thinking_level!r} is not valid for {opts.model!r}"
                 )
+
+    async def __refresh_cloud_catalog(self, client: HeadlessClient, ack: dict[str, object]) -> None:
+        """Refresh the run's cloud-catalog vendor with the environment's key.
+
+        Only for a vendor ``hello.ack``'s ``cloud_registry`` lists (OpenRouter
+        and Bedrock keep catalogs of their own). Bounded and non-fatal: a
+        failure is a ``warning`` event and the server keeps its shipped or
+        cached catalog. The key goes to the server only; it is never emitted.
+        """
+        vendor = ModelSpec.parse(self.__options.model).vendor
+        registry = ack.get("cloud_registry")
+        if vendor is None or not isinstance(registry, dict) or vendor not in registry:
+            return
+        key = resolve_vendor_api_key(vendor, os.environ)
+        if key is None:
+            return
+        try:
+            await client.request(
+                MSG_CLOUD_MODELS_REFRESH,
+                {"vendor": vendor, "api_key": key},
+                session_scoped=False,
+                timeout=_CATALOG_REFRESH_TIMEOUT,
+            )
+        except (RequestError, TimeoutError, ConnectionError) as exc:
+            detail = str(exc).replace(key, "***")[:_WARNING_DETAIL_CHARS]
+            self.__sink.emit(
+                "warning",
+                message=f"Could not refresh the {vendor} model catalog; using the shipped "
+                f"or cached one ({type(exc).__name__}: {detail})",
+            )
 
     async def __drive(self, client: HeadlessClient) -> tuple[RunOutcome, str]:
         client.begin_turn()
