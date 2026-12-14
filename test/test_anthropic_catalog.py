@@ -34,22 +34,40 @@ from kodo.llms.cloud_catalog import (
     CloudPricing,
     clamp_thinking_tier,
 )
+from kodo.project import kodo_user_dir
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "cloud_catalog" / "anthropic"
 _KEY = "sk-ant-test-not-a-real-key"
 _VENDOR = CATALOG_SOURCE.vendor
 
 
-def _load(name: str) -> dict[str, Any]:
-    return cast(dict[str, Any], json.loads((_FIXTURES / name).read_text(encoding="utf-8")))
+def _obj(raw: object) -> dict[str, object]:
+    """*raw* as a JSON object (the same dict, so edits reach the page)."""
+    assert isinstance(raw, dict), raw
+    return cast(dict[str, object], raw)
 
 
-def _recorded_pages() -> list[dict[str, Any]]:
+def _entries_of(page: Mapping[str, object]) -> list[dict[str, object]]:
+    """The ``data`` entries of one recorded page."""
+    data = page["data"]
+    assert isinstance(data, list)
+    return [_obj(e) for e in cast(list[object], data)]
+
+
+def _load(name: str) -> dict[str, object]:
+    return _obj(json.loads((_FIXTURES / name).read_text(encoding="utf-8")))
+
+
+def _recorded_pages() -> list[dict[str, object]]:
     return [_load(f"models_page{i}.json") for i in (1, 2, 3)]
 
 
-def _recorded_entries() -> list[dict[str, Any]]:
-    return [e for page in _recorded_pages() for e in page["data"]]
+def _recorded_entries() -> list[dict[str, object]]:
+    return [e for page in _recorded_pages() for e in _entries_of(page)]
+
+
+def _by_id(entries: list[dict[str, object]]) -> dict[str, dict[str, object]]:
+    return {str(e["id"]): e for e in entries}
 
 
 def _family_tiers() -> tuple[str, ...]:
@@ -58,7 +76,7 @@ def _family_tiers() -> tuple[str, ...]:
     return family.tiers
 
 
-def _is_deprecated(entry: Mapping[str, Any]) -> bool:
+def _is_deprecated(entry: Mapping[str, object]) -> bool:
     return (
         entry.get("lifecycle") == "deprecated"
         or entry.get("deprecated_at") is not None
@@ -66,31 +84,44 @@ def _is_deprecated(entry: Mapping[str, Any]) -> bool:
     )
 
 
-def _supported_efforts(entry: Mapping[str, Any]) -> tuple[str, ...]:
-    effort = entry["capabilities"].get("effort", {})
+def _supported(raw: object) -> bool:
+    return isinstance(raw, dict) and cast(dict[str, object], raw).get("supported") is True
+
+
+def _supported_efforts(entry: Mapping[str, object]) -> tuple[str, ...]:
+    """The family's tiers the entry reports as supported effort levels, in family order."""
+    effort = _obj(_obj(entry["capabilities"]).get("effort", {}))
     if effort.get("supported") is not True:
         return ()
-    return tuple(k for k, v in effort.items() if isinstance(v, dict) and v.get("supported"))
+    return tuple(level for level in _family_tiers() if _supported(effort.get(level)))
 
 
-def _thinking_types(entry: Mapping[str, Any]) -> dict[str, bool]:
-    types = entry["capabilities"]["thinking"]["types"]
-    return {name: bool(value.get("supported")) for name, value in types.items()}
+def _thinking_types(entry: Mapping[str, object]) -> dict[str, bool]:
+    types = _obj(_obj(_obj(entry["capabilities"])["thinking"])["types"])
+    return {name: _supported(value) for name, value in types.items()}
 
 
 class _ModelsApi:
     """A local stand-in for ``GET /v1/models``: serves pages by ``after_id``."""
 
-    __pages: dict[str | None, dict[str, Any]]
+    __pages: dict[str | None, dict[str, object]]
     __requests: list[tuple[str | None, str | None, str | None]]
     __status: int
 
-    def __init__(self, pages: list[dict[str, Any]], status: int = 200) -> None:
+    def __init__(self, pages: list[dict[str, object]], status: int = 200) -> None:
+        """Serve *pages* in order, each under the previous page's ``last_id``.
+
+        Args:
+            pages (list[dict[str, object]]): The list responses, first page first.
+            status (int): The HTTP status every request gets; non-200 answers
+                with an error body.
+        """
         self.__pages = {}
         after: str | None = None
         for page in pages:
             self.__pages[after] = page
-            after = page.get("last_id")
+            last_id = page.get("last_id")
+            after = last_id if isinstance(last_id, str) else None
         self.__requests = []
         self.__status = status
 
@@ -147,13 +178,13 @@ async def test_fetch_follows_every_page_and_keeps_every_listed_model() -> None:
     pages = _recorded_pages()
     api = _ModelsApi(pages)
     models = await _fetch(api)
-    assert sorted(m.model_id for m in models) == sorted(e["id"] for e in _recorded_entries())
+    assert sorted(m.model_id for m in models) == sorted(str(e["id"]) for e in _recorded_entries())
     assert [after for after, _, _ in api.requests] == [None] + [p["last_id"] for p in pages[:-1]]
     assert all(key == _KEY and version for _, key, version in api.requests)
 
 
 async def test_fetch_marks_deprecated_and_shutdown_dated_models() -> None:
-    entries = {e["id"]: e for e in _recorded_entries()}
+    entries = _by_id(_recorded_entries())
     assert any(_is_deprecated(e) for e in entries.values()), "premise: one deprecated model"
     for model in await _fetch_recorded():
         assert model.deprecated == _is_deprecated(entries[model.model_id]), model.model_id
@@ -161,15 +192,15 @@ async def test_fetch_marks_deprecated_and_shutdown_dated_models() -> None:
 
 async def test_a_retirement_date_alone_marks_a_model_deprecated() -> None:
     pages = copy.deepcopy(_recorded_pages())
-    entry = next(e for e in pages[0]["data"] if not _is_deprecated(e))
+    entry = next(e for e in _entries_of(pages[0]) if not _is_deprecated(e))
     entry["retires_at"] = "2027-06-01T00:00:00Z"
     models = {m.model_id: m for m in await _fetch(_ModelsApi(pages))}
-    assert models[entry["id"]].deprecated
+    assert models[str(entry["id"])].deprecated
 
 
 async def test_fetch_drops_retired_and_non_model_entries() -> None:
     pages = copy.deepcopy(_recorded_pages())
-    retired, other = pages[0]["data"][0], pages[1]["data"][0]
+    retired, other = _entries_of(pages[0])[0], _entries_of(pages[1])[0]
     retired["lifecycle"] = "retired"
     other["type"] = "embedding"
     ids = {m.model_id for m in await _fetch(_ModelsApi(pages))}
@@ -178,7 +209,7 @@ async def test_fetch_drops_retired_and_non_model_entries() -> None:
 
 
 async def test_fetch_reads_name_limits_and_request_shape_from_the_api() -> None:
-    entries = {e["id"]: e for e in _recorded_entries()}
+    entries = _by_id(_recorded_entries())
     for model in await _fetch_recorded():
         entry = entries[model.model_id]
         types = _thinking_types(entry)
@@ -202,9 +233,9 @@ async def test_fetch_returns_api_facts_only() -> None:
 
 
 async def test_fetch_lists_lines_together_newest_first_flagship_on_top() -> None:
-    lines = {e["id"]: e["line"] for e in _recorded_entries()}
+    lines = {str(e["id"]): e["line"] for e in _recorded_entries()}
     models = await _fetch_recorded()
-    seen: list[str] = []
+    seen: list[object] = []
     for model in models:
         line = lines[model.model_id]
         if not seen or seen[-1] != line:
@@ -214,6 +245,61 @@ async def test_fetch_lists_lines_together_newest_first_flagship_on_top() -> None
         if lines[earlier.model_id] == lines[later.model_id]:
             assert earlier.created > later.created
     assert models[0].model_id == CATALOG_SOURCE.tier_preferences["max"][0]
+
+
+async def test_unknown_and_null_lines_sort_after_every_known_line() -> None:
+    pages = copy.deepcopy(_recorded_pages())
+    entries = [e for page in pages for e in _entries_of(page)]
+    nulled, unknown = entries[0], entries[1]
+    nulled["line"] = None
+    unknown["line"] = "not-a-real-line"
+    models = await _fetch(_ModelsApi(pages))
+    assert {m.model_id for m in models[-2:]} == {str(nulled["id"]), str(unknown["id"])}
+
+
+async def test_an_unknown_lifecycle_value_stays_visible() -> None:
+    pages = copy.deepcopy(_recorded_pages())
+    entry = next(e for page in pages for e in _entries_of(page) if not _is_deprecated(e))
+    entry["lifecycle"] = "legacy"
+    models = {m.model_id: m for m in await _fetch(_ModelsApi(pages))}
+    assert not models[str(entry["id"])].deprecated
+
+
+class _EndlessModelsApi:
+    """A ``GET /v1/models`` that always answers ``has_more`` with a new ``last_id``."""
+
+    __served: int
+
+    def __init__(self) -> None:
+        """Start with no page served."""
+        self.__served = 0
+
+    @property
+    def served(self) -> int:
+        return self.__served
+
+    async def handle(self, request: web.Request) -> web.Response:
+        """Answer one list request with one more page.
+
+        Args:
+            request (web.Request): The incoming request.
+
+        Returns:
+            web.Response: An empty page that claims more follow.
+        """
+        self.__served += 1
+        return web.json_response({"data": [], "has_more": True, "last_id": f"m{self.__served}"})
+
+
+async def test_fetch_gives_up_on_pagination_that_never_ends() -> None:
+    api = _EndlessModelsApi()
+    app = web.Application()
+    app.router.add_get("/v1/models", api.handle)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        source = AnthropicCatalogSource(str(server.make_url("/v1/models")))
+        with pytest.raises(RuntimeError, match="pages"):
+            await source.fetch(_KEY, session)
+    assert 1 < api.served < 1000
 
 
 async def test_fetch_raises_on_an_http_error_without_echoing_the_key() -> None:
@@ -355,9 +441,22 @@ async def test_a_missing_or_deprecated_preference_falls_through(tmp_path: Path) 
 
 
 class _Captured(Exception):
-    def __init__(self, kwargs: dict[str, Any]) -> None:
+    """Raised by :func:`_recorder` to hand the test the SDK call's keyword arguments."""
+
+    __kwargs: dict[str, object]
+
+    def __init__(self, kwargs: dict[str, object]) -> None:
+        """Carry *kwargs* out of the plugin's stream.
+
+        Args:
+            kwargs (dict[str, object]): The keyword arguments ``messages.stream`` got.
+        """
         super().__init__("captured")
-        self.kwargs = kwargs
+        self.__kwargs = kwargs
+
+    @property
+    def kwargs(self) -> dict[str, object]:
+        return dict(self.__kwargs)
 
 
 def _recorder(*args: object, **kwargs: Any) -> object:
@@ -376,7 +475,7 @@ def _query(plugin: ClaudePlugin, model: str, level: str | None) -> AsyncIterator
     )
 
 
-async def _request(plugin: ClaudePlugin, model: str, level: str) -> dict[str, Any]:
+async def _request(plugin: ClaudePlugin, model: str, level: str) -> dict[str, object]:
     with pytest.raises(_Captured) as captured:
         async for _ in _query(plugin, model, level):
             pass
@@ -393,14 +492,17 @@ async def test_each_recorded_model_gets_the_shape_its_capabilities_allow(
     for info in view.models():
         for level in _family_tiers():
             kwargs = await _request(plugin, info.model_id, level)
-            assert kwargs["max_tokens"] <= info.max_output_tokens
+            max_tokens = kwargs["max_tokens"]
+            assert isinstance(max_tokens, int) and max_tokens <= info.max_output_tokens
             if info.hints["thinking_mode"] == "adaptive":
                 expected = clamp_thinking_tier(level, info.thinking_tiers, _family_tiers())
                 assert kwargs["thinking"] == {"type": "adaptive"}
                 assert kwargs["output_config"] == {"effort": expected}, (info.model_id, level)
             else:
-                assert kwargs["thinking"]["type"] == "enabled"
-                assert 1024 <= kwargs["thinking"]["budget_tokens"] < kwargs["max_tokens"]
+                thinking = _obj(kwargs["thinking"])
+                budget = thinking["budget_tokens"]
+                assert thinking["type"] == "enabled"
+                assert isinstance(budget, int) and 1024 <= budget < max_tokens
                 assert "output_config" not in kwargs
 
 
@@ -415,6 +517,11 @@ class _FinishedStream:
     __final: object
 
     def __init__(self, final: object) -> None:
+        """Finish with *final* as the message.
+
+        Args:
+            final (object): What :meth:`get_final_message` returns.
+        """
         self.__final = final
 
     async def __aenter__(self) -> _FinishedStream:
@@ -440,6 +547,11 @@ class _Final:
     __usage: SdkUsage
 
     def __init__(self, usage: SdkUsage) -> None:
+        """Report *usage* with stop reason ``end_turn``.
+
+        Args:
+            usage (SdkUsage): The message's usage.
+        """
         self.__usage = usage
 
     @property
@@ -455,25 +567,32 @@ async def test_cached_tokens_are_billed_once_at_the_cache_rates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recorded = _load("message_usage.json")
+    recorded_usage = _obj(recorded["usage"])
     sdk_usage = SdkUsage.model_validate(
         {
-            **recorded["usage"],
+            **recorded_usage,
             "cache_read_input_tokens": 40_000,
             "cache_creation_input_tokens": 3_000,
         }
     )
-    model = recorded["model"]
-    await _fixture_catalog(tmp_path)
+    model = str(recorded["model"])
+    # Usage.usd_cost prices from ~/.kodo; point home at the catalog under test
+    # so the developer's own cache never decides the result.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    kodo_dir = kodo_user_dir()
+    assert kodo_dir.parent == tmp_path, "premise: kodo_user_dir() follows HOME"
+    await _fixture_catalog(kodo_dir)
 
     def finished(self: object, **kwargs: Any) -> _FinishedStream:
         return _FinishedStream(_Final(sdk_usage))
 
     monkeypatch.setattr(AsyncMessages, "stream", finished)
-    plugin = ClaudePlugin(_KEY, CloudCatalogView(_VENDOR, tmp_path))
+    plugin = ClaudePlugin(_KEY, CloudCatalogView(_VENDOR, kodo_dir))
     ends = [e async for e in _query(plugin, model, None) if isinstance(e, TurnEnd)]
     usage = ends[0].usage
     # Anthropic's input_tokens already excludes cache reads and writes.
-    assert usage.input_tokens == recorded["usage"]["input_tokens"]
+    assert usage.input_tokens == recorded_usage["input_tokens"]
     assert usage.cache_read_tokens == 40_000 and usage.cache_write_tokens == 3_000
     pricing = CATALOG_SOURCE.table_pricing(model)
     assert pricing is not None
