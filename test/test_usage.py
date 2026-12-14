@@ -373,7 +373,8 @@ def test_alibaba_cache_read_is_cheaper_than_input() -> None:
 
 # ---------------------------------------------------------------------------
 # DeepSeek vendor dispatch (kodo.llms._pricing routes by model-id prefix) --
-# deepseek-v4-pro (high/max) vs. deepseek-v4-flash (low/medium).
+# deepseek-v4-pro (high/max) vs. deepseek-flash (low/medium), priced at
+# DeepSeek's peak rate.
 # ---------------------------------------------------------------------------
 
 
@@ -396,7 +397,7 @@ def test_deepseek_pro_cost() -> None:
         cache_read_tokens=0,
         model="deepseek-v4-pro",
     )
-    assert abs(usage.usd_cost - (0.435 + 0.87)) < 1e-9
+    assert abs(usage.usd_cost - (1.32 + 3.96)) < 1e-9
 
 
 def test_deepseek_flash_is_cheaper_than_pro() -> None:
@@ -409,7 +410,7 @@ def test_deepseek_flash_is_cheaper_than_pro() -> None:
             model=model,
         ).usd_cost
 
-    assert 0.0 < _cost("deepseek-v4-flash") < _cost("deepseek-v4-pro")
+    assert 0.0 < _cost("deepseek-flash") < _cost("deepseek-v4-pro")
 
 
 def test_deepseek_cache_read_is_cheaper_than_input() -> None:

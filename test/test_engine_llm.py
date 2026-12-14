@@ -494,20 +494,24 @@ async def test_resolve_plugin_cloud_residence_success_alibaba() -> None:
     assert key_provider.requested == ["alibaba"]
 
 
-async def test_resolve_plugin_cloud_residence_success_deepseek() -> None:
+async def test_resolve_plugin_cloud_residence_success_deepseek(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _live_source("deepseek", monkeypatch)  # the opportunistic refresh must not reach DeepSeek
+    picked = CloudCatalogStore(tmp_path).read("deepseek").visible[-1].model_id
     key_provider = _FakeKeyProvider(api_key="sk-deepseek")
     engine = _make_engine(
         settings={
             "mode": "cloud",
             "active_cloud_vendor": "deepseek",
-            "models": {"cloud": {"deepseek": {"medium": "deepseek-v4-flash"}}},
+            "models": {"cloud": {"deepseek": {"medium": picked}}},
         },
         key_provider=key_provider,
     )
 
     plugin, model_id, routing = await engine._resolve_plugin("medium")
 
-    assert model_id == "deepseek-v4-flash"
+    assert model_id == picked
     assert routing.residence == "cloud"
     assert routing.vendor == "deepseek"
     assert engine._current_vendor == "deepseek"

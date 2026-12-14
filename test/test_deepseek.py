@@ -36,6 +36,9 @@ from kodo.llms.deepseek._deepseek import (
 )
 
 _CATALOG = CloudCatalogView("deepseek", Path("/nonexistent-kodo-dir"))
+# Any model the shipped catalog lists; these tests exercise the stream loop,
+# not a particular model.
+_MODEL = _CATALOG.models()[-1].model_id
 
 
 # ---------------------------------------------------------------------------
@@ -73,10 +76,7 @@ def test_deepseek_plugin_name() -> None:
 
 def test_deepseek_plugin_supported_models() -> None:
     plugin = DeepSeekPlugin(api_key="test-key-123", catalog=_CATALOG)
-    models = plugin.supported_models
-    assert isinstance(models, list)
-    assert "deepseek-v4-pro" in models
-    assert "deepseek-v4-flash" in models
+    assert plugin.supported_models == [m.model_id for m in _CATALOG.models()]
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +130,7 @@ async def test_deepseek_stream_query_yields_from_inner() -> None:
     events = []
     async for event in plugin.stream_query(
         stream_id="s1",
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="You are helpful.",
         messages=[],
         tools=[],
@@ -141,7 +141,7 @@ async def test_deepseek_stream_query_yields_from_inner() -> None:
 
     assert len(events) == 1
     assert captured_args["stream_id"] == "s1"
-    assert captured_args["model"] == "deepseek-v4-flash"
+    assert captured_args["model"] == _MODEL
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +253,7 @@ async def test_deepseek_raw_stream_sends_reasoning_config_via_extra_body() -> No
 
     async for _ in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],
@@ -264,7 +264,7 @@ async def test_deepseek_raw_stream_sends_reasoning_config_via_extra_body() -> No
 
     assert captured["extra_body"] == {"thinking": {"type": "enabled"}}
     assert captured["reasoning_effort"] == "max"
-    assert captured["model"] == "deepseek-v4-flash"
+    assert captured["model"] == _MODEL
 
 
 @pytest.mark.asyncio
@@ -279,7 +279,7 @@ async def test_deepseek_raw_stream_defaults_effort_when_no_tier_supplied() -> No
 
     async for _ in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="deepseek-v4-pro",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],
@@ -309,7 +309,7 @@ async def test_deepseek_raw_stream_token_deltas() -> None:
     events = []
     async for event in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],
@@ -339,7 +339,7 @@ async def test_deepseek_raw_stream_reasoning_content_passthrough() -> None:
     events = []
     async for event in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],
@@ -373,7 +373,7 @@ async def test_deepseek_raw_stream_tool_calls() -> None:
     events = []
     async for event in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],
@@ -417,7 +417,7 @@ async def test_deepseek_raw_stream_tool_call_malformed_json() -> None:
     events = []
     async for event in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],
@@ -452,7 +452,7 @@ async def test_deepseek_raw_stream_cancel_stops_stream() -> None:
     events = []
     async for event in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=cancel_event,
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],
@@ -477,7 +477,7 @@ async def test_deepseek_raw_stream_usage_includes_cache_read_tokens() -> None:
     events = []
     async for event in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],
@@ -492,7 +492,7 @@ async def test_deepseek_raw_stream_usage_includes_cache_read_tokens() -> None:
     assert usage.output_tokens == 50
     assert usage.cache_write_tokens == 0
     assert usage.cache_read_tokens == 20
-    assert usage.model == "deepseek-v4-flash"
+    assert usage.model == _MODEL
 
 
 @pytest.mark.asyncio
@@ -507,7 +507,7 @@ async def test_deepseek_raw_stream_usage_missing_cache_details_defaults_to_zero(
     events = []
     async for event in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],
@@ -528,7 +528,7 @@ async def test_deepseek_raw_stream_stop_reason_max_tokens() -> None:
     events = []
     async for event in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],
@@ -549,7 +549,7 @@ async def test_deepseek_raw_stream_no_tool_call_is_end_turn() -> None:
     events = []
     async for event in plugin._DeepSeekPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="deepseek-v4-flash",
+        model=_MODEL,
         system="sys",
         messages=[],
         tools=[],

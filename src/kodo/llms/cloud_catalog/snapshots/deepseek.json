@@ -1,35 +1,43 @@
 {
   "schema": 1,
   "vendor": "deepseek",
-  "generated_at": 1797222151.664934,
+  "generated_at": 1797225537.5487502,
   "fetched_at": null,
   "models": [
     {
       "vendor": "deepseek",
       "model_id": "deepseek-v4-pro",
-      "name": "DeepSeek V4 Pro",
-      "description": "DeepSeek V4 Pro",
+      "name": "DeepSeek-V4-Pro",
+      "description": "",
       "recommendation": "",
       "context_window": 1048576,
-      "max_output_tokens": 0,
+      "max_output_tokens": 393216,
       "pricing": null,
-      "thinking_tiers": [],
-      "thinking_default": "",
+      "thinking_tiers": [
+        "low",
+        "high",
+        "max"
+      ],
+      "thinking_default": "high",
       "hints": {},
       "created": 0,
       "deprecated": false
     },
     {
       "vendor": "deepseek",
-      "model_id": "deepseek-v4-flash",
-      "name": "DeepSeek V4 Flash",
-      "description": "DeepSeek V4 Flash",
+      "model_id": "deepseek-flash",
+      "name": "DeepSeek-V4.1-Flash",
+      "description": "",
       "recommendation": "",
       "context_window": 1048576,
-      "max_output_tokens": 0,
+      "max_output_tokens": 393216,
       "pricing": null,
-      "thinking_tiers": [],
-      "thinking_default": "",
+      "thinking_tiers": [
+        "low",
+        "high",
+        "max"
+      ],
+      "thinking_default": "high",
       "hints": {},
       "created": 0,
       "deprecated": false
