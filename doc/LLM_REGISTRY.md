@@ -440,9 +440,10 @@ Every vendor above has a cloud catalog of a small, hand-picked lineup
 (<https://openrouter.ai>) is an aggregator with 400+ models across many
 upstream providers (414 as of 2026-08-17) and per-model pricing/context/
 reasoning-support metadata that changes on OpenRouter's own schedule — a
-compiled-in tuple isn't a fit, so OpenRouter is the one vendor **absent**
-from `_CLOUD_REGISTRY` (it still gets `_CLOUD_VENDOR_DISPLAY`/
-`_CLOUD_VENDOR_MODULE` entries, for display name + plugin dispatch).
+hand-picked catalog isn't a fit, so OpenRouter is **absent** from the cloud
+catalog vendors (`CATALOG_VENDORS`, doc/CLOUD_CATALOG.md); it still gets
+`_RUNTIME_CATALOG_VENDOR_DISPLAY`/`_CLOUD_VENDOR_MODULE` entries in
+`kodo/llms/_cloud_registry.py`, for display name + plugin dispatch.
 
 **The catalog is fetched and cached, not compiled in.**
 `kodo/llms/_openrouter_catalog.py` owns one unauthenticated `GET
@@ -560,8 +561,8 @@ catalog).
 ### 3b. AWS Bedrock — the second aggregator, on your own AWS account
 
 Bedrock (<https://aws.amazon.com/bedrock/>) is the second vendor built to
-§3a's shape rather than §3's: **absent from `_CLOUD_REGISTRY`** (display name
-+ plugin-module entries only), catalog fetched at runtime, model chosen from a
+§3a's shape rather than §3's: **absent from the cloud catalog vendors**
+(`CATALOG_VENDORS`; display name + plugin-module entries only), catalog fetched at runtime, model chosen from a
 searchable picker, thinking tier session-level rather than per-model, and
 prompt-cache breakpoints ignored. Where OpenRouter aggregates many providers
 behind one vendor's API key and bills you itself, Bedrock serves them from
@@ -848,7 +849,7 @@ their own and skip the catalog steps for the reasons given above.
 
 ### 3c. "Use one model for all effort levels" — the per-vendor uniform shortcut
 
-Every cloud vendor (all nine — the seven compiled-in registries above, plus
+Every cloud vendor (all nine — the seven cloud-catalog vendors above, plus
 the two aggregators, §3a/§3b) has a second, alternative way to pick a model:
 instead of assigning one of the four effort tiers (§2) individually, a user
 can flip one checkbox and pick a single model that serves *every* capability
