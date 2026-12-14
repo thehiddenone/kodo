@@ -26,7 +26,7 @@ from kodo.llms import (
     get_cloud_tier_default,
 )
 from kodo.llms.cloud_catalog import CloudCatalogStore, CloudPricing, table_price
-from kodo.llms.meta import CATALOG_SOURCE, MusePlugin
+from kodo.llms.meta import CATALOG_SOURCE, MetaCatalogSource, MusePlugin
 from kodo.runtime import resolve_model_key
 
 # Recorded 2026-12-13: GET https://api.meta.ai/v1/models (HTTP 200).
@@ -120,8 +120,9 @@ class _FakeSession:
 
 
 async def _fetch(pages: Mapping[str, object], status: int = 200) -> list[CloudModelInfo]:
+    # A fresh source: the suite-wide conftest replays the shared CATALOG_SOURCE's fetch.
     session = _FakeSession(pages, status)
-    return await CATALOG_SOURCE.fetch("test-key", session)  # type: ignore[arg-type]
+    return await MetaCatalogSource().fetch("test-key", session)  # type: ignore[arg-type]
 
 
 async def _write_recorded_catalog(kodo_dir: Path) -> list[CloudModelInfo]:
@@ -170,7 +171,7 @@ async def test_fetch_returns_api_facts_only() -> None:
 
 async def test_fetch_sends_the_key_as_a_bearer_token() -> None:
     session = _FakeSession({"": _RECORDED_MODEL_LIST})
-    await CATALOG_SOURCE.fetch("test-key", session)  # type: ignore[arg-type]
+    await MetaCatalogSource().fetch("test-key", session)  # type: ignore[arg-type]
     assert session.requests
     url, headers, _ = session.requests[0]
     assert url.startswith("https://api.meta.ai/")
@@ -215,7 +216,7 @@ async def test_fetch_follows_the_list_cursor_across_pages() -> None:
             last_id: {"object": "list", "data": second, "has_more": False},
         }
     )
-    models = await CATALOG_SOURCE.fetch("test-key", session)  # type: ignore[arg-type]
+    models = await MetaCatalogSource().fetch("test-key", session)  # type: ignore[arg-type]
     assert {m.model_id for m in models} == _expected_drivable(_listed_ids())
     assert [params.get("after", "") for _, _, params in session.requests] == ["", last_id]
 

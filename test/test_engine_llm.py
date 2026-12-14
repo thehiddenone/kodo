@@ -129,28 +129,6 @@ def _isolated_kodo_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_llm, "kodo_user_dir", lambda: tmp_path)
 
 
-@pytest.fixture(autouse=True)
-def _offline_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the opportunistic catalog refresh (§8 trigger 5) off the network.
-
-    Every test here resolves plugins against an empty tmp ``~/.kodo``, so each
-    vendor's catalog counts as stale; a vendor whose live ``fetch`` has landed
-    would otherwise call its real API with the fake key in the background.
-    Each live source is made table-backed here, so no refresh starts; the
-    refresh tests below make a source live again with a fake ``fetch``.
-    """
-    for vendor in CATALOG_VENDORS:
-        source = catalog_source(vendor)
-        if source is None or not source.live:
-            continue
-
-        async def no_fetch(api_key: str, session: object) -> list[CloudModelInfo]:
-            raise AssertionError("a test reached a vendor's real catalog fetch")
-
-        monkeypatch.setattr(source, "fetch", no_fetch)
-        monkeypatch.setattr(type(source), "live", property(lambda self: False))
-
-
 # ---------------------------------------------------------------------------
 # _resolve_model_key
 # ---------------------------------------------------------------------------
