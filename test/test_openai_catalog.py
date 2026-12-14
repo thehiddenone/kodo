@@ -239,6 +239,7 @@ async def test_fetch_raises_on_an_http_error() -> None:
 async def test_enrich_fills_every_current_model_from_the_tables(tmp_path: Path) -> None:
     view = await _fixture_view(tmp_path)
     for model in view.models():
+        assert model.context_window > 0, model.model_id
         assert model.name != model.model_id, model.model_id
         assert model.description, model.model_id
         assert model.max_output_tokens > 0, model.model_id

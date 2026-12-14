@@ -67,8 +67,11 @@ _TO_MAX = ("low", "medium", "high", "xhigh", "max")
 _TO_XHIGH = ("low", "medium", "high", "xhigh")
 
 #: Per alias id: name, description (the model page's tagline), context_window
-#: (the page's "Maximum input tokens"; 0 where the page gives only the total
-#: context window), max_output_tokens, thinking_tiers (the page's
+#: (the page's "Maximum input tokens"; where the page gives only the total
+#: context window, that total minus the max output -- every page that states
+#: both figures has exactly that relation, e.g. GPT-6.3 Astra 922,000 =
+#: 1,050,000 - 128,000 and GPT-5.4 mini 272,000 = 400,000 - 128,000),
+#: max_output_tokens, thinking_tiers (the page's
 #: ``reasoning.effort`` values minus "none"/"minimal") and thinking_default
 #: (the page's documented default; "" where the page states none, or where
 #: the default is "none", which Kōdo cannot select).
@@ -198,24 +201,26 @@ MODEL_FACTS: dict[str, CloudModelInfo] = {
         thinking_tiers=_TO_MAX,
         thinking_default="medium",
     ),
-    # The page gives a 1,050,000 context window but no maximum input: unknown.
+    # The page gives a 1,050,000 context window and no maximum input.
     # source: https://developers.openai.com/api/docs/models/gpt-5.5, 2026-12-13
     "gpt-5.5": CloudModelInfo(
         vendor=VENDOR,
         model_id="gpt-5.5",
         name="GPT-5.5",
         description="A new class of intelligence for coding and professional work.",
+        context_window=922_000,
         max_output_tokens=128_000,
         thinking_tiers=_TO_XHIGH,
         thinking_default="medium",
     ),
-    # The page gives a 1,050,000 context window but no maximum input: unknown.
+    # The page gives a 1,050,000 context window and no maximum input.
     # source: https://developers.openai.com/api/docs/models/gpt-5.4, 2026-12-13
     "gpt-5.4": CloudModelInfo(
         vendor=VENDOR,
         model_id="gpt-5.4",
         name="GPT-5.4",
         description="A more affordable model for coding and professional work.",
+        context_window=922_000,
         max_output_tokens=128_000,
         thinking_tiers=_TO_XHIGH,
     ),
@@ -249,7 +254,7 @@ MODEL_FACTS: dict[str, CloudModelInfo] = {
         max_output_tokens=128_000,
         thinking_tiers=_TO_XHIGH,
     ),
-    # The page gives a 400,000 context window but no maximum input: unknown.
+    # The page gives a 400,000 context window and no maximum input.
     # source: https://developers.openai.com/api/docs/models/gpt-5.2, 2026-12-13
     "gpt-5.2": CloudModelInfo(
         vendor=VENDOR,
@@ -258,10 +263,11 @@ MODEL_FACTS: dict[str, CloudModelInfo] = {
         description=(
             "Previous flagship model for professional work with configurable reasoning effort"
         ),
+        context_window=272_000,
         max_output_tokens=128_000,
         thinking_tiers=_TO_XHIGH,
     ),
-    # The page gives a 400,000 context window but no maximum input: unknown.
+    # The page gives a 400,000 context window and no maximum input.
     # source: https://developers.openai.com/api/docs/models/gpt-5.1, 2026-12-13
     "gpt-5.1": CloudModelInfo(
         vendor=VENDOR,
@@ -270,6 +276,7 @@ MODEL_FACTS: dict[str, CloudModelInfo] = {
         description=(
             "The best model for coding and agentic tasks with configurable reasoning effort"
         ),
+        context_window=272_000,
         max_output_tokens=128_000,
         thinking_tiers=("low", "medium", "high"),
     ),

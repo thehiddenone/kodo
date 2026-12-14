@@ -213,9 +213,10 @@ endpoint: `GET /v1/pricing` answers 404), so `_catalog_table.py` supplies
 them per alias id, each row citing the OpenAI page it came from:
 `MODEL_FACTS` (name; the model page's tagline as `description`; its
 "Maximum input tokens" as `context_window` — 922,000 for GPT-6.x/5.6,
-272,000 for GPT-5.4 mini/nano and GPT-5.3-Codex, `0` = unknown for GPT-5.5,
-5.4, 5.2 and 5.1, whose pages give only the total window; 128,000
-`max_output_tokens`; `thinking_tiers` — the page's `reasoning.effort` values
+272,000 for GPT-5.4 mini/nano and GPT-5.3-Codex; GPT-5.5, 5.4, 5.2 and 5.1
+give only the total window, so theirs is that total minus the 128,000 max
+output (922,000 and 272,000), the relation every page stating both figures
+shows; 128,000 `max_output_tokens`; `thinking_tiers` — the page's `reasoning.effort` values
 minus `none`/`minimal`; `thinking_default` — the page's default, `""` where
 none is stated or it is `none`), `RECOMMENDATIONS` (the current four),
 `PRICES` and `TIER_PREFERENCES`. `enrich` fills only fields the API left
