@@ -73,9 +73,8 @@ def test_gemini_plugin_name() -> None:
 def test_gemini_plugin_supported_models() -> None:
     plugin = GeminiPlugin(api_key="test-key-123", catalog=_CATALOG)
     models = plugin.supported_models
-    assert isinstance(models, list)
-    assert "gemini-3.6-flash" in models
-    assert "gemini-3.5-flash-lite" in models
+    assert models == [m.model_id for m in _CATALOG.models()]
+    assert models, "premise: the shipped Google snapshot has visible models"
 
 
 # ---------------------------------------------------------------------------
@@ -481,7 +480,8 @@ async def test_gemini_raw_stream_cancel_stops_stream() -> None:
 
 
 @pytest.mark.asyncio
-async def test_gemini_raw_stream_usage_includes_cache_read_tokens() -> None:
+async def test_gemini_raw_stream_usage_reports_uncached_input_and_cache_reads() -> None:
+    """Google's prompt count includes the cached tokens; Usage.input_tokens must not (D5)."""
     plugin = _make_plugin()
     _patch_client(
         plugin,
@@ -502,7 +502,7 @@ async def test_gemini_raw_stream_usage_includes_cache_read_tokens() -> None:
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     usage: Usage = turn_ends[0].usage
-    assert usage.input_tokens == 100
+    assert usage.input_tokens == 80
     assert usage.output_tokens == 50
     assert usage.cache_write_tokens == 0
     assert usage.cache_read_tokens == 20

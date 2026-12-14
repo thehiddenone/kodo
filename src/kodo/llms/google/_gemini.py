@@ -8,6 +8,7 @@ import logging
 from collections.abc import AsyncIterator
 
 import openai
+from openai.types import CompletionUsage
 
 from kodo.llms._interface import (
     LLMPlugin,
@@ -30,36 +31,60 @@ __all__ = ["GeminiPlugin"]
 
 _log = logging.getLogger(__name__)
 
-# Gemini's OpenAI-compatible endpoint (https://ai.google.dev/gemini-api/docs/openai)
+# Gemini's OpenAI-compatible endpoint (https://aistudio.google.com/docs/openai)
 # -- reached by pointing openai.AsyncOpenAI at this base_url with a Gemini API
 # key instead of an OpenAI one, same pattern kodo/llms/meta/_muse.py already
 # uses for Meta's Model API.
 _BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
-# Reasoning depth is session-controlled: the engine passes the session's
-# thinking_level (kodo.llms._cloud_thinking's "google" family) on every call
-# and it lands verbatim in the OpenAI-compatible endpoint's `reasoning_effort`
-# field, which Google maps 1:1 onto Gemini's own thinking levels
-# (https://ai.google.dev/gemini-api/docs/openai,
-# https://ai.google.dev/gemini-api/docs/thinking) -- so the tier slugs are
-# Gemini's own vocabulary and no translation table is needed.
+# Request shape, read per model from the Google catalog (CloudCatalogView):
 #
-# Both registered models (gemini-3.6-flash, gemini-3.5-flash-lite) accept all
-# four levels. There is no "max" here, and reasoning cannot be turned off on a
-# Gemini 3 model at all -- "minimal" is the floor. Default "medium" is
-# gemini-3.6-flash's own default (flash-lite's own is "minimal", but the tier
-# is vendor-scoped rather than per-model -- see kodo/llms/_cloud_thinking.py);
-# before this control existed the effort was fixed per model at
-# flash="medium"/flash-lite="low".
-#
-# Note the endpoint rejects `reasoning_effort` sent together with a native
-# thinking_level/thinking_budget via extra_body -- kodo only ever sends the
-# former.
-# The vocabulary and its default are the catalog thinking family in
-# kodo/llms/google/_catalog_table.py; each model's own catalog
-# `thinking_tiers` clamps the session tier
-# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
-# that takes no tier gets no effort field at all.
+# * Thinking: the session's thinking_level (the "google_thinking_level"
+#   family in kodo/llms/google/_catalog_table.py) is clamped to the model's
+#   catalog `thinking_tiers` by CloudCatalogView.request_tier and sent as the
+#   top-level `reasoning_effort`, which Google maps onto the model's thinking
+#   level (https://aistudio.google.com/docs/openai). A model with no
+#   catalogued tiers gets no `reasoning_effort` and runs at its own default;
+#   one absent from the catalog gets the session tier unclamped. The endpoint
+#   rejects `reasoning_effort` sent together with a native
+#   thinking_level/thinking_budget in extra_body -- kodo only sends the former.
+# * Output ceiling: no `max_tokens` is sent. Google's default output limit is
+#   the model's own `outputTokenLimit` ("The default value varies by model, see
+#   the `Model.output_token_limit` attribute",
+#   https://aistudio.google.com/api-reference/generate-content, 2026-12-13),
+#   which is exactly the catalog's `max_output_tokens`, so sending it would
+#   change nothing.
+# * Hints: Google's catalog carries none; every model shares this shape.
+
+
+def _usage_counts(usage: CompletionUsage) -> tuple[int, int, int]:
+    """``(uncached input, output, cache read)`` tokens from a Chat Completions usage object.
+
+    Google's ``prompt_tokens`` is the whole prompt, cached tokens included
+    ("When `cached_content` is set, this is still the total effective prompt
+    size meaning this includes the number of tokens in the cached content",
+    https://aistudio.google.com/api-reference/generate-content, 2026-12-13),
+    so the cached count (``prompt_tokens_details.cached_tokens``, ``null``
+    when nothing was cached) is subtracted: :class:`Usage` wants uncached
+    input, and pricing bills cache reads separately (doc/CLOUD_CATALOG.md D5).
+
+    ``completion_tokens`` leaves out the thinking tokens, which Google bills
+    as output ("including thinking tokens", https://aistudio.google.com/docs/pricing):
+    live calls on 2026-12-13 reported ``total_tokens`` = ``prompt_tokens`` +
+    ``completion_tokens`` + the thoughts (e.g. 87 + 8 + 21 = 116 on
+    gemini-4-hydrogen) with ``completion_tokens_details`` ``null``. Output is
+    therefore ``total_tokens - prompt_tokens`` (never below
+    ``completion_tokens``).
+    """
+    prompt = usage.prompt_tokens
+    details = usage.prompt_tokens_details
+    cached = details.cached_tokens if details is not None else None
+    cache_read = cached if isinstance(cached, int) else 0
+    total = usage.total_tokens
+    output = usage.completion_tokens
+    if isinstance(total, int):
+        output = max(output, total - prompt)
+    return max(0, prompt - cache_read), output, cache_read
 
 
 def _map_finish_reason(reason: str | None) -> str:
@@ -146,11 +171,11 @@ class GeminiPlugin(LLMPlugin):
             tools (list[ToolSpec]): Tools the model may invoke.
             cache_breakpoints (list[int]): Accepted for interface parity;
                 ignored -- Gemini's prompt caching is automatic.
-            thinking_level (str | None): The session's reasoning tier for the
-                ``"google"`` thinking family (``"minimal"``/``"low"``/
-                ``"medium"``/``"high"``), or ``None`` for the family default.
-                Forwarded verbatim as ``reasoning_effort``, which Google maps
-                onto Gemini's own thinking levels.
+            thinking_level (str | None): The session's reasoning tier in the
+                ``"google_thinking_level"`` family, or ``None`` for the family
+                default. Clamped to the model's catalog tiers and sent as
+                ``reasoning_effort``, which Google maps onto Gemini's own
+                thinking levels.
         Yields:
             StreamEvent: Token/reasoning deltas, tool calls, then :class:`TurnEnd`.
         """
@@ -251,10 +276,7 @@ class GeminiPlugin(LLMPlugin):
                 return
 
             if chunk.usage is not None:
-                input_tokens = chunk.usage.prompt_tokens
-                output_tokens = chunk.usage.completion_tokens
-                details = chunk.usage.prompt_tokens_details
-                cache_read_tokens = details.cached_tokens if details is not None else 0
+                input_tokens, output_tokens, cache_read_tokens = _usage_counts(chunk.usage)
 
             if not chunk.choices:
                 continue
