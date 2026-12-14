@@ -808,8 +808,8 @@ about *when* to checkpoint — that judgment lives entirely in `runtime`.
 ## 10c. `titling/` — dedicated-llama-server session-title summarizer (+ greeter)
 
 Names a session from its first prompt via a guardrailed chat-completion call
-to a small, **dedicated** llama-server — its own process, on its own fixed
-port (8043), running concurrently with (and completely independent of)
+to a small, **dedicated** llama-server — its own process, on its own
+preferred port (8043; see "Port and orphans" below), running concurrently with (and completely independent of)
 whatever model the main chat session is using. *Which* small model it runs
 is user-selectable (added 2026-08-09) — a "housekeeper LLM" catalog,
 `kodo.titling.HOUSEKEEPER_LLM_OPTIONS` (a `dict[str, HousekeeperLlmOption]`
@@ -852,6 +852,35 @@ tokenizer.ggml.metaspace.prepend_scheme=str:first`
 (`catalog/Nanbeige4.2-3B/README.md` in `kodo.llms.local_registry`). A titler
 process adopted across a kodo restart keeps the argv it was started with
 until it is relaunched.
+
+**Port and orphans** (added 2026-12-13). A titler llama-server used to
+outlive its tracking. Two kodo servers could start at once and overwrite each
+other's runtime file, or a server could exit while `start_titling` was still
+waiting on the health check, before the file was written. Either way, nothing
+recorded or stopped the process. Such an orphan held 8043 for good: every
+later spawn failed to bind, but its `/health` poll got a 200 from the orphan,
+so kodo recorded a dead pid as "ready" and every greeting fell back to the
+default. The runtime file `~/.kodo/titler/llama-server.json` is now the only
+record of the titler process, made reliable by these rules:
+
+- It is written right after the spawn, not after the health check. A crash,
+  timeout or cancellation during the health wait kills the process and
+  removes the file.
+- It records the process start time (`created`, from `psutil`) next to the
+  `pid`. `_find_running` trusts the file only if that pid is alive *and*
+  started at the recorded time (±1 s), so a reused pid is never adopted or
+  signaled. A file without `created` (written before this change) is matched
+  by pid alone.
+- `start_titling` holds an OS file lock, `~/.kodo/titler/llama-server.lock`
+  (`flock` / `msvcrt.locking`), from reading the file through adopting or
+  spawning a titler and writing the file. Only one kodo server at a time can
+  make that decision. The OS drops the lock when its holder exits, so it
+  never goes stale. A holder that keeps it past 90 s leaves titling
+  unavailable for the waiter, which logs the reason.
+- If 8043 still answers before a spawn (a foreign program, or an orphan from
+  before this change), the titler uses an OS-assigned free port. The runtime
+  file records the port, so adoption follows it.
+- A health 200 counts only while the spawned pid is still alive.
 
 This whole dedicated-llama-server design replaced (2026-07-18) the previous
 design: an in-process `transformers`/`torch` encoder-decoder

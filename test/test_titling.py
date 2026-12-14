@@ -568,7 +568,7 @@ async def test_start_titling_terminates_mismatched_orphan_before_spawning_fresh(
     # under test unconditionally terminates whatever pid _find_running hands
     # back.
     orphan_pid = 999_999_1
-    _server._write_runtime(orphan_pid, 12345, "qwen25-3b-titler")
+    _server._write_runtime(orphan_pid, 12345, "qwen25-3b-titler", None)
 
     real_is_pid_alive = _server._is_pid_alive
     orphan_alive = True
@@ -620,7 +620,7 @@ async def test_start_titling_adopts_a_surviving_process_instead_of_spawning(
     monkeypatch.setattr(_server, "find_installed", lambda kodo_dir: install)
     monkeypatch.setattr(_server, "_model_manager", lambda: _FakeManager(model_path))
 
-    _server._write_runtime(os.getpid(), 12345, _server.DEFAULT_HOUSEKEEPER_LLM_ID)
+    _server._write_runtime(os.getpid(), 12345, _server.DEFAULT_HOUSEKEEPER_LLM_ID, None)
 
     adopted: list[_server._RunningTitler] = []
     started = 0

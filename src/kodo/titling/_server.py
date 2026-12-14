@@ -66,15 +66,18 @@ import random
 import re
 import shlex
 import signal
+import socket
 import sys
 import time
-from contextlib import suppress
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
 import aiohttp
 import openai
+import psutil  # type: ignore[import-untyped]
 
 from kodo.llms.llamacpp import find_installed
 from kodo.llms.local import LocalModelManager
@@ -280,6 +283,12 @@ _LLAMA_ARGS: tuple[str, ...] = (
 _HEALTH_POLL_INTERVAL = 0.5
 _HEALTH_TIMEOUT = 60.0
 _STOP_GRACE = 5.0
+# How long start_titling waits for another kodo server's adopt-or-spawn: a
+# full health wait plus a stop grace, with margin.
+_PROCESS_LOCK_TIMEOUT = 90.0
+# Slack when comparing a pid's start time with the recorded one (float
+# rounding across psutil calls; Windows reports at 100 ns granularity).
+_CREATED_TOLERANCE = 1.0
 _STARTUP_LOG_MAX_CHARS = 4000
 
 _API_KEY = "key_is_not_required_for_local_inference"
@@ -503,6 +512,32 @@ def _kill_pid(pid: int) -> None:
             os.kill(pid, signal.SIGKILL)
 
 
+async def _terminate_and_wait(pid: int) -> None:
+    """SIGTERM *pid*, give it :data:`_STOP_GRACE` seconds, then kill it."""
+    _terminate_pid(pid)
+    elapsed = 0.0
+    while elapsed < _STOP_GRACE and _is_pid_alive(pid):
+        await asyncio.sleep(0.5)
+        elapsed += 0.5
+    if _is_pid_alive(pid):
+        _log.warning("Titler llama-server pid=%d did not stop gracefully; killing", pid)
+        _kill_pid(pid)
+
+
+def _port_busy(port: int) -> bool:
+    try:
+        with socket.create_connection((_HOST, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((_HOST, 0))
+        return int(sock.getsockname()[1])
+
+
 def _read_tail(path: Path, max_chars: int) -> str:
     try:
         text = path.read_text(encoding="utf-8", errors="replace").strip()
@@ -528,10 +563,22 @@ def _runtime_path() -> Path:
     return titler_home_dir() / "llama-server.json"
 
 
-def _write_runtime(pid: int, port: int, model_id: str) -> None:
+def _lock_path() -> Path:
+    return titler_home_dir() / "llama-server.lock"
+
+
+def _process_created(pid: int) -> float | None:
+    """*pid*'s start time (epoch seconds), or ``None`` if it can't be read."""
+    try:
+        return float(psutil.Process(pid).create_time())
+    except psutil.Error:
+        return None
+
+
+def _write_runtime(pid: int, port: int, model_id: str, created: float | None) -> None:
     p = _runtime_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"pid": pid, "port": port, "model_id": model_id}
+    payload = {"pid": pid, "created": created, "port": port, "model_id": model_id}
     p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
@@ -550,6 +597,13 @@ class _RunningTitler:
 
 
 def _find_running() -> _RunningTitler | None:
+    """The titler the runtime file names, if that exact process is still alive.
+
+    "Exact" means the pid is alive *and* its start time matches the recorded
+    ``created``, so a pid the OS has since reused for an unrelated process is
+    never adopted or signaled. A file without ``created`` (written before
+    2026-12-13) falls back to the pid alone.
+    """
     path = _runtime_path()
     if not path.is_file():
         _log.info("_find_running: no runtime file at %s", path)
@@ -560,21 +614,85 @@ def _find_running() -> _RunningTitler | None:
         port = int(cast(int, data["port"]))
         model_id = data.get("model_id")
         model_id = str(model_id) if isinstance(model_id, str) else None
+        recorded = data.get("created")
+        created = float(recorded) if isinstance(recorded, (int, float)) else None
     except Exception:
         _log.warning("Could not parse titler llama-server runtime file — removing")
         path.unlink(missing_ok=True)
         return None
-    if _is_pid_alive(pid):
+    if not _is_pid_alive(pid):
+        _log.info("Stale titler llama-server runtime file (pid=%d no longer alive) — removing", pid)
+        path.unlink(missing_ok=True)
+        return None
+    actual = _process_created(pid)
+    if created is not None and (actual is None or abs(actual - created) > _CREATED_TOLERANCE):
         _log.info(
-            "_find_running: runtime file points at a live process pid=%d port=%d model_id=%r",
+            "Stale titler llama-server runtime file (pid=%d now belongs to another process: "
+            "started at %s, recorded %s) — removing",
             pid,
-            port,
-            model_id,
+            actual,
+            created,
         )
-        return _RunningTitler(pid=pid, port=port, model_id=model_id)
-    _log.info("Stale titler llama-server runtime file (pid=%d no longer alive) — removing", pid)
-    path.unlink(missing_ok=True)
-    return None
+        path.unlink(missing_ok=True)
+        return None
+    _log.info(
+        "_find_running: runtime file points at a live process pid=%d port=%d model_id=%r",
+        pid,
+        port,
+        model_id,
+    )
+    return _RunningTitler(pid=pid, port=port, model_id=model_id)
+
+
+def _try_lock(fd: int) -> bool:
+    if sys.platform == "win32":
+        import msvcrt
+
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+@asynccontextmanager
+async def _titler_process_lock() -> AsyncIterator[None]:
+    """Hold ``~/.kodo/titler/llama-server.lock`` across kodo server processes.
+
+    Covers reading the runtime file through adopting or spawning a titler and
+    writing the file, so two kodo servers starting at once can't both spawn
+    one and overwrite each other's record (the loser's titler would then be
+    tracked by nothing). The OS drops the lock when its holder exits, however
+    it exits, so it never goes stale. The asyncio ``_lock`` serializes callers
+    inside one process; this serializes processes.
+
+    Raises:
+        TimeoutError: If another process holds it longer than
+            :data:`_PROCESS_LOCK_TIMEOUT`.
+    """
+    path = _lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        elapsed = 0.0
+        while not _try_lock(fd):
+            if elapsed >= _PROCESS_LOCK_TIMEOUT:
+                raise TimeoutError(
+                    f"another kodo server held {path} for over {_PROCESS_LOCK_TIMEOUT:.0f}s"
+                )
+            await asyncio.sleep(_HEALTH_POLL_INTERVAL)
+            elapsed += _HEALTH_POLL_INTERVAL
+        # Closing the descriptor below releases the lock on every platform.
+        yield
+    finally:
+        os.close(fd)
 
 
 # ---------------------------------------------------------------------------
@@ -646,6 +764,18 @@ class TitlerServer:
         if self.is_running:
             raise RuntimeError("titler llama-server is already running")
 
+        # Whatever already answers on the port is not ours: our process would
+        # fail to bind, and its health poll would get a 200 from the
+        # squatter instead and report ready.
+        if await asyncio.to_thread(_port_busy, self.__port):
+            busy = self.__port
+            self.__port = _free_port()
+            _log.warning(
+                "Titler port %d is already in use by another process — using port %d instead",
+                busy,
+                self.__port,
+            )
+
         cmd = self.__build_command()
         _log.info("Starting titler llama-server: %s", shlex.join(cmd))
 
@@ -656,20 +786,31 @@ class TitlerServer:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, stdout=f, stderr=asyncio.subprocess.STDOUT
             )
-        self.__pid = proc.pid
+        pid = proc.pid
+        self.__pid = pid
+        # Recorded before the health wait, so a kodo server that exits
+        # mid-start leaves a successor something to find and stop.
+        _write_runtime(pid, self.__port, self.__model_id, _process_created(pid))
         _log.info(
             "Titler llama-server process spawned pid=%d — awaiting health check at %s/health",
-            self.__pid,
+            pid,
             self.base_url,
         )
 
-        await self.__wait_ready(startup_log)
+        try:
+            await self.__wait_ready(startup_log)
+        except BaseException:
+            # Crash, timeout or cancellation: never leave an unready process
+            # running untracked.
+            _kill_pid(pid)
+            self.__pid = None
+            _remove_runtime()
+            raise
 
-        _write_runtime(self.__pid, self.__port, self.__model_id)
         _log.info(
-            "Titler llama-server ready at %s (pid=%d) — runtime file written to %s",
+            "Titler llama-server ready at %s (pid=%d) — runtime file at %s",
             self.base_url,
-            self.__pid,
+            pid,
             _runtime_path(),
         )
 
@@ -686,16 +827,7 @@ class TitlerServer:
             return
 
         _log.info("Stopping titler llama-server (pid=%d)", pid)
-        _terminate_pid(pid)
-
-        elapsed = 0.0
-        while elapsed < _STOP_GRACE and _is_pid_alive(pid):
-            await asyncio.sleep(0.5)
-            elapsed += 0.5
-
-        if _is_pid_alive(pid):
-            _log.warning("Titler llama-server pid=%d did not stop gracefully; killing", pid)
-            _kill_pid(pid)
+        await _terminate_and_wait(pid)
 
         self.__pid = None
         _remove_runtime()
@@ -739,7 +871,7 @@ class TitlerServer:
                     raise RuntimeError(self.__crashed_before_ready_message(startup_log))
                 try:
                     async with session.get(url, timeout=aiohttp.ClientTimeout(total=1.0)) as resp:
-                        if resp.status == 200:
+                        if resp.status == 200 and self.is_running:
                             _log.info(
                                 "__wait_ready: pid=%s health check succeeded after %.1fs",
                                 self.__pid,
@@ -1011,39 +1143,37 @@ async def start_titling(kodo_dir: Path, housekeeper_llm_id: str | None = None) -
                 run_option.model_id,
                 run_option.extra_llama_args,
             )
-            running = _find_running()
-            if running is not None and running.model_id == run_option.model_id:
-                _log.info(
-                    "start_titling: adopting existing titler process pid=%d port=%d model_id=%r",
-                    running.pid,
-                    running.port,
-                    running.model_id,
-                )
-                server.adopt(running)
-            else:
-                if running is not None:
-                    # Runtime file points at a survivor running a *different*
-                    # (or unrecorded, pre-catalog) model than requested —
-                    # can't adopt it as serving run_option.model_id, and
-                    # leaving it alive would leak the process and squat on
-                    # _PORT.
+            async with _titler_process_lock():
+                running = _find_running()
+                if running is not None and running.model_id == run_option.model_id:
                     _log.info(
-                        "start_titling: existing titler process pid=%d runs model_id=%r, not the "
-                        "requested %r — terminating it before starting fresh",
+                        "start_titling: adopting existing titler process pid=%d port=%d "
+                        "model_id=%r",
                         running.pid,
+                        running.port,
                         running.model_id,
-                        run_option.model_id,
                     )
-                    _terminate_pid(running.pid)
-                    elapsed = 0.0
-                    while elapsed < _STOP_GRACE and _is_pid_alive(running.pid):
-                        await asyncio.sleep(0.5)
-                        elapsed += 0.5
-                    if _is_pid_alive(running.pid):
-                        _kill_pid(running.pid)
-                    _remove_runtime()
-                _log.info("start_titling: no adoptable titler process found — spawning a new one")
-                await server.start()
+                    server.adopt(running)
+                else:
+                    if running is not None:
+                        # Runtime file points at a survivor running a *different*
+                        # (or unrecorded, pre-catalog) model than requested —
+                        # can't adopt it as serving run_option.model_id, and
+                        # leaving it alive would leak the process and squat on
+                        # _PORT.
+                        _log.info(
+                            "start_titling: existing titler process pid=%d runs model_id=%r, "
+                            "not the requested %r — terminating it before starting fresh",
+                            running.pid,
+                            running.model_id,
+                            run_option.model_id,
+                        )
+                        await _terminate_and_wait(running.pid)
+                        _remove_runtime()
+                    _log.info(
+                        "start_titling: no adoptable titler process found — spawning a new one"
+                    )
+                    await server.start()
             _active = server
             _log.info(
                 "start_titling: _active is now set (model_id=%r, is_running=%s, base_url=%s)",

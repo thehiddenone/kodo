@@ -8,6 +8,10 @@ real process, socket, model download or ``os.kill`` is ever touched:
 * ``os.kill`` consults and mutates that table (signal 0 probes it, SIGTERM /
   SIGKILL end an entry) and never reaches the real OS;
 * ``aiohttp.ClientSession`` answers the ``/health`` poll from a script;
+* ``socket.create_connection`` (the pre-spawn port probe) consults a set of
+  ports "in use by someone else";
+* ``psutil.Process(pid).create_time()`` reads each entry's start time from
+  that table;
 * ``asyncio.sleep`` yields without waiting, so grace periods and the 60-second
   health timeout run instantly;
 * :class:`kodo.llms.local.LocalModelManager`'s model lookup/download are
@@ -25,13 +29,17 @@ import json
 import logging
 import os
 import signal
+import socket
+import sys
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
 import aiohttp
 import openai
+import psutil  # type: ignore[import-untyped]
 import pytest
 
 from kodo.llms.local import LocalModelManager
@@ -62,6 +70,7 @@ class _Processes:
         self.alive: set[int] = set()
         self.ignores_sigterm: set[int] = set()
         self.commands: list[list[str]] = []
+        self.created: dict[int, float] = {}
         self.sigterm_error: Exception | None = None
         self.crash_on_spawn = False
         self.spawn_output = b""
@@ -71,6 +80,7 @@ class _Processes:
     def new_pid(self) -> int:
         pid = self.__next_pid
         self.__next_pid += 1
+        self.created[pid] = 1_700_000_000.0 + pid
         return pid
 
     def kill(self, pid: int, sig: int) -> None:
@@ -96,10 +106,23 @@ class _Processes:
             self.on_spawn(Path(stdout.name))
         return _Proc(pid)
 
+    def psutil_process(self, pid: int) -> _PsutilProcess:
+        if pid not in self.alive:
+            raise psutil.NoSuchProcess(pid)
+        return _PsutilProcess(self.created[pid])
+
 
 @dataclass
 class _Proc:
     pid: int
+
+
+@dataclass
+class _PsutilProcess:
+    started: float
+
+    def create_time(self) -> float:
+        return self.started
 
 
 class _Health:
@@ -108,6 +131,7 @@ class _Health:
     def __init__(self) -> None:
         self.script: list[int | Exception] = [200]
         self.polls = 0
+        self.on_poll: Callable[[], None] | None = None
 
     def session(self) -> _HealthSession:
         return _HealthSession(self)
@@ -115,6 +139,8 @@ class _Health:
     def next_reply(self) -> int | Exception:
         reply = self.script[min(self.polls, len(self.script) - 1)]
         self.polls += 1
+        if self.on_poll is not None:
+            self.on_poll()
         return reply
 
 
@@ -214,6 +240,7 @@ class _Env:
     health: _Health
     models: _Models
     replies: list[str | None]
+    ports_in_use: set[int]
 
 
 def _runtime_file() -> Path:
@@ -228,6 +255,15 @@ def _write_runtime_file(payload: object) -> None:
 
 def _runtime_pid() -> int:
     return int(json.loads(_runtime_file().read_text(encoding="utf-8"))["pid"])
+
+
+def _runtime_port() -> int:
+    return int(json.loads(_runtime_file().read_text(encoding="utf-8"))["port"])
+
+
+def _launched_port(env: _Env) -> int:
+    cmd = env.processes.commands[-1]
+    return int(cmd[cmd.index("--port") + 1])
 
 
 async def _drain_background_tasks() -> None:
@@ -256,6 +292,12 @@ async def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     health = _Health()
     models = _Models(root=tmp_path / "models", ready={DEFAULT_HOUSEKEEPER_LLM_ID})
     replies: list[str | None] = ["Draft Title", "Refined Title"]
+    ports_in_use: set[int] = set()
+
+    def _connect(address: tuple[str, int], *args: object, **kwargs: object) -> socket.socket:
+        if address[1] in ports_in_use:
+            return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        raise ConnectionRefusedError(61, "Connection refused")
 
     real_sleep = asyncio.sleep
 
@@ -271,13 +313,15 @@ async def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     monkeypatch.setattr(asyncio, "create_subprocess_exec", processes.spawn)
     monkeypatch.setattr(asyncio, "sleep", _instant_sleep)
     monkeypatch.setattr(aiohttp, "ClientSession", health.session)
+    monkeypatch.setattr(socket, "create_connection", _connect)
+    monkeypatch.setattr(psutil, "Process", processes.psutil_process)
     monkeypatch.setattr(
         LocalModelManager, "get_model_path", lambda self, model_id: models.path_for(model_id)
     )
     monkeypatch.setattr(LocalModelManager, "download_model", _download)
     monkeypatch.setattr(openai, "AsyncOpenAI", lambda **kwargs: _Client(replies))
 
-    yield _Env(kodo_dir, processes, health, models, replies)
+    yield _Env(kodo_dir, processes, health, models, replies, ports_in_use)
 
     # Fakes are still installed here (monkeypatch tears down after this
     # fixture), so this never signals a real pid.
@@ -416,6 +460,8 @@ async def test_health_check_timeout_leaves_titling_unavailable(
     assert not await _titling_works()
     assert "did not become ready" in caplog.text
     assert not _runtime_file().exists()
+    # The unready process is not left running untracked.
+    assert env.processes.alive == set()
 
 
 async def test_crash_before_ready_reports_the_tail_of_the_startup_output(
@@ -452,6 +498,107 @@ async def test_crash_with_an_unreadable_startup_log_still_reports_the_crash(
     assert "never readable" not in caplog.text
 
 
+async def test_a_200_from_another_server_after_ours_died_is_not_ready(env: _Env) -> None:
+    """Our process failing to bind dies while something else still answers /health."""
+    env.health.on_poll = env.processes.alive.clear
+
+    await _start(env)
+
+    assert not await _titling_works()
+    assert not _runtime_file().exists()
+
+
+async def test_cancelled_start_leaves_no_process_or_runtime_file(env: _Env) -> None:
+    env.health.script = [aiohttp.ClientConnectionError("refused")]
+    task = asyncio.create_task(_start(env))
+    while env.health.polls < 3:
+        await asyncio.sleep(0)
+    # Mid-start, the spawned process is already on record for a successor.
+    assert _runtime_pid() in env.processes.alive
+
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+
+    assert env.processes.alive == set()
+    assert not _runtime_file().exists()
+
+
+# ---------------------------------------------------------------------------
+# Port squatters and the cross-process lock
+# ---------------------------------------------------------------------------
+
+
+async def test_titler_moves_to_a_free_port_when_its_port_is_taken(
+    env: _Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _start(env)
+    usual_port = _runtime_port()
+    await stop_titling()
+    env.ports_in_use.add(usual_port)
+
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        await _start(env)
+
+    assert await _titling_works()
+    assert _runtime_port() != usual_port
+    assert _launched_port(env) == _runtime_port()
+    assert "already in use" in caplog.text
+
+
+def _hold_titler_lock() -> Callable[[], None]:
+    """Take the titler's cross-process lock as another kodo server would; returns the release."""
+    path = titler_home_dir() / "llama-server.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return lambda: os.close(fd)
+
+
+async def test_start_waits_while_another_server_holds_the_titler_lock(env: _Env) -> None:
+    release = _hold_titler_lock()
+    try:
+        task = asyncio.create_task(_start(env))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert env.processes.commands == []
+    finally:
+        release()
+
+    await task
+
+    assert len(env.processes.commands) == 1
+    assert await _titling_works()
+
+
+async def test_a_titler_lock_held_too_long_leaves_titling_unavailable(
+    env: _Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    release = _hold_titler_lock()
+    try:
+        with caplog.at_level(logging.INFO, logger=_LOGGER):
+            await _start(env)
+    finally:
+        release()
+
+    assert env.processes.commands == []
+    assert not await _titling_works()
+    assert "llama-server.lock" in caplog.text
+
+
+async def test_the_titler_lock_is_released_after_a_start(env: _Env) -> None:
+    await _start(env)
+
+    _hold_titler_lock()()
+
+
 # ---------------------------------------------------------------------------
 # Runtime file from a previous kodo run
 # ---------------------------------------------------------------------------
@@ -476,6 +623,65 @@ async def test_runtime_file_for_a_dead_process_is_not_adopted(env: _Env) -> None
     assert await _titling_works()
     assert len(env.processes.commands) == 1
     assert _runtime_pid() != dead_pid
+
+
+async def test_runtime_file_whose_pid_was_reused_is_neither_adopted_nor_signaled(
+    env: _Env,
+) -> None:
+    stranger = env.processes.new_pid()
+    env.processes.alive.add(stranger)
+    _write_runtime_file(
+        {
+            "pid": stranger,
+            "created": env.processes.created[stranger] - 3600.0,
+            "port": 8043,
+            "model_id": _OTHER_MODEL_ID,
+        }
+    )
+
+    await _start(env)
+
+    assert stranger in env.processes.alive
+    assert len(env.processes.commands) == 1
+    assert _runtime_pid() != stranger
+    assert await _titling_works()
+
+
+async def test_runtime_file_with_a_matching_start_time_is_adopted(env: _Env) -> None:
+    survivor = env.processes.new_pid()
+    env.processes.alive.add(survivor)
+    _write_runtime_file(
+        {
+            "pid": survivor,
+            "created": env.processes.created[survivor],
+            "port": 8043,
+            "model_id": DEFAULT_HOUSEKEEPER_LLM_ID,
+        }
+    )
+
+    await _start(env)
+
+    assert env.processes.commands == []
+    assert await _titling_works()
+
+
+async def test_runtime_file_without_a_start_time_is_matched_by_pid(env: _Env) -> None:
+    """A file written before start times were recorded still lets kodo adopt its titler."""
+    survivor = env.processes.new_pid()
+    env.processes.alive.add(survivor)
+    _write_runtime_file({"pid": survivor, "port": 8043, "model_id": DEFAULT_HOUSEKEEPER_LLM_ID})
+
+    await _start(env)
+
+    assert env.processes.commands == []
+    assert await _titling_works()
+
+
+async def test_a_spawned_titler_records_its_start_time(env: _Env) -> None:
+    await _start(env)
+
+    runtime = json.loads(_runtime_file().read_text(encoding="utf-8"))
+    assert runtime["created"] == env.processes.created[runtime["pid"]]
 
 
 async def test_orphan_running_another_model_that_ignores_sigterm_is_killed(env: _Env) -> None:
