@@ -33,6 +33,7 @@ from kodo.llms import (
 from kodo.llms.cloud_catalog import CloudCatalogStore
 from kodo.llms.deepseek import (
     CATALOG_SOURCE,
+    DEFAULT_OUTPUT_TOKENS,
     DISPLAY_ORDER,
     RETIRED_MODELS,
     DeepSeekCatalogSource,
@@ -74,6 +75,16 @@ def _recorded_entries() -> list[dict[str, object]]:
     data = _RECORDED_MODELS["data"]
     assert isinstance(data, list)
     return copy.deepcopy(data)
+
+
+def _input_budget(entry: dict[str, object]) -> int:
+    """The max input a recorded entry leaves once DeepSeek's default output at
+    its highest tier (it lists ``max``) is set aside."""
+    window = entry["context_window"]
+    assert isinstance(window, int)
+    effort = entry["effort"]
+    assert isinstance(effort, dict) and "max" in effort["supported_levels"]
+    return window - DEFAULT_OUTPUT_TOKENS["max"]
 
 
 def _entry(model_id: str, **fields: object) -> dict[str, object]:
@@ -137,7 +148,7 @@ async def test_fetch_returns_the_api_facts_of_every_recorded_model(
         assert isinstance(effort, dict)
         assert model.vendor == _VENDOR
         assert model.name == entry["name"]
-        assert model.context_window == entry["context_window"]
+        assert model.context_window == _input_budget(entry)
         assert model.max_output_tokens == entry["max_output_tokens"]
         assert list(model.thinking_tiers) == effort["supported_levels"]
         assert model.thinking_default == effort["default_level"]
@@ -226,6 +237,37 @@ async def test_a_model_without_effort_metadata_takes_no_tier(
     assert models["deepseek-plain"].thinking_default == ""
     assert models["deepseek-odd-effort"].thinking_tiers == ("low",)
     assert models["deepseek-odd-effort"].thinking_default == ""  # not one of its levels
+
+
+@pytest.mark.parametrize(
+    ("effort", "mode"),
+    [
+        ({"supported_levels": ["low", "high", "max"], "default_level": "high"}, "max"),
+        ({"supported_levels": ["low", "high"], "default_level": "high"}, "thinking"),
+        (None, "off"),
+    ],
+)
+async def test_the_input_budget_sets_aside_the_largest_default_output(
+    api: tuple[_Api, DeepSeekCatalogSource], effort: dict[str, object] | None, mode: str
+) -> None:
+    state, source = api
+    window = 1_048_576
+    fields: dict[str, object] = {"context_window": window}
+    if effort is not None:
+        fields["effort"] = effort
+    state.body = {"object": "list", "data": [_entry("deepseek-budget", **fields)]}
+    (model,) = await _fetch(source)
+    assert model.context_window == window - DEFAULT_OUTPUT_TOKENS[mode]
+
+
+async def test_a_window_no_larger_than_the_reserve_is_kept_as_reported(
+    api: tuple[_Api, DeepSeekCatalogSource],
+) -> None:
+    state, source = api
+    small = DEFAULT_OUTPUT_TOKENS["off"]
+    state.body = {"object": "list", "data": [_entry("deepseek-tiny", context_window=small)]}
+    (model,) = await _fetch(source)
+    assert model.context_window == small
 
 
 async def test_a_listed_retired_id_comes_back_deprecated(

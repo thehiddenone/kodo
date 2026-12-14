@@ -633,8 +633,12 @@ log announces as retired (`RETIRED_MODELS`: `deepseek-v4-flash`,
 marked deprecated: hidden from pickers, still resolvable.
 
 *From the API:* the id, display name (`name`, e.g. `DeepSeek-V4.1-Flash`),
-`context_window` (1,048,576; DeepSeek's figure counts input plus output, and
-kōdo uses it unchanged as the input budget), `max_output_tokens` (393,216),
+`context_window` (1,048,576, which DeepSeek counts as input plus output; kōdo
+stores it as an input budget by setting aside the output DeepSeek generates
+when no `max_tokens` is sent — 128K for a model that offers `max`, 64K for
+any other thinking model, 8K without thinking (`DEFAULT_OUTPUT_TOKENS`, from
+<https://api-docs.deepseek.com/api/create-chat-completion>) — so both models
+get 917,504), `max_output_tokens` (393,216),
 and the effort levels with their default (`effort.supported_levels` →
 `thinking_tiers`, `effort.default_level` → `thinking_default`; both models
 list `low`/`high`/`max`, default `high`). On 2026-12-13 the API lists

@@ -10,6 +10,9 @@ API lacks, and this module supplies:
 * a flagship rank (the API lists models alphabetically) — :data:`DISPLAY_ORDER`;
 * which ids DeepSeek has retired (the API has no deprecation field) —
   :data:`RETIRED_MODELS`;
+* the output DeepSeek generates when ``max_tokens`` is not sent, which the
+  API's ``context_window`` (input plus output) must make room for —
+  :data:`DEFAULT_OUTPUT_TOKENS`;
 * the default model per effort tier — :data:`TIER_PREFERENCES`;
 * the session-wide thinking vocabulary — :data:`THINKING_FAMILY`.
 
@@ -23,6 +26,7 @@ from __future__ import annotations
 from kodo.llms.cloud_catalog import CloudPricing, CloudThinkingFamily, table_price
 
 __all__ = [
+    "DEFAULT_OUTPUT_TOKENS",
     "DISPLAY_NAME",
     "DISPLAY_ORDER",
     "MODEL_PREFIX",
@@ -67,6 +71,22 @@ RETIRED_MODELS: frozenset[str] = frozenset(
         "deepseek-reasoner",
     }
 )
+
+#: Tokens DeepSeek generates at most when a request sends no ``max_tokens``
+#: (Kōdo never sends it), keyed by request mode: ``"off"`` (thinking not
+#: switched on), ``"thinking"`` and ``"max"`` (thinking at ``reasoning_effort``
+#: ``max``). "When not set, the default is 8K in non-thinking mode, 64K in
+#: thinking mode (128K with `reasoning_effort` set to `max`)", and "The total
+#: length of input tokens and generated tokens is limited by the model's
+#: context length", so the catalog's input budget is the API's
+#: ``context_window`` minus the largest of these a model can be asked for.
+#: K = 1024, as in the same page's "384K (393216)".
+# source: https://api-docs.deepseek.com/api/create-chat-completion, 2026-12-13
+DEFAULT_OUTPUT_TOKENS: dict[str, int] = {
+    "off": 8 * 1024,
+    "thinking": 64 * 1024,
+    "max": 128 * 1024,
+}
 
 #: "When to pick this" blurb per model — no vendor API provides one.
 # source: Kōdo's own wording, 2026-12-13

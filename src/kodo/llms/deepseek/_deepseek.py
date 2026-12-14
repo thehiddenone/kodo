@@ -57,7 +57,10 @@ _BASE_URL = "https://api.deepseek.com/v1"
 # `max_output_tokens` (384K) would let one turn run far longer, and "the total
 # length of input tokens and generated tokens is limited by the model's
 # context length", so a large ceiling would only shrink the room left for the
-# prompt (https://api-docs.deepseek.com/api/create-chat-completion).
+# prompt (https://api-docs.deepseek.com/api/create-chat-completion). The
+# catalog's `context_window` already sets that default output aside
+# (DeepSeekCatalogSource, DEFAULT_OUTPUT_TOKENS), so compaction fires before
+# prompt plus output can exceed the model's window.
 #
 # Usage (doc/CLOUD_CATALOG.md D5): DeepSeek's `prompt_tokens` "equals
 # prompt_cache_hit_tokens + prompt_cache_miss_tokens", and

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "vendor": "deepseek",
-  "generated_at": 1797225537.5487502,
+  "generated_at": 1797226804.2905102,
   "fetched_at": null,
   "models": [
     {
@@ -10,7 +10,7 @@
       "name": "DeepSeek-V4-Pro",
       "description": "",
       "recommendation": "",
-      "context_window": 1048576,
+      "context_window": 917504,
       "max_output_tokens": 393216,
       "pricing": null,
       "thinking_tiers": [
@@ -29,7 +29,7 @@
       "name": "DeepSeek-V4.1-Flash",
       "description": "",
       "recommendation": "",
-      "context_window": 1048576,
+      "context_window": 917504,
       "max_output_tokens": 393216,
       "pricing": null,
       "thinking_tiers": [

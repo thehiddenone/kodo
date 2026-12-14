@@ -31,13 +31,23 @@ A model without an ``effort`` object is still drivable: its catalog
 ``thinking_tiers`` stay empty and the plugin then sends no thinking switch and
 no ``reasoning_effort`` (the server's own default applies).
 
-**API facts kept**: ``id``, ``name``, ``context_window`` (DeepSeek's figure
-counts input plus output; Kōdo uses it unchanged as the input budget),
-``max_output_tokens``, ``effort.supported_levels`` (→ ``thinking_tiers``) and
-``effort.default_level`` (→ ``thinking_default``). The API has no description
-and no creation date, so those stay empty. Display order: the models of
+**API facts kept**: ``id``, ``name``, ``context_window`` (as an input budget,
+below), ``max_output_tokens``, ``effort.supported_levels`` (→
+``thinking_tiers``) and ``effort.default_level`` (→ ``thinking_default``).
+The API has no description and no creation date, so those stay empty. Display order: the models of
 :data:`~._catalog_table.DISPLAY_ORDER` first (flagship first), then any other
 listed model in the API's order.
+
+**Input budget**: DeepSeek's ``context_window`` is "the total token capacity
+of the context window, counting both input and output tokens", while
+:attr:`CloudModelInfo.context_window` is the max *input* (the compactor's
+budget). Kōdo never sends ``max_tokens``, so DeepSeek's default output
+applies (:data:`~._catalog_table.DEFAULT_OUTPUT_TOKENS`). The stored
+``context_window`` is therefore the API's figure minus the largest default
+output the plugin can ask that model for: the ``"max"`` default when the
+model's tiers include ``max``, the ``"thinking"`` default for any other model
+with tiers (thinking is switched on), and the ``"off"`` default for a model
+without tiers. A window no larger than that reserve is kept as reported.
 
 :meth:`DeepSeekCatalogSource.enrich` adds only table facts the API lacks
 (price, blurb, retired flag); an API value is never overridden. The one
@@ -63,6 +73,7 @@ from kodo.llms.cloud_catalog import (
 )
 
 from ._catalog_table import (
+    DEFAULT_OUTPUT_TOKENS,
     DISPLAY_NAME,
     DISPLAY_ORDER,
     MODEL_PREFIX,
@@ -197,7 +208,9 @@ class DeepSeekCatalogSource(CloudCatalogSource):
             vendor=VENDOR,
             model_id=model_id,
             name=name.strip() if isinstance(name, str) and name.strip() else model_id,
-            context_window=DeepSeekCatalogSource.__count(entry.get("context_window")),
+            context_window=DeepSeekCatalogSource.__input_budget(
+                DeepSeekCatalogSource.__count(entry.get("context_window")), tiers
+            ),
             max_output_tokens=DeepSeekCatalogSource.__count(entry.get("max_output_tokens")),
             thinking_tiers=tiers,
             thinking_default=default,
@@ -229,6 +242,16 @@ class DeepSeekCatalogSource(CloudCatalogSource):
         if isinstance(raw, bool) or not isinstance(raw, int):
             return 0
         return max(0, raw)
+
+    @staticmethod
+    def __input_budget(context_window: int, tiers: tuple[str, ...]) -> int:
+        if not tiers:
+            reserve = DEFAULT_OUTPUT_TOKENS["off"]
+        elif "max" in tiers:
+            reserve = DEFAULT_OUTPUT_TOKENS["max"]
+        else:
+            reserve = DEFAULT_OUTPUT_TOKENS["thinking"]
+        return context_window - reserve if context_window > reserve else context_window
 
     @staticmethod
     def __ordered(models: list[CloudModelInfo]) -> list[CloudModelInfo]:
