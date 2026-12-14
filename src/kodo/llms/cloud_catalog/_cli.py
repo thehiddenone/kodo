@@ -103,9 +103,14 @@ async def _generate(
                 all_written = False
                 continue
             path = out_dir / f"{vendor}.json"
-            CloudCatalogStore.write_document(
-                path, CloudCatalogStore.document(vendor, models, None, generated_at=time.time())
-            )
+            try:
+                CloudCatalogStore.write_document(
+                    path, CloudCatalogStore.document(vendor, models, None, generated_at=time.time())
+                )
+            except OSError as exc:  # reported, the other vendors still run
+                print(f"{vendor}: not written ({type(exc).__name__}: {exc})", file=out)
+                all_written = False
+                continue
             print(f"{vendor}: wrote {len(models)} models to {path}", file=out)
     return all_written
 

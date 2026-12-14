@@ -528,6 +528,20 @@ def test_cli_never_prints_a_key_and_skips_failed_vendors(
     assert (out_dir / f"{other}.json").is_file()
 
 
+def test_cli_reports_an_unwritable_vendor_and_writes_the_others(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocked = CATALOG_VENDORS[0]
+    (tmp_path / f"{blocked}.json").mkdir()  # a directory cannot be replaced by a file
+    assert run_snapshot_cli(["--out-dir", str(tmp_path)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == len(CATALOG_VENDORS)
+    assert [line for line in lines if line.startswith(f"{blocked}:")] != []
+    assert (tmp_path / f"{blocked}.json").is_dir()
+    for vendor in CATALOG_VENDORS[1:]:
+        assert (tmp_path / f"{vendor}.json").is_file(), vendor
+
+
 def test_cli_live_vendor_without_a_key_is_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
