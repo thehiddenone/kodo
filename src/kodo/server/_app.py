@@ -650,6 +650,10 @@ def _openrouter_catalog_payload(kodo_dir: Path) -> list[dict[str, object]]:
     ``openrouter_catalog`` field and the ``openrouter.models.refresh.ack``
     reply — same fields either way (kodo-vsix's ``OpenRouterModelInfo``
     mirror expects one shape regardless of which message delivered it).
+
+    Drivable, non-deprecated models only (doc/CLOUD_CATALOG.md D1): a model
+    OpenRouter has set an ``expiration_date`` on is left out, though a
+    session that already picked it keeps running it.
     """
     return [
         {
@@ -661,6 +665,13 @@ def _openrouter_catalog_payload(kodo_dir: Path) -> list[dict[str, object]]:
             "price_cache_read": m.price_cache_read,
             "price_cache_write": m.price_cache_write,
             "supports_reasoning": m.supports_reasoning,
+            "max_completion_tokens": m.max_completion_tokens,
+            "reasoning_efforts": (
+                list(m.reasoning_efforts) if m.reasoning_efforts is not None else None
+            ),
+            "reasoning_default": m.reasoning_default,
+            "reasoning_mandatory": m.reasoning_mandatory,
+            "alias_target": m.alias_target,
         }
         for m in get_openrouter_catalog(kodo_dir)
     ]

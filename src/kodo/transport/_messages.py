@@ -734,7 +734,9 @@ MSG_LOCAL_LLM_CHECK_UPDATES = "local_llm.check_updates"
 # it *does* reply synchronously once the fetch completes:
 # ``openrouter.models.refresh.ack`` ``{models: [{id, name, context_length,
 # price_prompt, price_completion, price_cache_read, price_cache_write,
-# supports_reasoning}, ...]}`` — the refreshed catalog, same shape as
+# supports_reasoning, max_completion_tokens, reasoning_efforts,
+# reasoning_default, reasoning_mandatory, alias_target}, ...]}`` — the
+# refreshed catalog (drivable, non-deprecated models), same shape as
 # ``hello.ack``'s ``openrouter_catalog`` field. A fetch failure still replies
 # with whatever was already cached (kodo.llms.refresh_openrouter_catalog's
 # own fallback), never an error — there's nothing actionable for the client

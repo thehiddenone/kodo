@@ -26,6 +26,7 @@ from kodo.common import Envelope
 from kodo.llms import (
     CATALOG_VENDORS,
     DEFAULT_BEDROCK_REGION,
+    OPENROUTER_CATALOG_SCHEMA,
     LocalLLMEntry,
     catalog_source,
     get_cloud_registry,
@@ -633,6 +634,63 @@ async def test_openrouter_refresh_replies_with_the_cached_catalog(
     reply = await _request(ws, "openrouter.models.refresh")
     assert reply == {"type": "openrouter.models.refresh.ack", "models": []}
     assert len(refreshed) == 1
+
+
+async def test_openrouter_catalog_wire_carries_visible_models_and_reasoning_facts(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _refresh(kodo_dir: Path) -> None:
+        cache = kodo_dir / "etc" / "openrouter-models.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        model = {
+            "id": "a/thinker",
+            "name": "A: Thinker",
+            "context_length": 1000,
+            "price_prompt": 0.000001,
+            "price_completion": 0.000002,
+            "price_cache_read": 0.0,
+            "price_cache_write": 0.0,
+            "supports_reasoning": True,
+            "max_completion_tokens": 500,
+            "reasoning_efforts": ["low", "high", "xhigh"],
+            "reasoning_default": "high",
+            "reasoning_mandatory": True,
+            "expiration_date": "",
+            "alias_target": "",
+        }
+        router = {"id": "openrouter/auto", "supports_reasoning": True, "reasoning_efforts": None}
+        expiring = {"id": "old/model", "expiration_date": "2026-12-31"}
+        cache.write_text(
+            json.dumps(
+                {
+                    "schema": OPENROUTER_CATALOG_SCHEMA,
+                    "models": [model, router, expiring],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(f"{_APP}.refresh_openrouter_catalog", _refresh)
+    reply = await _request(ws, "openrouter.models.refresh")
+    models = cast(list[dict[str, object]], reply["models"])
+
+    assert [m["id"] for m in models] == ["a/thinker", "openrouter/auto"]
+    assert models[0] == {
+        "id": "a/thinker",
+        "name": "A: Thinker",
+        "context_length": 1000,
+        "price_prompt": 0.000001,
+        "price_completion": 0.000002,
+        "price_cache_read": 0.0,
+        "price_cache_write": 0.0,
+        "supports_reasoning": True,
+        "max_completion_tokens": 500,
+        "reasoning_efforts": ["low", "high", "xhigh"],
+        "reasoning_default": "high",
+        "reasoning_mandatory": True,
+        "alias_target": "",
+    }
+    assert models[1]["reasoning_efforts"] is None
 
 
 async def test_bedrock_refresh_uses_the_request_credentials_and_default_region(

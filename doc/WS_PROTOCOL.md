@@ -209,12 +209,18 @@ The server replies with the current world plus local-model status:
     "openrouter_catalog": [
       { "id": "openrouter/auto", "name": "Auto Router", "context_length": 0,
         "price_prompt": -1.0, "price_completion": -1.0, "price_cache_read": 0.0,
-        "price_cache_write": 0.0, "supports_reasoning": false },
-      { "id": "anthropic/claude-sonnet-4", "name": "Anthropic: Claude Sonnet 4",
-        "context_length": 1000000, "price_prompt": 0.000003, "price_completion": 0.000015,
-        "price_cache_read": 0.0000003, "price_cache_write": 0.00000375,
-        "supports_reasoning": true },
-      "... ~414 more entries ..."
+        "price_cache_write": 0.0, "supports_reasoning": true,
+        "max_completion_tokens": 128000, "reasoning_efforts": null,
+        "reasoning_default": "", "reasoning_mandatory": false, "alias_target": "" },
+      { "id": "anthropic/claude-sonnet-5", "name": "Anthropic: Claude Sonnet 5",
+        "context_length": 1000000, "price_prompt": 0.000002, "price_completion": 0.00001,
+        "price_cache_read": 0.0000002, "price_cache_write": 0.0000025,
+        "supports_reasoning": true, "max_completion_tokens": 128000,
+        "reasoning_efforts": ["none", "low", "medium", "high", "xhigh", "max"],
+        "reasoning_default": "high", "reasoning_mandatory": false, "alias_target": "" },
+      { "id": "~anthropic/claude-sonnet-latest", "...": "...",
+        "alias_target": "anthropic/claude-sonnet-5.5" },
+      "... ~310 more entries ..."
     ],
     "bedrock_catalog": [
       { "id": "us.anthropic.claude-opus-5", "name": "US Claude Opus 5",
@@ -276,10 +282,38 @@ and can change mid-session (see §5.12a).
 OpenRouter's own fetched/cached model list (doc/LLM_REGISTRY.md §3a), not
 part of `cloud_registry` above (OpenRouter keeps a catalog of its own).
 Each entry is `{id, name, context_length, price_prompt, price_completion,
-price_cache_read, price_cache_write, supports_reasoning}` — `price_*` fields
-are USD per token (`openrouter/auto`'s own entry reports `-1` for
-`price_prompt`/`price_completion`, a sentinel meaning "depends on whichever
-model this routes a request to", never `0`). Unlike `cloud_registry`, this
+price_cache_read, price_cache_write, supports_reasoning,
+max_completion_tokens, reasoning_efforts, reasoning_default,
+reasoning_mandatory, alias_target}`, every value taken from OpenRouter's own
+`GET /api/v1/models`:
+
+* `price_*` are USD per token, the base rates (`openrouter/auto`'s own entry
+  reports `-1` for `price_prompt`/`price_completion`, a sentinel meaning
+  "depends on whichever model this routes a request to", never `0`).
+* `context_length` `0` means unknown; routers (`openrouter/auto` and the other
+  `tokenizer: "Router"` entries) always report `0`, since their listed window
+  is the largest of any model they may route to.
+* `max_completion_tokens` is the top provider's longest response; `0` =
+  unknown.
+* `reasoning_efforts` lists the `reasoning.effort` values the model accepts,
+  lowest first, in OpenRouter's vocabulary (`none`, `minimal`, `low`,
+  `medium`, `high`, `xhigh`, `max`; `none` present = reasoning can be turned
+  off). `null` = every value is accepted (also the routers, whose efforts are
+  not listed). `[]` = no effort choice: the model has no reasoning
+  (`supports_reasoning: false`), or reasoning can only be switched on. The
+  session's tier (`low`/`medium`/`high`/`max`) is clamped to this list when a
+  request is sent — the highest listed effort below the tier, else the lowest
+  above it — so the tier shown is not always the effort a given model gets.
+* `reasoning_default` is the model's own default effort (`""` = none listed);
+  `reasoning_mandatory` `true` = the model always reasons and cannot turn it
+  off.
+* `alias_target` is the id an alias such as `~anthropic/claude-sonnet-latest`
+  currently resolves to; `""` for a regular model.
+
+Only models Kōdo can drive are listed (served on `/api/v1/chat/completions`,
+supporting `tools`, text in, text out or a router), and a model OpenRouter has
+set an `expiration_date` on is left out (doc/CLOUD_CATALOG.md D1) — a session
+that already picked it keeps running it. Unlike `cloud_registry`, this
 list changes over time (OpenRouter's own catalog, refreshed on a 12-hour
 TTL — kodo/llms/_openrouter_catalog.py) and can be empty (`[]`) briefly after
 a cold server start, before the first background fetch completes; the client
@@ -2629,7 +2663,9 @@ startup).
 → `openrouter.models.refresh.ack` `{ "models": [ {"id": "...", "name": "...",
 "context_length": 0, "price_prompt": 0.0, "price_completion": 0.0,
 "price_cache_read": 0.0, "price_cache_write": 0.0, "supports_reasoning":
-false}, "..." ] }` — same per-entry shape as `hello.ack`'s
+false, "max_completion_tokens": 0, "reasoning_efforts": [],
+"reasoning_default": "", "reasoning_mandatory": false, "alias_target": ""},
+"..." ] }` — same per-entry shape and filtering as `hello.ack`'s
 `openrouter_catalog` field. Unlike `local_llm.check_updates` (§7.6),
 this **does** reply synchronously — one OpenRouter round trip, not a
 per-file scan — so there is no separate progress/event push. A fetch
