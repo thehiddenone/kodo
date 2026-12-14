@@ -20,9 +20,13 @@ The registry used to be one flat `dict[str, LLMEntry]` (`kodo/llms/_registry.py`
 shared by cloud and local models, discriminated by a `residence` field. It is
 now two independent registries:
 
-- **Cloud registry** (`kodo/llms/_cloud_registry.py`) — a hardcoded, two-tier
-  `vendor → CloudLLMEntry` tree. 100% compiled-in; there is no user-editable
-  part, since adding a model always implies a matching plugin/pricing update.
+- **Cloud registry** (`kodo/llms/_cloud_registry.py`) — a two-tier
+  `vendor → CloudModelInfo` tree read from the **cloud model catalog**
+  (`kodo.llms.cloud_catalog`, doc/CLOUD_CATALOG.md): each of the seven direct
+  vendors' fetched catalog in `~/.kodo/etc/cloud-models/<vendor>.json`, else
+  the snapshot shipped in the package, completed from that vendor's own Kōdo
+  tables (`kodo/llms/<vendor>/_catalog_table.py`). OpenRouter and Bedrock keep
+  catalogs of their own (§3a, §3b).
 - **Local registry** (`kodo/llms/local_registry/`) — a JSON catalog of
   GGUFs, one file per entry (shipped inside the package, plus user-editable
   files under `~/.kodo/local_llms/` that add entries or replace shipped ones,
@@ -63,10 +67,15 @@ fresh settings on every dispatch:
 - `mode == "cloud"` — if the active vendor's "use one model for all effort
   levels" shortcut is enabled (`settings["models"]["cloud_uniform"]
   [active_cloud_vendor]`, §3c below), that one model wins regardless of
-  *capability*. Otherwise,
-  `settings["models"]["cloud"][active_cloud_vendor][capability]`, falling
-  back to that vendor's `medium` entry, then the capability name itself, if
-  unset.
+  *capability*. Otherwise, for a cloud-catalog vendor,
+  `settings["models"]["cloud"][active_cloud_vendor][capability]` when the
+  vendor's catalog holds it (a deprecated model keeps working), else the
+  tier's default model (`get_cloud_tier_default`: the first id of the
+  vendor's `TIER_PREFERENCES` list present in the catalog, else the first
+  visible model). A stored pick the catalog no longer has logs one `WARNING`
+  naming vendor, tier and id (doc/CLOUD_CATALOG.md §10). OpenRouter and
+  Bedrock fall back through the vendor's `medium`/`high`/`max`/`low` entries,
+  then the capability name itself.
 
 `_resolve_plugin` then determines cloud-vs-local **by registry membership of
 the resolved key**, not by re-checking `mode` — this matters for
@@ -78,30 +87,36 @@ model even if `mode` itself changed since that model was selected; see
 
 ## 3. Cloud registry
 
-```python
-@dataclass(frozen=True)
-class CloudLLMEntry:
-    name: str            # display name, e.g. "Claude Opus 4.8"
-    model_id: str        # API model id — also the registry key
-    description: str
-    context_window: int = 0
-    recommendation: str = ""  # "when to pick this" blurb, Cloud AI Settings webview only
-```
+Every catalog model is a `kodo.llms.CloudModelInfo` (doc/CLOUD_CATALOG.md §3):
+`model_id` (the API id, also the registry key), `name`, `description`,
+`recommendation` (the "when to pick this" blurb), `context_window`,
+`max_output_tokens`, `pricing` (`CloudPricing`, one or more `CloudPriceTier`s;
+`None` = price unknown), `thinking_tiers`/`thinking_default` (the tiers this
+model accepts), `hints` (vendor-private request-shape facts its plugin reads)
+and `deprecated` (hidden from pickers, still resolvable).
 
-`kodo/llms/_cloud_registry.py` holds one hardcoded tuple of entries per
-vendor (`_ANTHROPIC_MODELS`, `_OPENAI_MODELS`), aggregated into
-`_CLOUD_REGISTRY: dict[str, tuple[CloudLLMEntry, ...]]` keyed by a lowercase
-vendor slug (`"anthropic"`, `"openai"`). A separate `_CLOUD_VENDOR_MODULE`
-dict maps that same vendor slug to the dotted plugin module
-(`"kodo.llms.anthropic"`, `"kodo.llms.openai"`) — one plugin class per
-vendor, shared by every model from that vendor (unlike the old per-model
-`module` field). `_CLOUD_VENDOR_DISPLAY` holds the human-readable name shown
-in the UI ("Anthropic", "OpenAI"). A third map, `_CLOUD_VENDOR_MODEL_PREFIX`
-(vendor → the naming prefix its model ids share, e.g. `"claude"`/`"gpt-"`),
-backs `get_cloud_vendor_for_model_prefix` — used only by `kodo/llms/
-_pricing.py` (below) to route a bare `Usage.model` string to the right
-vendor's pricing table; it is *not* used for plugin resolution, which
-requires an exact registry match (`kodo/runtime/_engine/_llm.py`).
+Each vendor package (`kodo.llms.<vendor>`) exports a `CATALOG_SOURCE`
+(`kodo/llms/<vendor>/_catalog.py`) whose `fetch` lists the vendor's models
+and whose `enrich` fills what the API lacks from `_catalog_table.py`:
+`MODELS` (until the vendor's live fetch lands, the stand-in for the API's
+model list), `RECOMMENDATIONS`, `PRICES` (first-prefix-wins rules, also
+used for an id in no catalog), `THINKING_FAMILY`, per-model thinking tiers
+and hints, `TIER_PREFERENCES` (each effort tier's default model, most
+preferred first) and `MODEL_PREFIX`. `kodo/llms/_cloud_registry.py` reads the
+catalogs (`get_cloud_registry(kodo_dir)` — visible models; `get_cloud_entry`/
+`find_cloud_vendor` — deprecated included; `get_cloud_tier_default`) and keeps
+`_CLOUD_VENDOR_MODULE`, the vendor slug → dotted plugin module map
+(`"kodo.llms.anthropic"`, …, plus OpenRouter and Bedrock) — one plugin class
+per vendor, handed a `CloudCatalogView` of its vendor's catalog by the
+engine (`supported_models` and every per-model request-shape decision read
+it, doc/CLOUD_CATALOG.md §7). Plugin resolution requires an exact catalog
+match (`find_cloud_vendor`, `kodo/runtime/_engine/_llm.py`).
+
+The vendor subsections below describe the lineup each vendor's
+`_catalog_table.py` carries today; where they name a vendor's former
+`_usage.py`, `_cloud_registry.py` tuple or `kodo/server/_config.py` tier
+defaults, those tables now live in that vendor's `_catalog_table.py`
+(`PRICES`, `MODELS`, `TIER_PREFERENCES`).
 
 Today's Anthropic entries (`claude-fable-5`, `claude-opus-5`,
 `claude-opus-4-8`/`4-7`/`4-6`, `claude-sonnet-5`, `claude-sonnet-4-6`,
@@ -112,7 +127,7 @@ selectable in any of the four effort panels. Fable is listed first in
 out of API-vintage order — so the Cloud AI Settings webview renders it as the
 top/first option in every effort panel; each entry's `recommendation` string
 is the one-line "when to pick this" blurb shown next to it there. Pricing
-(`kodo/llms/anthropic/_usage.py`) is keyed by version-agnostic family prefix
+(`kodo/llms/anthropic/_catalog_table.py`'s `PRICES`) is keyed by version-agnostic family prefix
 (`claude-opus`, `claude-sonnet`, `claude-haiku`, `claude-fable`) so a new
 version of an existing family is priced correctly without a pricing-table
 change; Fable is priced at Opus-tier rates as the max-effort tier.
@@ -121,7 +136,7 @@ Today's OpenAI entries (`kodo/llms/openai/`, plugin class `GPTPlugin`) —
 `gpt-5.6-sol`/`gpt-5.6-terra`/`gpt-5.6-luna` (source:
 <https://developers.openai.com/api/docs/models>, as of 2026-08-12), listed
 flagship-first same as Fable. Only three SKUs this generation against four
-effort tiers, so the server-side default (`kodo/server/_config.py`) reuses
+effort tiers, so the tier preferences (`TIER_PREFERENCES`) reuses
 Terra for both `medium` and `high`, reserving Sol for `max` — all three
 remain selectable in any panel regardless. Built against the Responses API
 (`client.responses.stream`, not Chat Completions) via `kodo/llms/openai/
@@ -136,7 +151,7 @@ own positioning (`_REASONING_EFFORT` in `_gpt.py`: luna→minimal,
 terra→medium, sol→high) — not kodo's own capability tier, since that would
 require threading capability all the way through the silent-turn helpers and
 the main turn loop for a single vendor's benefit; out of scope for now.
-Pricing (`kodo/llms/openai/_usage.py`) mirrors Anthropic's table shape;
+Pricing (`kodo/llms/openai/_catalog_table.py`'s `PRICES`) mirrors Anthropic's table shape;
 cached-input pricing isn't published by the source above, so `cache_read` is
 a placeholder ~50%-off-input estimate, clearly commented as such.
 
@@ -144,7 +159,7 @@ Today's Meta entry (`kodo/llms/meta/`, plugin class `MusePlugin`) —
 `muse-spark-1.2` (source: <https://dev.meta.ai/docs/>, as of 2026-08-12), the
 one and only model Meta's Model API offers. Unlike Anthropic/OpenAI, Meta has
 no effort-tiered lineup at all, so `_META_MODELS` holds a single
-`CloudLLMEntry` and the server-side default (`kodo/server/_config.py`) maps
+`CloudModelInfo` and the tier preferences (`TIER_PREFERENCES`) maps
 all four effort tiers to it. Meta's Model API is drop-in compatible with the
 `openai` Python SDK — its own quickstart docs use Responses-API-specific
 parameter names (`reasoningEffort`, `reasoningSummary`,
@@ -157,11 +172,11 @@ there is only one model for all four kodo tiers, there is no per-model
 `_REASONING_EFFORT` table like OpenAI's — one fixed Responses API
 `reasoning.effort` (`"medium"`) applies to every call, same "not worth
 threading kodo's own capability tier through for one vendor" reasoning as
-OpenAI's table. Pricing (`kodo/llms/meta/_usage.py`) mirrors OpenAI's table
+OpenAI's table. Pricing (`kodo/llms/meta/_catalog_table.py`'s `PRICES`) mirrors OpenAI's table
 shape.
 
 **Meta's "contributor" tier.** Meta discounts Muse Spark 1.2 usage roughly
-8-12x (`kodo/llms/meta/_usage.py`: $1.25/$4.25 per-million input/output at
+8-12x (`kodo/llms/meta/_catalog_table.py`'s `PRICES`: $1.25/$4.25 per-million input/output at
 standard pricing vs. $0.10/$0.20 for contributor) in exchange for permission
 to train future Meta models on the account's prompts/completions — real-world
 eligibility is country-restricted (see the Cloud AI Settings webview's Meta
@@ -186,8 +201,8 @@ at the time of writing, so both the model ids and the pricing table below
 carry the same "hand-picked from external sources" epistemic status as the
 OpenAI/Meta tables). Two SKUs against kodo's four effort tiers —
 `gemini-3.6-flash` covers `medium`/`high`/`max`, `gemini-3.5-flash-lite` is
-reserved for `low` (`kodo/server/_config.py`'s `models.cloud.google`
-defaults). **Unlike every other cloud vendor here, Google is built against
+reserved for `low` (`kodo/llms/google/_catalog_table.py`'s
+`TIER_PREFERENCES`). **Unlike every other cloud vendor here, Google is built against
 Chat Completions** (`client.chat.completions.create`, not
 `client.responses.stream`) via Gemini's OpenAI-compatible endpoint
 (<https://ai.google.dev/gemini-api/docs/openai>,
@@ -209,7 +224,7 @@ OpenAI's/Meta's tables — `_REASONING_EFFORT` in `_gemini.py`:
 `gemini-3.6-flash`→medium, `gemini-3.5-flash-lite`→low — applies even though
 three kodo tiers share the one Flash model. Prompt caching is automatic on
 Gemini's side, so `cache_breakpoints` is accepted and ignored, same as
-OpenAI/Meta. Pricing (`kodo/llms/google/_usage.py`) mirrors the existing
+OpenAI/Meta. Pricing (`kodo/llms/google/_catalog_table.py`'s `PRICES`) mirrors the existing
 table shape: $1.50/$7.50/$0.15 and $0.30/$2.50/$0.03 per-million
 input/output/cached-input for Flash and Flash-Lite respectively;
 `cache_write` is `0.0` (no separate cache-write charge on this endpoint).
@@ -254,7 +269,7 @@ table carry the same "hand-picked from external sources" epistemic status as
 the OpenAI/Meta/Google tables). Three SKUs against kodo's four effort tiers,
 same shape as OpenAI's lineup — `qwen3.8-plus` covers `medium`/`high`,
 `qwen3.8-flash` is reserved for `low`, `qwen3.8-max` for `max`
-(`kodo/server/_config.py`'s `models.cloud.alibaba` defaults). **Like Google
+(`kodo/llms/alibaba/_catalog_table.py`'s `TIER_PREFERENCES`). **Like Google
 (and unlike Anthropic/OpenAI/Meta), Alibaba is built against Chat
 Completions** (`client.chat.completions.create`), via Alibaba Cloud Model
 Studio's OpenAI-compatible endpoint
@@ -274,7 +289,7 @@ posture as every other vendor's fixed-per-model reasoning setting), and
 streamed reasoning text arrives on `delta.reasoning_content`, the same field
 name/shape Gemini uses. Prompt caching is automatic on Alibaba's side (its
 "context cache" feature), so `cache_breakpoints` is accepted and ignored,
-same as OpenAI/Meta/Google. Pricing (`kodo/llms/alibaba/_usage.py`) mirrors
+same as OpenAI/Meta/Google. Pricing (`kodo/llms/alibaba/_catalog_table.py`'s `PRICES`) mirrors
 the existing table shape: $2.00/$6.00/$0.25, $0.40/$1.20/$0.08, and
 $0.05/$0.40/$0.01 per-million input/output/cached-input for Max, Plus, and
 Flash respectively; `cache_write` is `0.0` (no separate cache-write charge
@@ -307,8 +322,7 @@ sources" epistemic status as the OpenAI/Meta/Google/Alibaba tables). Two SKUs
 against kodo's four effort tiers — unlike every other multi-SKU vendor here
 (OpenAI/Alibaba's "middle SKU covers two tiers", Google's asymmetric 3-1),
 DeepSeek splits evenly: `deepseek-v4-flash` covers `low`/`medium`,
-`deepseek-v4-pro` covers `high`/`max` (`kodo/server/_config.py`'s
-`models.cloud.deepseek` defaults) — a plain 2-2 split, since DeepSeek's own
+`deepseek-v4-pro` covers `high`/`max` (`kodo/llms/deepseek/_catalog_table.py`'s `TIER_PREFERENCES`) — a plain 2-2 split, since DeepSeek's own
 naming already makes the capability/cost gap explicit (Pro is the
 deep-reasoning flagship, Flash the fast/cheap everyday model), unlike
 Google's Flash/Flash-Lite pair where "Flash" itself is the strong SKU.
@@ -332,7 +346,7 @@ vendor's table here. Streamed reasoning text arrives on
 `delta.reasoning_content`, the same field name/shape Gemini/Qwen use. Prompt
 caching is automatic on DeepSeek's side (its disk-backed context cache), so
 `cache_breakpoints` is accepted and ignored, same as OpenAI/Meta/Google/
-Alibaba. Pricing (`kodo/llms/deepseek/_usage.py`) is $0.435/$0.87/$0.003625
+Alibaba. Pricing (`kodo/llms/deepseek/_catalog_table.py`'s `PRICES`) is $0.435/$0.87/$0.003625
 and $0.14/$0.28/$0.0028 per-million input/output/cached-input for Pro and
 Flash respectively; `cache_write` is `0.0` (no separate cache-write charge on
 this endpoint) — note the two models' cache-read discount ratios don't match
@@ -367,8 +381,7 @@ kodo is a coding agent with no use for K2.6's vision input, and K2.7 Code's
 own docs claim higher success rates on coding tasks specifically, so it reads
 as the more relevant "everyday" model for this product. This makes for a
 plain 2-2 split, same shape as DeepSeek's — `kimi-k2.7-code` covers
-`low`/`medium`, `kimi-k3` covers `high`/`max` (`kodo/server/_config.py`'s
-`models.cloud.kimi` defaults) — since Kimi's real price-tier count today is
+`low`/`medium`, `kimi-k3` covers `high`/`max` (`kodo/llms/kimi/_catalog_table.py`'s `TIER_PREFERENCES`) — since Kimi's real price-tier count today is
 two, not three. **Like Google/Alibaba/DeepSeek (and unlike
 Anthropic/OpenAI/Meta), Kimi is built against Chat Completions**
 (`client.chat.completions.create`), via Moonshot's own OpenAI-compatible
@@ -381,7 +394,7 @@ Gemini/Qwen/DeepSeek use. Prompt caching is automatic on Kimi's side (a
 prefix-based context cache hitting on unchanged prefixes aligned to 256-token
 chunks — <https://platform.kimi.ai/docs/guide/use-context-caching-feature-of-kimi-api>),
 so `cache_breakpoints` is accepted and ignored, same as OpenAI/Meta/Google/
-Alibaba/DeepSeek. Pricing (`kodo/llms/kimi/_usage.py`) is
+Alibaba/DeepSeek. Pricing (`kodo/llms/kimi/_catalog_table.py`'s `PRICES`) is
 $3.00/$15.00/$0.30 and $0.95/$4.00/$0.19 per-million input/output/cached-input
 for K3 and K2.7 Code respectively; `cache_write` is `0.0` (no separate
 cache-write charge on this endpoint). Since Kimi is reached through the
@@ -422,8 +435,8 @@ later.
 
 ### 3a. OpenRouter — a fetched catalog, not a compiled-in tuple
 
-Every vendor above ships a fixed, small, hand-picked lineup baked into
-`_cloud_registry.py` at kodo's own release cadence. OpenRouter
+Every vendor above has a cloud catalog of a small, hand-picked lineup
+(doc/CLOUD_CATALOG.md). OpenRouter
 (<https://openrouter.ai>) is an aggregator with 400+ models across many
 upstream providers (414 as of 2026-08-17) and per-model pricing/context/
 reasoning-support metadata that changes on OpenRouter's own schedule — a
@@ -512,7 +525,7 @@ heading, rather than repeated on every tier as it was when each tier was a
 tooltip).
 
 **Cost is read off the response, not computed from a table.** A
-hand-maintained per-token pricing table (every other vendor's `_usage.py`)
+hand-maintained per-token pricing table (every catalog vendor's `PRICES`)
 doesn't scale to 400+ models, and can't price `"openrouter/auto"` at all —
 its own catalog entry reports `-1` for `price_prompt`/`price_completion`,
 since its real per-token rate depends on whichever model it routes a given
@@ -530,9 +543,8 @@ response) into `Usage.model`, so `"openrouter/auto"` calls are priced and
 logged against whichever real upstream model actually answered, not the
 router pseudo-id. OpenRouter's own model ids (`"<upstream provider>/<model>"`,
 e.g. `"anthropic/claude-sonnet-4"`) also don't share one common prefix, so
-OpenRouter is deliberately absent from `_CLOUD_VENDOR_MODEL_PREFIX` — the
-prefix-based fallback `_pricing.py` uses for old/deprecated model ids no
-longer in a vendor's registry never applies to OpenRouter, since every
+OpenRouter has no `MODEL_PREFIX` — the prefix-based fallback `_pricing.py`
+uses for model ids in no catalog never applies to OpenRouter, since every
 OpenRouter `Usage` always carries `provider_reported_cost`.
 
 Since OpenRouter is reached through the `openai` Python SDK pointed at a
@@ -691,15 +703,14 @@ explicitly best-effort and expected to need occasional updating.
 response carries token counts but never a price, and its 110+ models are
 priced per-region through the separate AWS Price List API (a different
 service, a different IAM grant). So Bedrock is the one vendor that has
-*neither* a `_usage.py` (unlike §3's seven) *nor* `provider_reported_cost`
-(unlike OpenRouter): `Usage.provider_reported_cost` stays `None`, Bedrock is
-absent from `_CLOUD_VENDOR_MODEL_PREFIX`, and `_pricing.compute_cost` returns
-`0.0` — kōdo shows Bedrock usage in tokens only. Note the prefix table is
+*neither* a catalog price (unlike §3's seven) *nor* `provider_reported_cost`
+(unlike OpenRouter): `Usage.provider_reported_cost` stays `None`, no Bedrock id
+is in a cloud catalog, and `_pricing.compute_cost` returns `0.0` — kōdo shows
+Bedrock usage in tokens only. Note the catalog vendors' `MODEL_PREFIX`es are
 matched against bare model ids and Bedrock's are `<provider>.<model>`
-(`anthropic.claude-…`, `meta.llama…`), none of which collide with an existing
-prefix; the closest call, `qwen.qwen3-…` against Alibaba's `qwen`, does match
-and still costs nothing, since Alibaba's `compute_cost` returns `0.0` for a
-model id absent from its own table.
+(`anthropic.claude-…`, `meta.llama…`), none of which collide; the closest
+call, `qwen.qwen3-…` against Alibaba's `qwen`, does match and still costs
+nothing, since no rule in Alibaba's `PRICES` matches it.
 
 **botocore is synchronous, so the stream runs on a worker thread.** Every other
 plugin here uses a natively async SDK; botocore has no async client (and
@@ -802,33 +813,36 @@ the SDK to silently retry a couple of times on its own short schedule before
 either layer ever sees the error (this was a real bug for Kimi, fixed
 2026-08-16).
 
-**`Usage.usd_cost` dispatches by vendor, unless the provider already told
-us** — `kodo/llms/_pricing.py`'s `compute_cost(usage)` looks up
-`usage.model`'s vendor via `get_cloud_vendor_for_model_prefix` and lazily
-imports that vendor package's own `compute_cost`, but only when
-`usage.provider_reported_cost` is unset (every vendor except OpenRouter;
-see §3a above). Bedrock has neither half of that — no reported cost and no
+**`Usage.usd_cost` prices from the catalog, unless the provider already told
+us** — `kodo/llms/_pricing.py`'s `compute_cost(usage)` (only when
+`usage.provider_reported_cost` is unset: every vendor except OpenRouter, §3a)
+prices a catalogued `usage.model` by its own `CloudPricing` — the highest
+tier whose threshold the call's whole prompt (input + cache reads + cache
+writes) exceeds — and any other id by the `PRICES` prefix rules of the vendor
+whose `MODEL_PREFIX` it starts with (a retired model in an old session log,
+Meta's `-contributor` rewrite). Bedrock has neither half of that — no reported cost and no
 pricing table — and so always costs `$0.0`; see §3b. (Before OpenAI existed as a real vendor, `Usage.usd_cost`
 was hardcoded straight to Anthropic's pricing table for every plugin — a
 latent bug that only ever mattered once a second paid vendor shipped, fixed
 alongside this one.) A local model, or any model id matching no known cloud
 vendor's prefix, costs `$0.0`.
 
-**Adding a cloud vendor or model is a code change** — add a tuple + registry
-entries in `_cloud_registry.py`, and if it's a new vendor: a plugin
-implementing `LLMPlugin`, a `_retry.py` wiring a `ProviderErrors` bundle into
-the shared core, a `_usage.py` pricing table, a `_CLOUD_VENDOR_MODULE` entry,
-a `_CLOUD_VENDOR_MODEL_PREFIX` entry, and a `_VENDOR_PLUGIN_FACTORIES` entry
-in `kodo/runtime/_engine/_llm.py` (the vendor-module → `(api_key, settings) ->
-LLMPlugin` constructor map `_resolve_plugin` dispatches through — the full
-settings dict is passed, not just the key, so a vendor whose plugin needs
-more than that, like Meta's `meta_contributor_tier` flag, reads it there
-instead of `_resolve_plugin` growing a vendor-specific branch). There is no
-external/JSON part to this registry — **except the two aggregators, OpenRouter
-(§3a) and AWS Bedrock (§3b)**, whose whole point is a runtime-fetched catalog
-instead of a compiled-in tuple, and which skip the
-`_usage.py`/`_CLOUD_VENDOR_MODEL_PREFIX` steps entirely for the reasons given
-above.
+**A new model of a catalog vendor needs no code change** once the vendor's
+live fetch lists it (doc/CLOUD_CATALOG.md); facts the API lacks go into that
+vendor's `_catalog_table.py`, and the snapshot is regenerated with
+`python -m kodo.llms.cloud_catalog`. **A new vendor is a code change**: a
+plugin implementing `LLMPlugin` that takes a `CloudCatalogView`, a
+`_retry.py` wiring a `ProviderErrors` bundle into the shared core, a
+`_catalog.py`/`_catalog_table.py` pair exporting `CATALOG_SOURCE`, the vendor
+key in `kodo.llms.cloud_catalog`'s `CATALOG_VENDORS`, a generated snapshot,
+and a `_VENDOR_PLUGIN_FACTORIES` entry in `kodo/runtime/_engine/_llm.py` (the
+vendor-module → `(api_key, settings, key_source, kodo_dir) -> LLMPlugin`
+constructor map `_resolve_plugin` dispatches through — the full settings
+dict is passed, not just the key, so a vendor whose plugin needs more than
+that, like Meta's `meta_contributor_tier` flag, reads it there instead of
+`_resolve_plugin` growing a vendor-specific branch). The two aggregators,
+OpenRouter (§3a) and AWS Bedrock (§3b), keep runtime-fetched catalogs of
+their own and skip the catalog steps for the reasons given above.
 
 ---
 
@@ -2160,9 +2174,11 @@ Every cloud vendor has a thinking-tier family of its own, keyed by a synthetic
 described in §4.5 — the `thinking_families` payload, `thinking_level.set`, the
 per-session `SessionState.thinking_level` — identically to the two local
 families; the only structural differences are that their tier tables live in
-**`kodo/llms/_cloud_thinking.py`** (`CLOUD_THINKING_FAMILIES`) instead of
-`local_registry/`, and that they are added to the payload unconditionally
-rather than derived from an installed-model registry.
+**`kodo/llms/_cloud_thinking.py`** (`CLOUD_THINKING_FAMILIES`, built on first
+access from each catalog vendor's `CATALOG_SOURCE.thinking_family` — defined
+in `kodo/llms/<vendor>/_catalog_table.py` — plus OpenRouter's and Bedrock's
+own entries) instead of `local_registry/`, and that they are added to the
+payload unconditionally rather than derived from an installed-model registry.
 
 | vendor | family | tiers | default | request shape |
 | --- | --- | --- | --- | --- |
@@ -2194,12 +2210,16 @@ Four rules explain every entry in that table:
    several of a vendor's models within a single turn — each agent capability
    tier resolves its own `model_id` (`_resolve_model_key`) — so a per-model
    tier list could not describe "this session's thinking level" at all. Where
-   a vendor's models disagree, the **plugin** reconciles it, not the tier
-   list: `ClaudePlugin` translates one tier into whichever of the two Claude
-   request shapes the target model speaks (and sizes `max_tokens` to match,
-   since `budget_tokens` must stay below it and a truncated turn trips the
-   watchdog), and `KimiPlugin` drops the tier for `kimi-k2.7-code`, which
-   accepts no effort parameter at all, and `BedrockPlugin` sends the effort
+   a vendor's models disagree, each catalog model's own `thinking_tiers`
+   clamp the session tier (`CloudCatalogView.request_tier`: the highest
+   supported tier below it, else the lowest above it, none for a model with
+   no tiers — doc/CLOUD_CATALOG.md §7), and the **plugin** picks the request
+   shape from the model's catalog `hints`: `ClaudePlugin` translates one tier
+   into whichever of the two Claude request shapes the model's
+   `thinking_mode` hint names (and sizes `max_tokens` to match, since
+   `budget_tokens` must stay below it and a truncated turn trips the
+   watchdog), `KimiPlugin` sends no tier to `kimi-k2.7-code`, whose catalog
+   `thinking_tiers` are empty, and `BedrockPlugin` sends the effort
    only to the Claude families documented to accept one (Bedrock's
    per-model parameters are passthrough-validated, so a guess is a 400 rather
    than an ignored field — §3b). Where the difference is user-visible, the
@@ -2211,8 +2231,9 @@ Four rules explain every entry in that table:
    Two vendors (Meta, Kimi K2.7 Code) reject a disable request with a 400
    anyway.
 
-Each plugin **validates the tier it receives** against its own accepted set
-and falls back to the family default rather than forwarding an unknown value,
+Every catalog vendor's plugin **validates the tier it receives** against the
+vendor's family (through `CloudCatalogView.request_tier`) and falls back to the
+family default rather than forwarding an unknown value,
 so a stale or racing client can never turn a thinking-level change into a
 provider 400.
 
@@ -2225,8 +2246,9 @@ validation had an inline two-family literal check, so the server's
 through `coerceThinkingFamily`, driven by the single `THINKING_FAMILIES` array
 in `llm-registry-types.ts` — which now lists eleven families).
 
-Adding a vendor is therefore one entry in `CLOUD_THINKING_FAMILIES`, one
-translation in that vendor's plugin, one slug in `THINKING_FAMILIES`, and one
+Adding a vendor is therefore one `THINKING_FAMILY` in its `_catalog_table.py`
+(or, for a vendor with a catalog of its own, one entry in
+`_cloud_thinking.py`), one translation in that vendor's plugin, one slug in `THINKING_FAMILIES`, and one
 tooltip table in `ModeControls.tsx` (plus a `_THINKING_CAVEAT` line if the
 tier does not reach every model the vendor serves). `test/test_cloud_thinking.py` enforces
 the invariants that make that safe: every registered vendor has an entry,
@@ -2916,12 +2938,18 @@ outside its recommended band — or while the name is blank or clashes.
   "models": {
     "local": "unsloth-qwen38-27b-ud-q4-k-xl",
     "cloud": {
-      "anthropic": { "low": "claude-haiku-4-5-20251001", "medium": "claude-sonnet-5",
-                      "high": "claude-opus-5", "max": "claude-fable-5" }
+      "openrouter": { "low": "openrouter/auto", "medium": "openrouter/auto",
+                       "high": "openrouter/auto", "max": "openrouter/auto" },
+      "bedrock": { "low": "us.anthropic.claude-sonnet-4-6", "...": "..." }
     }
   }
 }
 ```
+
+A fresh file holds no tier ids for the seven cloud-catalog vendors: a tier
+with no stored pick runs the tier's catalog default (§2,
+doc/CLOUD_CATALOG.md §10). A pick the user makes is written as
+`models.cloud.<vendor>.<tier>`.
 
 `mode` and `active_cloud_vendor` are both client-authored settings.json
 writes followed by `config.reload` (§7.5) — same pattern as the pre-existing

@@ -302,3 +302,109 @@ keeps `bedrock_catalog` / `bedrock.models.refresh`.
 | `dev/cloud-catalog-vsix` | kodo-vsix | the client side of §8–§10 |
 | `dev/cloud-catalog-<vendor>` | kodo | that vendor's real `fetch`, `_catalog_table.py` with current facts, plugin per-model logic from `CloudCatalogView`, D5, tier preferences, thinking vocabulary, live snapshot, tests, that vendor's doc sections |
 | `dev/cloud-catalog-openrouter` | kodo | OpenRouter catalog: pagination, drivable-model filter, max output, per-model reasoning tiers/default, expiry |
+
+## 12. Implementation notes (`dev/cloud-catalog-core`)
+
+Choices the sections above left open, as implemented. Each keeps today's
+behavior unless the design said otherwise.
+
+**Package and lookup**
+
+* `kodo.llms.cloud_catalog` has three modules beyond §2: `_sources.py`
+  (`CATALOG_VENDORS` — the seven keys in picker order, also the order of
+  `cloud_registry` — and `catalog_source(vendor)`, the lazy
+  `importlib.import_module("kodo.llms.<vendor>").CATALOG_SOURCE` lookup),
+  `_table.py` (`table_price`, `price_by_prefix`, `fill_from_table` — the
+  "API value wins, table fills the gap" merge every vendor's `enrich` uses)
+  and `_cli.py` (`run_snapshot_cli`, run by `__main__.py`). The lookup lives
+  in the package, not in `_cloud_registry`, because the view and the refresh
+  need it and the package must not import its parent's modules;
+  `_cloud_registry` uses it.
+* `CloudCatalogSource.live` (default `True`): the table-backed sources of this
+  branch return `False`. A non-live source needs no key (the CLI and
+  `refresh_cloud_catalog` accept an empty one), and the **automatic**
+  triggers — the server's opportunistic refresh and kodo-harbor's host-side
+  startup refresh — skip it, since a refresh could only rewrite the same list.
+  Explicit triggers (`cloud.models.refresh`, the CLI) still run it. A vendor
+  branch deletes its override when its live `fetch` lands.
+* The environment-variable table (`resolve_vendor_api_key`,
+  `vendor_credential_env_names`) moved from `kodo.headless` to `kodo.common`,
+  which both `kodo.headless` (still re-exporting it) and `kodo.llms` may
+  import.
+* `CLOUD_THINKING_FAMILIES` is a lazy `Mapping`, built from the sources on
+  first access, so importing `kodo.llms` imports no vendor package.
+* The CLI writes to the package's `snapshots/` by default; `--out-dir`
+  overrides it. Exit status `1` when any selected vendor was not written,
+  `2` for an unreadable keys file.
+
+**Store and refresh**
+
+* The memo key is the file's (inode, mtime_ns, size); the snapshot is read
+  once per process. A cache file whose `vendor` differs from its name is
+  ignored like a schema mismatch.
+* `refresh_error` is kept **in process only** (per `~/.kodo` directory and
+  vendor) and cleared by the next successful refresh; it is not persisted.
+* The key is replaced by `***` in any error text before it is logged or
+  returned (an exception message may echo a URL or header).
+* `refresh_cloud_catalog` also returns an error, without touching the store,
+  for an unknown vendor and for a live source given an empty key.
+* `refresh_cloud_catalog_in_background(vendor, api_key, kodo_dir)` holds one
+  task per (directory, vendor); it is public so the engine's trigger stays a
+  one-line call.
+
+**Resolution and settings**
+
+* `get_cloud_tier_default` considers visible models only: a deprecated
+  preferred id is skipped like an absent one.
+* For a catalog vendor a tier no longer borrows another tier's pick (the old
+  `medium`/`high`/`max`/`low` fallback); an unpicked tier runs its default.
+  With an empty catalog the stored pick is used as-is, and with neither the
+  capability name (today's last resort). OpenRouter and Bedrock keep the old
+  fallback.
+* The missing-pick `WARNING` is logged once per (vendor, tier, id) per
+  process; resolution runs on every dispatch.
+* `resolve_model_key(settings, capability, kodo_dir)` gained the directory; the
+  catalog-vendor half is public as `resolve_cloud_tier_model`, which the
+  change element also uses: a cloud card's tier row shows the model the tier
+  actually runs, compared with `Config.default_settings()`'s resolved
+  defaults, so neither an unpicked tier nor a missing pick (which runs the
+  default) is listed.
+
+**Pricing**
+
+* A catalogued model whose `pricing` is `None` falls back to its vendor's
+  `table_pricing` by prefix, then `0.0`.
+* `compute_cost(usage, kodo_dir=None)` reads `kodo_user_dir()` when no
+  directory is given, so `kodo.llms` now imports `kodo.project`.
+
+**Plugins**
+
+* The engine's plugin factories take `(api_key, settings, key_source,
+  kodo_dir)`; each catalog plugin's constructor takes the view as its second
+  argument.
+* A tier of `""` (model takes none) omits the field: OpenAI/Meta send
+  `reasoning` with `summary` only; Google/DeepSeek omit `reasoning_effort`;
+  Alibaba omits `extra_body.reasoning_effort` (`enable_thinking` comes from the
+  catalog hint, `True` when absent); Kimi sends the `extra_body` thinking
+  switch instead.
+* Anthropic: `thinking_mode` `"adaptive"` | `"enabled"` | `"none"`; a model
+  absent from the catalog gets `"enabled"` (budget thinking), as today;
+  `"none"` sends no `thinking`. `max_tokens` is capped at `max_output_tokens`
+  when that is known (`0` today, so no cap).
+* Kimi: a model absent from the catalog gets `reasoning_effort` with the tier
+  unclamped (§7); before, every model other than `kimi-k3` got the
+  `extra_body` switch.
+* Table-backed `thinking_default` is the family default for a model with
+  tiers and `""` for one without.
+
+**Wire and clients**
+
+* `cloud.models.refresh` with an unknown vendor (including `openrouter` and
+  `bedrock`) replies `registry: null`; with an empty key it replies `ok:
+  false`, `error: "No API key"` and the vendor's current object, for live and
+  table-backed sources alike.
+* kodo-headless stays a pure client: its startup refresh is a
+  `cloud.models.refresh` it sends right after `hello`, only when `hello.ack`'s
+  `cloud_registry` lists the run's vendor; it validates no model id (as
+  before). kodo-harbor refreshes inside `BenchModel.resolve` on the host's
+  `~/.kodo` before checking the id; `list-models` does not refresh.

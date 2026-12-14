@@ -189,7 +189,7 @@ A mistake fails in seconds, not on trial 400:
 |---|---|
 | `--model` spelling ([HEADLESS.md](HEADLESS.md) §2) | malformed |
 | cloud: the vendor is one Kōdo supports | lists the supported vendors |
-| cloud: the model id is in the vendor's catalog (OpenRouter and Bedrock catalogs are fetched at runtime, so any id passes) | lists the known ids |
+| cloud: the model id is in the vendor's catalog, deprecated models included — for a cloud-catalog vendor the catalog is first refreshed with the shell's key (20 s cap; a failure only logs a warning and validation uses the cached or shipped catalog, [CLOUD_CATALOG.md](CLOUD_CATALOG.md) §8). OpenRouter and Bedrock catalogs are fetched at runtime, so any id passes | lists the known ids |
 | cloud: a credential for the vendor is set in this shell | names the variables |
 | local: the entry is in the host's local registry | suggests similar names |
 | `--thinking-level` is one of the model's thinking tiers | lists the valid tiers and the default |

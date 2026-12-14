@@ -57,7 +57,7 @@ the front session's LLM.
 | `mode` | `"local"` \| `"cloud"` | Which registry supplies the active model |
 | `active_cloud_vendor` | string | Vendor key into `models.cloud` when `mode == "cloud"` (e.g. `"anthropic"`) |
 | `models.local` | string | Local registry entry name used for every capability when `mode == "local"` |
-| `models.cloud.<vendor>.<effort>` | string | Cloud `model_id` used for that vendor + effort level (`low`/`medium`/`high`/`max`) when `mode == "cloud"` |
+| `models.cloud.<vendor>.<effort>` | string | Cloud `model_id` picked for that vendor + effort level (`low`/`medium`/`high`/`max`) when `mode == "cloud"`. Absent for a cloud-catalog vendor's tier the user never picked: that tier runs the catalog's tier default (below) |
 
 ```json
 {
@@ -66,20 +66,7 @@ the front session's LLM.
   "models": {
     "local": "unsloth-qwen38-27b-ud-q4-k-xl",
     "cloud": {
-      "anthropic": { "low": "claude-haiku-4-5-20251001", "medium": "claude-sonnet-5",
-                      "high": "claude-opus-5", "max": "claude-fable-5" },
-      "openai": { "low": "gpt-5.6-luna", "medium": "gpt-5.6-terra",
-                  "high": "gpt-5.6-terra", "max": "gpt-5.6-sol" },
-      "meta": { "low": "muse-spark-1.2", "medium": "muse-spark-1.2",
-                "high": "muse-spark-1.2", "max": "muse-spark-1.2" },
-      "google": { "low": "gemini-3.5-flash-lite", "medium": "gemini-3.6-flash",
-                  "high": "gemini-3.6-flash", "max": "gemini-3.6-flash" },
-      "alibaba": { "low": "qwen3.8-flash", "medium": "qwen3.8-plus",
-                   "high": "qwen3.8-plus", "max": "qwen3.8-max" },
-      "deepseek": { "low": "deepseek-v4-flash", "medium": "deepseek-v4-flash",
-                    "high": "deepseek-v4-pro", "max": "deepseek-v4-pro" },
-      "kimi": { "low": "kimi-k2.7-code", "medium": "kimi-k2.7-code",
-                "high": "kimi-k3", "max": "kimi-k3" },
+      "anthropic": { "high": "claude-opus-4-8" },
       "openrouter": { "low": "openrouter/auto", "medium": "openrouter/auto",
                        "high": "openrouter/auto", "max": "openrouter/auto" },
       "bedrock": { "low": "us.anthropic.claude-sonnet-4-6",
@@ -93,28 +80,31 @@ the front session's LLM.
 }
 ```
 
+Above, the user picked `claude-opus-4-8` for Anthropic's `high` tier; every
+other Anthropic tier, and every tier of the other cloud-catalog vendors
+(`anthropic`, `openai`, `meta`, `google`, `alibaba`, `deepseek`, `kimi`), has no
+stored pick. **Tier resolution for a cloud-catalog vendor**
+(doc/CLOUD_CATALOG.md §10, `resolve_model_key` in
+`kodo/runtime/_llm_selection.py`): the stored pick for the tier when the
+vendor's catalog holds it (a model the vendor merely deprecated keeps
+working); otherwise the tier's default — the first id of the vendor's
+`TIER_PREFERENCES` list (`kodo/llms/<vendor>/_catalog_table.py`) present in
+the catalog, else the catalog's first visible model. A stored pick the catalog
+no longer holds falls back to the default and logs a `WARNING` naming the
+vendor, tier and missing id (once per server process). A fresh
+`settings.json` therefore never pins a catalog vendor's model id; hello.ack's
+`cloud_registry[vendor].tier_defaults` tells clients what each unpicked tier
+runs (WS_PROTOCOL.md §4).
+
 Every vendor also has a `models.cloud_uniform.<vendor>` entry (a sibling of
 `models.cloud`, not shown in the trimmed example above) — the "use one model
 for all effort levels" shortcut. See §2.2d.
 
 **Model switching**: change the relevant key(s), save the file, send `config.reload` — that moves every unbound session; a bound one moves at its next prompt after kodo-vsix sends `llm_selection.capture` on its connection (WS_PROTOCOL.md §7.4i). In local mode there is one active model regardless of a sub-agent's declared `capability`; in cloud mode, `capability` selects which of the active vendor's four effort-level assignments is used. There is no `default_model`/flat-`models`-dict scheme any more (an older revision of this document described one; it never matched the shipped code — see `resolve_model_key` in `kodo/runtime/_llm_selection.py` for the actual resolution logic).
 
-**Registering a new model**: cloud models are 100% hardcoded (`kodo/llms/_cloud_registry.py`) — adding one is a code change, not a settings change — **except the two aggregators, OpenRouter and AWS Bedrock** (doc/LLM_REGISTRY.md §3a/§3b): their catalogs are fetched at runtime and cached, so `models.cloud.openrouter.<effort>` can be set to any of OpenRouter's 400+ model ids, and `models.cloud.bedrock.<effort>` to any model id or cross-region inference-profile id available in the configured `bedrock_region`, without a kodo code change. Local models can be added live from the Local Inference Settings webview — from Hugging Face by the Model Importer agent (user catalog files, doc/LLM_REGISTRY.md §4.0b; the hand-filled `local_llm.add_huggingface` form was removed 2026-10-05), or with `local_llm.add_file`/`add_server_url` (WS_PROTOCOL.md §7.6) — without touching `settings.json` at all; only *which* installed local model is active goes through `models.local` here.
+**Registering a new model**: a cloud-catalog vendor's models come from its cloud model catalog (doc/CLOUD_CATALOG.md) — a model appears once the vendor's catalog lists it, not through a settings change. The two aggregators, OpenRouter and AWS Bedrock (doc/LLM_REGISTRY.md §3a/§3b), keep catalogs of their own, fetched at runtime and cached, so `models.cloud.openrouter.<effort>` can be set to any of OpenRouter's 400+ model ids, and `models.cloud.bedrock.<effort>` to any model id or cross-region inference-profile id available in the configured `bedrock_region`, without a kodo code change. Local models can be added live from the Local Inference Settings webview — from Hugging Face by the Model Importer agent (user catalog files, doc/LLM_REGISTRY.md §4.0b; the hand-filled `local_llm.add_huggingface` form was removed 2026-10-05), or with `local_llm.add_file`/`add_server_url` (WS_PROTOCOL.md §7.6) — without touching `settings.json` at all; only *which* installed local model is active goes through `models.local` here.
 
-Meta has no effort-tiered lineup — `models.cloud.meta` maps all four tiers to
-the same `muse-spark-1.2` id, since Meta's Model API offers only one model
-(doc/LLM_REGISTRY.md §3). Google has two SKUs against the four tiers —
-`models.cloud.google` maps `medium`/`high`/`max` to `gemini-3.6-flash` and
-`low` to `gemini-3.5-flash-lite`. Alibaba has three SKUs against the four
-tiers, same shape as OpenAI's row — `models.cloud.alibaba` maps
-`medium`/`high` to `qwen3.8-plus`, `low` to `qwen3.8-flash`, and `max` to
-`qwen3.8-max`. DeepSeek has two SKUs against the four tiers, split evenly
-rather than middle-SKU-covers-two — `models.cloud.deepseek` maps
-`low`/`medium` to `deepseek-v4-flash` and `high`/`max` to `deepseek-v4-pro`.
-Kimi also has two registered SKUs, same even split as DeepSeek —
-`models.cloud.kimi` maps `low`/`medium` to `kimi-k2.7-code` and `high`/`max`
-to `kimi-k3` (doc/LLM_REGISTRY.md §3 covers why `kimi-k2.6`/`kimi-k2.5` are
-not registered). OpenRouter has no fixed lineup at all (doc/LLM_REGISTRY.md
+OpenRouter has no fixed lineup at all (doc/LLM_REGISTRY.md
 §3a) — `models.cloud.openrouter` defaults every tier to the special router
 pseudo-model `"openrouter/auto"`, overridable per tier in Manual mode; see
 `openrouter_auto_mode` below for the separate all-tiers-locked-to-auto
@@ -143,7 +133,7 @@ command. Read fresh, per LLM dispatch, by `kodo/runtime/_engine/_llm.py`'s
 Meta vendor factory and passed into `MusePlugin`'s constructor — when `true`,
 every outbound Meta call's model id gets a `-contributor` suffix, both in the
 literal API request and in the `Usage.model` reported back for pricing
-(`kodo/llms/meta/_muse.py`, `_usage.py`).
+(`kodo/llms/meta/_muse.py`, `_catalog_table.py`'s `PRICES`).
 
 ```json
 { "meta_contributor_tier": false }
@@ -255,7 +245,7 @@ no dedicated WS command. Read fresh, per LLM dispatch, by
 
 ### 2.3 Context limit (per-model — not a setting)
 
-The token budget for a top-level agent's **main context** (the shared Guide / Problem Solver conversation) is **not** a global setting. It is the **current model's context window**, defined per model as `context_window` in `kodo/llms/_cloud_registry.py` or `kodo/llms/_local_registry.py` (for the two fetched-catalog vendors, from the catalog entry instead — OpenRouter reports a real `context_length`, while Bedrock reports none at all and falls back to a best-effort per-family table, doc/LLM_REGISTRY.md §3b) (e.g. Claude Opus/Sonnet/Fable = 1,000,000; Haiku 4.5 = 200,000; local Qwen3 = 262,144; local Gemma = 131,072), resolved via `kodo.llms.get_context_window`. After every top-level agent turn the engine measures the context (last call's input + cache + output tokens); once it reaches **90%** of the current model's window it automatically runs the `kodo_compactor` sub-agent, which condenses the conversation into a shorter transcript — same turns, user prompts verbatim, no facts dropped — and resets the live context in place (a `compaction` marker is written to `session.jsonl`; the full log is kept as audit). The user can also trigger this at any idle moment via the header's **Compact now** button (`compact.now`).
+The token budget for a top-level agent's **main context** (the shared Guide / Problem Solver conversation) is **not** a global setting. It is the **current model's context window**, defined per model as `context_window` in the cloud model catalog (doc/CLOUD_CATALOG.md) or `kodo/llms/local_registry/` (for the two fetched-catalog vendors, from the catalog entry instead — OpenRouter reports a real `context_length`, while Bedrock reports none at all and falls back to a best-effort per-family table, doc/LLM_REGISTRY.md §3b) (e.g. Claude Opus/Sonnet/Fable = 1,000,000; Haiku 4.5 = 200,000; local Qwen3 = 262,144; local Gemma = 131,072), resolved via `kodo.llms.get_context_window`. After every top-level agent turn the engine measures the context (last call's input + cache + output tokens); once it reaches **90%** of the current model's window it automatically runs the `kodo_compactor` sub-agent, which condenses the conversation into a shorter transcript — same turns, user prompts verbatim, no facts dropped — and resets the live context in place (a `compaction` marker is written to `session.jsonl`; the full log is kept as audit). The user can also trigger this at any idle moment via the header's **Compact now** button (`compact.now`).
 
 Because the limit follows the model, **switching the model changes it immediately** (`config.reload` notifies every live session). Switching to a model whose window is **smaller than the live context** triggers an auto-compaction *using the outgoing model* before the switch takes effect (see STATE_AND_LIFECYCLE.md §4.5). The legacy `context_limit` setting was **removed**; to change the budget, change the model or edit its `context_window` in the registry.
 
@@ -377,47 +367,17 @@ session from the composer's agent button.
   "models": {
     "local": "unsloth-qwen38-27b-ud-q4-k-xl",
     "cloud": {
-      "anthropic": {
-        "low": "claude-haiku-4-5-20251001",
-        "medium": "claude-sonnet-5",
-        "high": "claude-opus-5",
-        "max": "claude-fable-5"
+      "openrouter": {
+        "low": "openrouter/auto",
+        "medium": "openrouter/auto",
+        "high": "openrouter/auto",
+        "max": "openrouter/auto"
       },
-      "openai": {
-        "low": "gpt-5.6-luna",
-        "medium": "gpt-5.6-terra",
-        "high": "gpt-5.6-terra",
-        "max": "gpt-5.6-sol"
-      },
-      "meta": {
-        "low": "muse-spark-1.2",
-        "medium": "muse-spark-1.2",
-        "high": "muse-spark-1.2",
-        "max": "muse-spark-1.2"
-      },
-      "google": {
-        "low": "gemini-3.5-flash-lite",
-        "medium": "gemini-3.6-flash",
-        "high": "gemini-3.6-flash",
-        "max": "gemini-3.6-flash"
-      },
-      "alibaba": {
-        "low": "qwen3.8-flash",
-        "medium": "qwen3.8-plus",
-        "high": "qwen3.8-plus",
-        "max": "qwen3.8-max"
-      },
-      "deepseek": {
-        "low": "deepseek-v4-flash",
-        "medium": "deepseek-v4-flash",
-        "high": "deepseek-v4-pro",
-        "max": "deepseek-v4-pro"
-      },
-      "kimi": {
-        "low": "kimi-k2.7-code",
-        "medium": "kimi-k2.7-code",
-        "high": "kimi-k3",
-        "max": "kimi-k3"
+      "bedrock": {
+        "low": "us.anthropic.claude-sonnet-4-6",
+        "medium": "us.anthropic.claude-sonnet-4-6",
+        "high": "us.anthropic.claude-sonnet-4-6",
+        "max": "us.anthropic.claude-sonnet-4-6"
       }
     }
   },

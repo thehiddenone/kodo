@@ -147,7 +147,7 @@ The parameters, each with a value and a default **for its LLM**:
 | `profile` | local profile id | `""` (Default) |
 | `flag:<flag>` | each llama-server flag (paths, host, port, log file and alias excluded) | the entry's Default-profile args with default knobs |
 | `sampling:<param>` | the session's override | none |
-| `tier:<low…max>`, `uniform`, `openrouter_auto` | cloud snapshot | `settings.json` defaults |
+| `tier:<low…max>`, `uniform`, `openrouter_auto` | cloud snapshot (a catalog vendor's tier: the model it actually runs, doc/CLOUD_CATALOG.md §10) | `settings.json` defaults (a catalog vendor's tiers: the resolved catalog tier defaults) |
 
 `diff_params(old, new)`: `llm` is listed when it changed; every other param is
 listed when its value changed and **not** (old value = old default **and** new

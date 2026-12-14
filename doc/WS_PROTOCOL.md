@@ -184,34 +184,26 @@ The server replies with the current world plus local-model status:
     "server_version": "0.1.0",
     "state": { ...state snapshot per §5.1... },
     "cloud_registry": {
-      "anthropic": { "display_name": "Anthropic", "models": [
-        { "model_id": "claude-fable-5", "name": "Claude Fable 5",
-          "description": "...", "context_window": 1000000,
-          "recommendation": "For the most demanding work — ..." }, "..." ] },
-      "openai": { "display_name": "OpenAI", "models": [
-        { "model_id": "gpt-5.6-sol", "name": "GPT-5.6 Sol",
-          "description": "...", "context_window": 1000000,
-          "recommendation": "For the most demanding work — ..." }, "..." ] },
-      "meta": { "display_name": "Meta", "models": [
-        { "model_id": "muse-spark-1.2", "name": "Muse Spark 1.2",
-          "description": "...", "context_window": 1000000,
-          "recommendation": "Meta's flagship agentic model — ..." } ] },
-      "google": { "display_name": "Google", "models": [
-        { "model_id": "gemini-3.6-flash", "name": "Gemini 3.6 Flash",
-          "description": "...", "context_window": 1048576,
-          "recommendation": "The workhorse — ..." }, "..." ] },
-      "alibaba": { "display_name": "Alibaba", "models": [
-        { "model_id": "qwen3.8-max", "name": "Qwen3.8 Max",
-          "description": "...", "context_window": 1000000,
-          "recommendation": "For the most demanding work — ..." }, "..." ] },
-      "deepseek": { "display_name": "DeepSeek", "models": [
-        { "model_id": "deepseek-v4-pro", "name": "DeepSeek V4 Pro",
-          "description": "...", "context_window": 1048576,
-          "recommendation": "For the most demanding work — ..." }, "..." ] },
-      "kimi": { "display_name": "Kimi", "models": [
-        { "model_id": "kimi-k3", "name": "Kimi K3",
-          "description": "...", "context_window": 1048576,
-          "recommendation": "For the most demanding work — ..." }, "..." ] }
+      "anthropic": {
+        "display_name": "Anthropic",
+        "fetched_at": 1765650000.0 | null,
+        "refresh_error": null,
+        "tier_defaults": { "low": "claude-haiku-4-5-20251001", "medium": "claude-sonnet-5",
+                           "high": "claude-opus-5", "max": "claude-fable-5" },
+        "models": [
+          { "model_id": "claude-fable-5", "name": "Claude Fable 5",
+            "description": "...", "recommendation": "For the most demanding work — ...",
+            "context_window": 1000000, "max_output_tokens": 0,
+            "pricing": { "input": 15.0, "output": 75.0, "cache_write": 18.75,
+                         "cache_read": 1.5 } | null,
+            "thinking_tiers": ["low", "medium", "high", "xhigh", "max"],
+            "thinking_default": "high" }, "..." ] },
+      "openai": { "...": "same shape" },
+      "meta": { "...": "same shape" },
+      "google": { "...": "same shape" },
+      "alibaba": { "...": "same shape" },
+      "deepseek": { "...": "same shape" },
+      "kimi": { "...": "same shape" }
     },
     "active_cloud_vendor": "anthropic",
     "openrouter_catalog": [
@@ -263,15 +255,26 @@ empty name and lets the server resolve its own default.
 
 The LLM registry itself (both `cloud_registry` and the catalogue behind
 `local_registry`) is documented in full in `doc/LLM_REGISTRY.md` — this
-section only covers the wire shape. `cloud_registry` is 100% hardcoded and
-static for the process lifetime; `local_registry` is the JSON catalog (shipped
+section only covers the wire shape. `cloud_registry` carries one object per
+cloud-catalog vendor (doc/CLOUD_CATALOG.md §9), read from the vendor's fetched
+catalog or, before the first fetch, the shipped snapshot: `fetched_at` is the
+Unix time of the fetch behind it (`null` = the shipped snapshot),
+`refresh_error` the last refresh failure in this server process (`null` when
+none), `tier_defaults` each effort tier's default model (what a tier with no
+stored pick runs), and `models` the visible (non-deprecated) models. A
+model's `pricing` is its base price tier in USD per million tokens (`null` =
+price unknown); `max_output_tokens`/`context_window` `0` mean unknown;
+`thinking_tiers` are the tiers that model accepts (the session tier is
+clamped to them; `[]` = the model takes no tier). The object changes only
+when a refresh lands — `cloud.models.refresh` (§7.6o) returns the vendor's new
+object; `local_registry` is the JSON catalog (shipped
 entries, plus `~/.kodo/local_llms/` files that add or replace them — re-read on
 every push, doc/LLM_REGISTRY.md §4.0) merged with the user's custom collection,
 and can change mid-session (see §5.12a).
 
 `openrouter_catalog` is a **third**, differently-shaped registry —
 OpenRouter's own fetched/cached model list (doc/LLM_REGISTRY.md §3a), not
-part of `cloud_registry` above (OpenRouter has no compiled-in model tuple).
+part of `cloud_registry` above (OpenRouter keeps a catalog of its own).
 Each entry is `{id, name, context_length, price_prompt, price_completion,
 price_cache_read, price_cache_write, supports_reasoning}` — `price_*` fields
 are USD per token (`openrouter/auto`'s own entry reports `-1` for
@@ -2096,7 +2099,7 @@ Response:
 { "type": "config.reload.ack" }
 ```
 
-The full `mode`/`active_cloud_vendor`/`models` schema is documented in [SETTINGS.md](SETTINGS.md) §2.2 and [LLM_REGISTRY.md](LLM_REGISTRY.md) §5. Cloud vendor/effort-tier selection (the Cloud AI Settings webview's vertically-stacked effort panels), the per-vendor "use one model for all effort levels" shortcut (`models.cloud_uniform.<vendor>` — SETTINGS.md §2.2d, LLM_REGISTRY.md §3c), and local-model selection are all plain settings.json writes followed by `config.reload` — there is no dedicated WS message for any of them. **Adding a new cloud model** requires a code change to `kodo/llms/_cloud_registry.py` (it is 100% hardcoded); **adding a local model** is done live via the §7.6 `local_llm.add_*` commands.
+The full `mode`/`active_cloud_vendor`/`models` schema is documented in [SETTINGS.md](SETTINGS.md) §2.2 and [LLM_REGISTRY.md](LLM_REGISTRY.md) §5. Cloud vendor/effort-tier selection (the Cloud AI Settings webview's vertically-stacked effort panels), the per-vendor "use one model for all effort levels" shortcut (`models.cloud_uniform.<vendor>` — SETTINGS.md §2.2d, LLM_REGISTRY.md §3c), and local-model selection are all plain settings.json writes followed by `config.reload` — there is no dedicated WS message for any of them. **A new cloud model** of a catalog vendor appears once the vendor's catalog lists it (`cloud.models.refresh`, §7.6o; doc/CLOUD_CATALOG.md); **adding a local model** is done live via the §7.6 `local_llm.add_*` commands.
 
 ### 7.6 Local-model management commands
 
@@ -2665,6 +2668,49 @@ Replies synchronously, like §7.6h. A missing/invalid token is **not** an error
 reply: the fetch fails, the server falls back to whatever was cached
 for that region, and the client renders an empty or stale picker — the same
 non-actionable outcome as a network failure.
+
+### 7.6o `cloud.models.refresh` — re-fetch one direct vendor's model catalog
+
+Control connection only. Re-fetches the cloud model catalog of one of the
+seven cloud-catalog vendors (`anthropic`, `openai`, `meta`, `google`,
+`alibaba`, `deepseek`, `kimi`; doc/CLOUD_CATALOG.md §8). kodo-vsix sends it
+for each vendor with an active key whose `cloud_registry[vendor].fetched_at`
+is `null` or older than 12 h — on every `hello.ack` and on a 12 h timer — when
+a key is added or made active, and from the vendor tab's "Refresh model
+list" button; `kodo-headless` sends it once after `hello` for the run's
+vendor, with the environment's key.
+
+```json
+{ "type": "cloud.models.refresh",
+  "vendor": "anthropic",
+  "api_key": "sk-ant-…" }
+```
+
+→ `cloud.models.refresh.ack`
+
+```json
+{ "type": "cloud.models.refresh.ack",
+  "vendor": "anthropic",
+  "ok": true,
+  "error": null,
+  "registry": { "display_name": "Anthropic", "fetched_at": 1765650000.0,
+                "refresh_error": null, "tier_defaults": { "...": "..." },
+                "models": [ "..." ] } }
+```
+
+`registry` is that vendor's object exactly as `hello.ack`'s
+`cloud_registry[vendor]` carries it, as it stands after the attempt. Like
+§7.6i, the key travels in the request because a control-connection handler
+has no session to pull one over; the server never stores or logs it, and
+scrubs it from any `error` text. Replies synchronously (one fetch, 30 s
+cap). Outcomes, none of them an error frame:
+
+| case | `ok` | `error` | `registry` |
+|---|---|---|---|
+| fetched and written | `true` | `null` | the new catalog, `fetched_at` set |
+| fetch failed | `false` | the failure text | the last-known-good catalog (the user cache, else the snapshot), `refresh_error` set |
+| empty `api_key` | `false` | `"No API key"` | the current catalog, untouched |
+| unknown vendor (incl. `openrouter`/`bedrock`) | `false` | `"Unknown cloud catalog vendor '<vendor>'"` | `null` |
 
 ### 7.6j `skills.list` / `skills.delete` / `skills.install_scan` / `skills.install` / `skills.install_local` — installed Agent Skills
 

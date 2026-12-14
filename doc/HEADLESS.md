@@ -141,7 +141,12 @@ What a run does, in order:
 3. **Spawns** `kodo-server --headless-sandbox <cwd> [--llama-url <url>]` with the
    isolated `HOME`, through `kodo.headless.ServerProcess(extra_args=…)` (moved
    here from the now-removed `kodo.validator`).
-4. **Drives one session.** It sends `hello`, checks the agent against
+4. **Drives one session.** It sends `hello`; for a cloud model whose vendor
+   `hello.ack`'s `cloud_registry` lists (the seven cloud-catalog vendors, not
+   OpenRouter or Bedrock), it then refreshes that vendor's model catalog in
+   the isolated home with the environment's key (`cloud.models.refresh`,
+   20 s cap — a failure is a `warning` event and the run continues on the
+   shipped snapshot; doc/CLOUD_CATALOG.md §8). It then checks the agent against
    `top_agents.list` (an unknown agent exits with code 4), then sends
    `agent.set`, `workspace.folders` (one root: the cwd), `mode.set
    {autonomous: true}`, optionally `thinking_level.set`, and `prompt.submit`.
