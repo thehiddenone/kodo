@@ -503,44 +503,82 @@ inverse case — a tool call made by a *different* vendor, with no signature at
 all, replayed into a Gemini-thinking-model session after a vendor switch;
 that would still 400, since no signature can be fabricated after the fact).
 
-Today's Alibaba entry (`kodo/llms/alibaba/`, plugin class `QwenPlugin`) —
-`qwen3.8-max`/`qwen3.8-plus`/`qwen3.8-flash` (source: web research —
-eesel.ai, technode.global, datacamp.com, apidog.com, secondtalent.com, as of
-2026-08-16; Alibaba's own Model Studio pricing page was not directly
-reachable at the time of writing, so both the model ids and the pricing
-table carry the same "hand-picked from external sources" epistemic status as
-the OpenAI/Google tables). Three SKUs against kodo's four effort tiers,
-same shape as OpenAI's lineup — `qwen3.8-plus` covers `medium`/`high`,
-`qwen3.8-flash` is reserved for `low`, `qwen3.8-max` for `max`
-(`kodo/llms/alibaba/_catalog_table.py`'s `TIER_PREFERENCES`). **Like Google
-(and unlike Anthropic/OpenAI/Meta), Alibaba is built against Chat
-Completions** (`client.chat.completions.create`), via Alibaba Cloud Model
-Studio's OpenAI-compatible endpoint
+Today's Alibaba entry (`kodo/llms/alibaba/`, plugin class `QwenPlugin`) is
+**fetched from Alibaba Cloud Model Studio's own API**
+(`kodo/llms/alibaba/_catalog.py`, doc/CLOUD_CATALOG.md). A refresh makes two
+calls on `https://dashscope-intl.aliyuncs.com` with the user's DashScope key as
+a Bearer token: Model Studio ListModels (`GET /api/v1/models`, paged by
+`page_no` until `output.total` records are read;
+<https://www.alibabacloud.com/help/en/model-studio/list-models>) and the
+OpenAI-compatible list the plugin's endpoint serves
+(`GET /compatible-mode/v1/models`). A ListModels record is kept when its
+`provider` is `qwen`, `capabilities` has `TG`, `features` has
+`function-calling`, `inference_metadata.response_modality` is exactly
+`["Text"]`, and the compatible-mode list has its id. Third-party models Model
+Studio hosts (DeepSeek, GLM, Kimi, …) are left out: they take other
+`reasoning_effort` scales, and Kōdo drives DeepSeek and Kimi through their
+own vendors. An id of the form `<kept id>-<MMDD>`, `<kept id>-<YYYY-MM-DD>` or
+`<kept id>-preview` is dropped as a snapshot or preview of a listed alias (no
+API field marks snapshots, so this one rule reads the id); one whose alias is
+gone stays. A record with a non-empty `inference_offline_info` (the vendor's
+"estimated deprecation time") is kept with `deprecated: true`, so pickers hide
+it and stored picks of it keep working. On 2026-12-13 that gives 13 visible
+models (`qwen4-max`, `qwen3.7-plus`, `qwen3.8-flash`, `qwen3.8-max`,
+`qwen3.8-2.4t-a95b`, `qwen4-35b-a3b`, `qwen3.8-27b`, `qwen3.7-max`,
+`qwen3.7-flash`, `qwen3.6-plus`, `qwen3.6-flash`, `qwen3.6-35b-a3b`,
+`qwen3.6-27b`) and six deprecated Qwen3.5 models. Kōdo's former
+`qwen3.8-plus` no longer exists on Model Studio.
+
+From the API come each model's name and description, its context window
+(`model_info.reasoning_max_input_tokens`, since the plugin always enables
+thinking) and output ceiling (`reasoning_max_output_tokens`), its creation
+time (from the compatible-mode list) and its prices. ListModels returns
+prices as strings per input-length range (`range_name` `Default`,
+`Input<=256k`, `32k<Input<=256k`, `256k<Input<=1m`, …); each range becomes a
+`CloudPriceTier` above its lower bound (`k` = 1024, as in the API's own
+`model_info`). Only flat `"Per 1M tokens"` entries count: `input_token`,
+`output_token`, and `input_token_cache` (the implicit-cache hit) as
+cache-read, falling back to the input price where a model lists no
+implicit-cache price. `cache_write` is `0.0`, since Kōdo never creates
+explicit caches. A price list Kōdo cannot read whole leaves the model
+unpriced rather than half-priced.
+
+`kodo/llms/alibaba/_catalog_table.py` holds only what the API lacks:
+`DISPLAY_ORDER` (flagship first: the vendor models page's three-card lineup
+qwen4-max, qwen3.7-plus, qwen3.8-flash, then by generation; ids missing from
+it follow, newest first, and deprecated models come last), `RECOMMENDATIONS`,
+the per-model `reasoning_effort` tiers and defaults (`MODEL_THINKING`, below),
+`PRICES` for ids the API no longer lists (Kōdo's former lineup
+`qwen3.8-max`/`qwen3.8-plus`/`qwen3.8-flash`, which old session logs name;
+`qwen3.8-plus` keeps its 2026-08-16 row because no vendor page lists it any
+more), and `TIER_PREFERENCES`: `low` qwen3.8-flash → qwen3.7-flash →
+qwen3.6-flash, `medium` and `high` qwen3.7-plus → qwen3.6-plus, `max`
+qwen4-max → qwen3.8-max → qwen3.7-max. Every table cites the vendor page its
+figures came from. No table value overrides an API value.
+
+**Like Google (and unlike Anthropic/OpenAI/Meta), Alibaba is built against
+Chat Completions** (`client.chat.completions.create`), via Model Studio's
+OpenAI-compatible endpoint
 (<https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope>,
-`https://dashscope-intl.aliyuncs.com/compatible-mode/v1`) — so
+`https://dashscope-intl.aliyuncs.com/compatible-mode/v1`), so
 `kodo/llms/alibaba/_convert.py`/`_qwen.py` are adapted from
-`kodo/llms/google/_convert.py`/`_gemini.py` rather than copied from
-OpenAI's/Meta's Responses-API converters. Reasoning ("thinking") is a
-**boolean** `enable_thinking` flag, nested in `extra_body` since it is not a
-standard OpenAI Chat Completions parameter (confirmed against Alibaba's own
-docs) — unlike Gemini's direct `reasoning_effort=` kwarg or a graded effort
-level, so `_qwen.py`'s `_ENABLE_THINKING` table is `True` for every
-registered model (all three are Qwen's "hybrid" models, thinking-enabled by
-default per Alibaba's docs from the Qwen3.5 generation onward — set
-explicitly here anyway, same "don't rely on an undocumented default"
-posture as every other vendor's fixed-per-model reasoning setting), and
-streamed reasoning text arrives on `delta.reasoning_content`, the same field
-name/shape Gemini uses. Prompt caching is automatic on Alibaba's side (its
-"context cache" feature), so `cache_breakpoints` is accepted and ignored,
-same as OpenAI/Meta/Google. Pricing (`kodo/llms/alibaba/_catalog_table.py`'s `PRICES`) mirrors
-the existing table shape: $2.00/$6.00/$0.25, $0.40/$1.20/$0.08, and
-$0.05/$0.40/$0.01 per-million input/output/cached-input for Max, Plus, and
-Flash respectively; `cache_write` is `0.0` (no separate cache-write charge
-on this endpoint). Since Alibaba is reached through the `openai` Python SDK
-pointed at a custom `base_url` (same pattern as Meta/Google),
+`kodo/llms/google/_convert.py`/`_gemini.py`. The request shape per model comes
+from the catalog: `extra_body.enable_thinking` is the catalog hint
+`enable_thinking`, `True` when absent (no model carries the hint: every kept
+model is a hybrid with thinking on by default, or the thinking-only
+qwen3.8-2.4t-a95b), and `extra_body.reasoning_effort` is the session tier
+clamped to the model's `thinking_tiers`, left out for a model without tiers.
+`thinking_budget` is never sent (Qwen4 and Qwen3.8 reject it next to
+`reasoning_effort`), and neither is `max_tokens`: the vendor's default is the
+model's own output ceiling, and a `max_tokens` at or below the thinking
+budget a tier maps to is rejected with HTTP 400. Streamed reasoning arrives on
+`delta.reasoning_content`. Kōdo relies on the automatic implicit cache, so
+`cache_breakpoints` is accepted and ignored. DashScope's `prompt_tokens`
+already includes `prompt_tokens_details.cached_tokens`, so the plugin stores
+the difference as `Usage.input_tokens` (doc/CLOUD_CATALOG.md D5). Since Alibaba
+is reached through the `openai` Python SDK pointed at a custom `base_url`,
 `alibaba/_retry.py` wires the shared `_provider_retry` core with the
-identical `openai.*` exception classes the other three vendors' `_retry.py`
-use.
+`openai.*` exception classes the other OpenAI-SDK vendors use.
 
 **Alibaba has no `thought_signature`-style tool-call replay requirement.**
 Gemini's thinking models reject a replayed tool call missing its exact
@@ -2498,7 +2536,7 @@ payload unconditionally rather than derived from an installed-model registry.
 | `openai` | `openai_reasoning_effort` | low, medium, high, xhigh, max | `medium` | Responses API `reasoning.effort` |
 | `meta` | `meta_reasoning_effort` | minimal, low, medium, high, xhigh, max | `high` | Responses API `reasoning.effort` (`max` only on the models that accept it) |
 | `google` | `google_thinking_level` | minimal, low, medium, high, xhigh | `medium` | Chat Completions `reasoning_effort` (Google maps it onto Gemini's thinking levels; `xhigh` on Gemini 4 Neon/Hydrogen only, `minimal` not on Gemini 4 or 3.8 Flash) |
-| `alibaba` | `alibaba_reasoning_effort` | low, medium, xhigh | `xhigh` | `extra_body.reasoning_effort`, alongside the always-on `enable_thinking` |
+| `alibaba` | `alibaba_reasoning_effort` | low, medium, high, xhigh | `high` | `extra_body.reasoning_effort`, alongside the always-on `enable_thinking`; models without documented values get none |
 | `deepseek` | `deepseek_reasoning_effort` | low, high, max | `high` | top-level `reasoning_effort`, alongside `extra_body.thinking.type` |
 | `kimi` | `kimi_reasoning_effort` | low, high, max | `max` | top-level `reasoning_effort` (K3 only) |
 | `openrouter` | `openrouter_reasoning_effort` | low, medium, high, max | `medium` | `reasoning.effort`, clamped per model to its `supported_efforts` — see §3a |
@@ -2510,7 +2548,7 @@ Four rules explain every entry in that table:
    scale.** That is why the lists differ: Google's ladder has no `max` and
    reasoning cannot be disabled on it at all; DeepSeek's and Kimi's have no
    `medium` (DeepSeek folds `medium`/`xhigh` into `high` server-side, so
-   offering them would be a UI lie); Alibaba's jumps `medium` → `xhigh`;
+   offering them would be a UI lie); Alibaba's has no `minimal` or `max`;
    Meta's starts at `minimal`. What the user picks is exactly what
    goes on the wire, so a tier can never mean one thing in the UI and another
    at the provider.
@@ -2542,7 +2580,11 @@ Four rules explain every entry in that table:
    `budget_tokens` must stay below it and a truncated turn trips the
    watchdog), `KimiPlugin` sends no tier to `kimi-k2.7-code`, whose catalog
    `thinking_tiers` are empty, `MusePlugin` clamps `max` to `xhigh` on Muse
-   Spark 1.2/1.1 and on `muse-spark-1.3-contributor`, and `BedrockPlugin` sends the effort
+   Spark 1.2/1.1 and on `muse-spark-1.3-contributor`, `QwenPlugin` sends no
+   tier to the Qwen models whose `reasoning_effort` values Alibaba does not
+   document (and sends the rest every tier as is, leaving it to Alibaba's
+   documented mapping: Qwen4 runs `medium` as `high`, Qwen3.8 runs `high` as
+   `xhigh`), and `BedrockPlugin` sends the effort
    only to the Claude families documented to accept one (Bedrock's
    per-model parameters are passthrough-validated, so a guess is a 400 rather
    than an ignored field — §3b). Where the difference is user-visible, the
