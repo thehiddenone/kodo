@@ -99,12 +99,17 @@ class _FakeSession:
     def __init__(self, pages: list[object], status: int = 200) -> None:
         self.__pages = list(pages)
         self.__status = status
-        self.requests: list[tuple[str, Mapping[str, str], Mapping[str, str] | None]] = []
+        self.__requests: list[tuple[str, Mapping[str, str], Mapping[str, str] | None]] = []
+
+    @property
+    def requests(self) -> list[tuple[str, Mapping[str, str], Mapping[str, str] | None]]:
+        """Every ``get`` call so far, as ``(url, headers, params)``."""
+        return list(self.__requests)
 
     def get(
         self, url: str, headers: Mapping[str, str], params: Mapping[str, str] | None = None
     ) -> _FakeResponse:
-        self.requests.append((url, headers, params))
+        self.__requests.append((url, headers, params))
         return _FakeResponse(self.__pages.pop(0), self.__status)
 
 
@@ -134,6 +139,11 @@ async def _fixture_view(tmp_path: Path) -> CloudCatalogView:
 async def test_fetch_keeps_the_drivable_models_flagship_first() -> None:
     models, _ = await _fetch([_recorded()])
     assert [m.model_id for m in models] == _EXPECTED_IDS
+
+
+def test_the_source_is_live(live_catalog_vendors: frozenset[str]) -> None:
+    """A live source gets the server's and kodo-harbor's automatic refreshes (§12)."""
+    assert _VENDOR in live_catalog_vendors
 
 
 async def test_fetch_asks_openais_model_list_with_the_key() -> None:

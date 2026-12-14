@@ -23,7 +23,7 @@ from openai.resources.responses import AsyncResponses
 from openai.types.responses import Response, ResponseIncompleteEvent, ResponseUsage
 from openai.types.responses.response import IncompleteDetails
 
-from kodo.llms import CloudCatalogView
+from kodo.llms import CloudCatalogView, StreamEvent
 from kodo.llms._interface import (
     ThinkingDelta,
     TokenDelta,
@@ -537,9 +537,9 @@ async def _run(
     monkeypatch: pytest.MonkeyPatch,
     model: str,
     thinking_level: str | None,
-    events: list[Any],
+    events: list[object],
     final: object,
-) -> tuple[dict[str, object], list[Any]]:
+) -> tuple[dict[str, object], list[StreamEvent]]:
     """Stream one turn through the public API; return the request kwargs and events."""
     sent: dict[str, object] = {}
 
@@ -576,7 +576,8 @@ async def test_request_shape_follows_each_models_catalog_tiers(
                 view, monkeypatch, model.model_id, level, [], _make_final_response()
             )
             tier = clamp_thinking_tier(level or family.default, model.thinking_tiers, family.tiers)
-            assert sent["reasoning"] == {"effort": tier, "summary": "auto"}, (model, level)
+            expected = {"effort": tier, "summary": "auto"} if tier else {"summary": "auto"}
+            assert sent["reasoning"] == expected, (model, level)
             assert sent["model"] == model.model_id
             assert sent["store"] is False
             assert "max_output_tokens" not in sent  # the model's own ceiling applies
@@ -593,7 +594,7 @@ async def test_a_model_without_catalog_tiers_gets_no_effort(
     assert sent["reasoning"] == {"summary": "auto"}
 
 
-def _turn_end(events: list[Any]) -> TurnEnd:
+def _turn_end(events: list[StreamEvent]) -> TurnEnd:
     ends = [e for e in events if isinstance(e, TurnEnd)]
     assert len(ends) == 1
     return ends[0]
@@ -647,24 +648,36 @@ async def test_cached_tokens_are_billed_once(
         assert pricing.cost(usage) == pytest.approx(expected), model.model_id
 
 
+@pytest.mark.parametrize(("cached", "written"), [(None, None), (200, 100)])
 async def test_recorded_usage_object_parses_into_uncached_input(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    cached: int | None,
+    written: int | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A real Responses usage object (recorded 2026-12-13) carries cache reads and writes."""
+    """A real Responses usage object (recorded 2026-12-13) carries cache reads and writes.
+
+    The recorded call cached nothing, so the second case puts non-zero counts
+    into the recorded object's own fields: a misnamed field would then show.
+    """
     recorded = json.loads((_FIXTURES / "responses_usage_incomplete.json").read_text())
+    raw = recorded["usage"]
+    details = raw["input_tokens_details"]
+    if cached is not None and written is not None:
+        details["cached_tokens"], details["cache_write_tokens"] = cached, written
     final = Response.model_construct(
         status=recorded["status"],
         incomplete_details=IncompleteDetails(**recorded["incomplete_details"]),
-        usage=ResponseUsage.model_validate(recorded["usage"]),
+        usage=ResponseUsage.model_validate(raw),
     )
     view = await _recorded_catalog(tmp_path)
-    raw = recorded["usage"]
-    details = raw["input_tokens_details"]
     _, events = await _run(view, monkeypatch, recorded["model"], "max", [], final)
     end = _turn_end(events)
     assert end.usage.input_tokens == (
         raw["input_tokens"] - details["cached_tokens"] - details["cache_write_tokens"]
     )
+    assert end.usage.cache_read_tokens == details["cached_tokens"]
+    assert end.usage.cache_write_tokens == details["cache_write_tokens"]
     assert end.usage.output_tokens == raw["output_tokens"]
 
 

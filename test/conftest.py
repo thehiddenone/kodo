@@ -6,6 +6,7 @@ test, by a replay of the vendor's shipped snapshot — the same API facts a
 fetch returned when the snapshot was generated. A test that needs another
 fetch outcome patches ``fetch`` itself on top of this; a test of a vendor's
 real fetch builds its own source instance pointed at a local server.
+``live_catalog_vendors`` names the vendors whose source is live.
 
 OpenRouter: ``test/fixtures/openrouter/models_page{1,2}.json`` are 13 entries
 cut from OpenRouter's own unauthenticated ``GET /api/v1/models`` response,
@@ -56,6 +57,30 @@ def _replay(vendor: str) -> object:
     return fetch
 
 
+def _live_vendors() -> frozenset[str]:
+    """The catalog vendors whose source calls its vendor's API."""
+    live: set[str] = set()
+    for vendor in CATALOG_VENDORS:
+        source = catalog_source(vendor)
+        if source is not None and source.live:
+            live.add(vendor)
+    return frozenset(live)
+
+
+#: Read once at collection, before any test can patch a source.
+_LIVE_VENDORS = _live_vendors()
+
+
+@pytest.fixture
+def live_catalog_vendors() -> frozenset[str]:
+    """The catalog vendors whose source calls its vendor's API in production.
+
+    Returns:
+        frozenset[str]: Vendor keys whose ``CloudCatalogSource.live`` is true.
+    """
+    return _LIVE_VENDORS
+
+
 @pytest.fixture(autouse=True)
 def _no_live_vendor_fetch() -> Iterator[None]:
     """Replace every live catalog source's fetch with a snapshot replay.
@@ -64,9 +89,9 @@ def _no_live_vendor_fetch() -> Iterator[None]:
     to the replay, never to the network.
     """
     with pytest.MonkeyPatch.context() as patch:
-        for vendor in CATALOG_VENDORS:
+        for vendor in sorted(_LIVE_VENDORS):
             source = catalog_source(vendor)
-            if source is not None and source.live:
+            if source is not None:
                 patch.setattr(source, "fetch", _replay(vendor))
         yield
 
