@@ -57,16 +57,23 @@ _BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 # * Hints: Google's catalog carries none; every model shares this shape.
 
 
-def _usage_counts(usage: CompletionUsage) -> tuple[int, int, int]:
-    """``(uncached input, output, cache read)`` tokens from a Chat Completions usage object.
+def _usage_counts(usage: CompletionUsage) -> tuple[int, int, int, int]:
+    """``(uncached input, output, cache read, cache write)`` tokens from a usage object.
 
     Google's ``prompt_tokens`` is the whole prompt, cached tokens included
     ("When `cached_content` is set, this is still the total effective prompt
     size meaning this includes the number of tokens in the cached content",
-    https://aistudio.google.com/api-reference/generate-content, 2026-12-13),
-    so the cached count (``prompt_tokens_details.cached_tokens``, ``null``
-    when nothing was cached) is subtracted: :class:`Usage` wants uncached
-    input, and pricing bills cache reads separately (doc/CLOUD_CATALOG.md D5).
+    https://aistudio.google.com/api-reference/generate-content, 2026-12-13;
+    live on 2026-12-13 a repeated 9,701-token prompt reported
+    ``prompt_tokens`` 9701 with ``cached_tokens`` 6123), so the cached count
+    (``prompt_tokens_details.cached_tokens``, ``null`` when nothing was
+    cached) is subtracted: :class:`Usage` wants uncached input, and pricing
+    bills cache reads separately (doc/CLOUD_CATALOG.md D5). The endpoint also
+    reports ``prompt_tokens_details.cache_write_tokens`` (``null`` on every
+    call so far: Google starts billing Gemini 4 cache writes on 2027-01-12).
+    Written tokens are part of the same prompt, so they are subtracted too and
+    reported as cache writes, which the price table bills at its
+    ``cache_write`` rate.
 
     ``completion_tokens`` leaves out the thinking tokens, which Google bills
     as output ("including thinking tokens", https://aistudio.google.com/docs/pricing):
@@ -79,12 +86,14 @@ def _usage_counts(usage: CompletionUsage) -> tuple[int, int, int]:
     prompt = usage.prompt_tokens
     details = usage.prompt_tokens_details
     cached = details.cached_tokens if details is not None else None
+    written = details.cache_write_tokens if details is not None else None
     cache_read = cached if isinstance(cached, int) else 0
+    cache_write = written if isinstance(written, int) else 0
     total = usage.total_tokens
     output = usage.completion_tokens
     if isinstance(total, int):
         output = max(output, total - prompt)
-    return max(0, prompt - cache_read), output, cache_read
+    return max(0, prompt - cache_read - cache_write), output, cache_read, cache_write
 
 
 def _map_finish_reason(reason: str | None) -> str:
@@ -257,6 +266,7 @@ class GeminiPlugin(LLMPlugin):
         input_tokens = 0
         output_tokens = 0
         cache_read_tokens = 0
+        cache_write_tokens = 0
 
         # model/messages/tools are plain dicts/strings built above (not the
         # SDK's own narrow param TypedDicts/Literals), so this can't
@@ -276,7 +286,9 @@ class GeminiPlugin(LLMPlugin):
                 return
 
             if chunk.usage is not None:
-                input_tokens, output_tokens, cache_read_tokens = _usage_counts(chunk.usage)
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens = _usage_counts(
+                    chunk.usage
+                )
 
             if not chunk.choices:
                 continue
@@ -353,7 +365,7 @@ class GeminiPlugin(LLMPlugin):
             usage=Usage(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
-                cache_write_tokens=0,
+                cache_write_tokens=cache_write_tokens,
                 cache_read_tokens=cache_read_tokens,
                 model=model,
             ),

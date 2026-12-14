@@ -456,9 +456,12 @@ Streamed reasoning text arrives on `delta.reasoning_content`.
 
 Usage (doc/CLOUD_CATALOG.md D5):
 
-* `Usage.input_tokens` is `prompt_tokens − prompt_tokens_details.cached_tokens`.
-  Google's prompt count includes cached content, which is billed at the cache
-  rate.
+* `Usage.input_tokens` is `prompt_tokens − prompt_tokens_details.cached_tokens
+  − prompt_tokens_details.cache_write_tokens` (never below 0). Google's prompt
+  count includes cached content (live: 9,701 prompt tokens with 6,123 cached),
+  which is billed at the cache rate. `cache_write_tokens` (`null` so far)
+  becomes `Usage.cache_write_tokens`, billed at the table's `cache_write` rate
+  (Gemini 4: 1.25× input from 2027-01-12).
 * `Usage.output_tokens` is `total_tokens − prompt_tokens`. The endpoint leaves
   thinking tokens out of `completion_tokens` (live: 87 + 8 + 21 thoughts =
   116 on `gemini-4-hydrogen`), and Google bills them as output.

@@ -565,3 +565,62 @@ async def test_cached_tokens_are_not_billed_twice(
     tier = pricing.base
     expected = max(0, prompt - cached) * tier.input + cached * tier.cache_read + 10 * tier.output
     assert pricing.cost(usage) == pytest.approx(expected / 1e6)
+
+
+def _first_day_cache_writes_are_billed() -> tuple[date, str]:
+    """The first day (from today) a priced model bills cache writes, and that model."""
+    for offset in range(800):
+        day = date.today() + timedelta(days=offset)
+        billed = [m for m, p in prices_on(day).items() if p.base.cache_write > 0]
+        if billed:
+            return day, billed[0]
+    raise AssertionError("premise: some Google model bills cache writes")
+
+
+@pytest.mark.parametrize(
+    ("prompt", "cached", "written"), [(1000, 0, 300), (1000, 400, 600), (100, 0, 500)]
+)
+async def test_cache_writes_are_reported_and_billed_at_the_write_rate(
+    prompt: int, cached: int, written: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    day, model = _first_day_cache_writes_are_billed()
+    raw: dict[str, object] = {
+        "prompt_tokens": prompt,
+        "completion_tokens": 10,
+        "total_tokens": prompt + 10,
+        "prompt_tokens_details": {"cached_tokens": cached, "cache_write_tokens": written},
+    }
+    usage = await _turn_usage(raw, model, monkeypatch)
+    uncached = max(0, prompt - cached - written)
+    assert (usage.input_tokens, usage.cache_read_tokens, usage.cache_write_tokens) == (
+        uncached,
+        cached,
+        written,
+    )
+    tier = prices_on(day)[model].base
+    expected = (
+        uncached * tier.input + cached * tier.cache_read + written * tier.cache_write
+    ) + 10 * tier.output
+    assert prices_on(day)[model].cost(usage) == pytest.approx(expected / 1e6)
+
+
+async def test_a_null_cache_write_count_reports_no_cache_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw: dict[str, object] = {
+        "prompt_tokens": 9701,
+        "completion_tokens": 5,
+        "total_tokens": 9706,
+        "prompt_tokens_details": {
+            "audio_tokens": None,
+            "cache_write_tokens": None,
+            "cached_tokens": 6123,
+        },
+    }
+    model = next(iter(prices_on(date.today())))
+    usage = await _turn_usage(raw, model, monkeypatch)
+    assert (usage.input_tokens, usage.cache_read_tokens, usage.cache_write_tokens) == (
+        9701 - 6123,
+        6123,
+        0,
+    )
