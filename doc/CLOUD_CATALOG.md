@@ -1,0 +1,304 @@
+# Cloud model catalog
+
+How Kōdo learns which cloud LLMs exist and what it needs to know about each one.
+This replaces the compiled-in `CloudLLMEntry` tuples in
+`src/kodo/llms/_cloud_registry.py`, the per-vendor price tables in
+`src/kodo/llms/<vendor>/_usage.py`, the per-model sets inside the plugins, and
+the per-tier model ids in `src/kodo/server/_config.py` and kodo-vsix
+`src/extension/settings-io.ts`.
+
+Scope: the seven direct vendors `anthropic`, `openai`, `meta`, `google`,
+`alibaba`, `deepseek`, `kimi`. OpenRouter keeps its own fetched catalog
+(`kodo.llms._openrouter_catalog`, §9). AWS Bedrock keeps its own fetched
+catalog (`kodo.llms._bedrock_catalog`) and is reworked separately.
+
+## 1. Decisions
+
+The user decided these on 2026-12-13; they are not open.
+
+| # | Decision |
+|---|---|
+| D1 | Pickers show **every drivable model the vendor's API lists, hiding models the vendor marks deprecated or shutdown-dated**. A model whose price is unknown is still shown, as "price unknown". |
+| D2 | The default model of each effort tier (`low`/`medium`/`high`/`max`) comes from a **hardcoded ordered preference list per vendor per tier**. The first id present in the live catalog wins; if none is present, the first visible catalog model wins. A user's stored pick that is absent from the catalog falls back to the tier default, with a warning. |
+| D3 | Facts the vendor's own API does not provide come from **Kōdo tables only** — never from OpenRouter's catalog or any other third party. |
+| D4 | Before a vendor's catalog has been fetched, Kōdo uses a **generated, checked-in snapshot** per vendor (§6). |
+| D5 | `Usage.input_tokens` means *uncached* input, as its docstring already says. The OpenAI-shaped plugins (openai, meta, google, alibaba, deepseek, kimi) currently store the vendor's total prompt count, which already contains cached tokens, so cached tokens are billed twice. Each of those plugins subtracts its cached-token count. |
+
+A fact is taken from a Kōdo table only when the vendor's API does not provide
+it, or does not provide all the data Kōdo needs. Those are the only two
+acceptable reasons.
+
+## 2. Package layout
+
+New package `kodo.llms.cloud_catalog` (files prefixed `_`, `__init__.py` +
+`py.typed`, `__all__`). It imports nothing from the vendor packages, so every
+vendor package can import it.
+
+| Module | Contents |
+|---|---|
+| `_types.py` | `CloudPriceTier`, `CloudPricing`, `CloudModelInfo`, `CloudThinkingFamily` (moved from `kodo.llms._cloud_thinking`) |
+| `_source.py` | `CloudCatalogSource` ABC (§3) |
+| `_store.py` | `CloudCatalogStore`: user cache + shipped snapshot, read path merges tables (§5) |
+| `_view.py` | `CloudCatalogView`: what a plugin is handed (§7) |
+| `_refresh.py` | `refresh_cloud_catalog`, staleness (§8) |
+| `__main__.py` | snapshot generator CLI (§6) |
+| `snapshots/<vendor>.json` | shipped snapshots (package data; `pyproject.toml` already includes `src/kodo/**/*.json`) |
+
+Each vendor package `kodo.llms.<vendor>` adds:
+
+| Module | Contents |
+|---|---|
+| `_catalog.py` | `<Vendor>CatalogSource(CloudCatalogSource)` — the API fetch, filter, and `enrich` |
+| `_catalog_table.py` | the Kōdo tables for facts the API lacks (prices, blurbs, thinking tiers, …), each row with a `# source: <URL>, <YYYY-MM-DD>` comment |
+
+and exports one instance as `CATALOG_SOURCE` from its `__init__.py`.
+`kodo.llms._cloud_registry` maps vendor key → `CATALOG_SOURCE` by importing the
+vendor module lazily (same `importlib` pattern `kodo.llms._pricing` uses today),
+so `kodo.llms` never imports a vendor SDK at import time.
+
+## 3. Types
+
+```python
+@dataclass(frozen=True)
+class CloudPriceTier:
+    above_input_tokens: int   # 0 for the base tier; this tier applies when the
+                              # call's total prompt (input + cache_read + cache_write)
+                              # exceeds this many tokens
+    input: float              # USD per 1M tokens, uncached input
+    output: float             # USD per 1M tokens (reasoning tokens included)
+    cache_write: float        # USD per 1M tokens; 0.0 if the vendor bills none
+    cache_read: float         # USD per 1M tokens
+
+@dataclass(frozen=True)
+class CloudPricing:
+    tiers: tuple[CloudPriceTier, ...]   # ascending above_input_tokens, first is 0
+    source: str                         # "api" | "table"
+    def cost(self, usage: Usage) -> float: ...   # picks the highest tier whose threshold the prompt exceeds
+
+@dataclass(frozen=True)
+class CloudModelInfo:
+    vendor: str
+    model_id: str                 # the string sent to the API; also the lookup key
+    name: str                     # display name; table, else the model_id
+    description: str = ""
+    recommendation: str = ""      # "when to pick this" blurb; table only
+    context_window: int = 0       # max input tokens; 0 = unknown
+    max_output_tokens: int = 0    # 0 = unknown
+    pricing: CloudPricing | None = None   # None = price unknown (D1)
+    thinking_tiers: tuple[str, ...] = ()  # tiers THIS model accepts, in the vendor's
+                                          # vocabulary; () = no tier control on this model
+    thinking_default: str = ""            # this model's own default tier, "" = unknown
+    hints: dict[str, str | int | float | bool] = field(default_factory=dict)
+                                  # vendor-private request-shape facts the vendor's
+                                  # plugin reads (e.g. anthropic "thinking_mode":
+                                  # "adaptive"|"enabled"|"none"); JSON-serialisable
+    created: int = 0              # unix seconds; 0 = unknown
+    deprecated: bool = False      # hidden from pickers (D1), still resolvable by id
+    def to_json(self) -> dict[str, object]: ...
+    @classmethod
+    def from_json(cls, raw: dict[str, object]) -> CloudModelInfo | None: ...
+
+@dataclass(frozen=True)
+class CloudThinkingFamily:      # moved here unchanged in meaning
+    family: str                 # client-facing slug, e.g. "anthropic_effort"
+    tiers: tuple[str, ...]      # the vendor's full ordered vocabulary, lowest first
+    default: str                # session default tier
+```
+
+The vendor's session-wide tier list stays **vendor-scoped** (one session uses
+several of a vendor's models in one turn). `CloudModelInfo.thinking_tiers` is
+the per-model subset; each plugin clamps the session tier to it (§7).
+
+### `CloudCatalogSource`
+
+```python
+class CloudCatalogSource(ABC):
+    vendor: str                                   # abstract property
+    display_name: str                             # "Anthropic", ...
+    model_prefix: str                             # pricing dispatch for ids absent
+                                                  # from every catalog (old session logs)
+    thinking_family: CloudThinkingFamily | None
+    tier_preferences: Mapping[str, tuple[str, ...]]   # D2; keys low/medium/high/max
+
+    @abstractmethod
+    async def fetch(self, api_key: str, session: aiohttp.ClientSession) -> list[CloudModelInfo]:
+        """Call the vendor API; return API facts ONLY, already filtered to
+        drivable models (D1), deprecated ones included with deprecated=True,
+        in display order (flagship first). Raises on HTTP/parse failure."""
+
+    @abstractmethod
+    def enrich(self, model: CloudModelInfo) -> CloudModelInfo:
+        """Fill fields the API left empty from _catalog_table.py. API values win
+        unless the vendor package documents why a table value must override."""
+
+    @abstractmethod
+    def table_pricing(self, model_id: str) -> CloudPricing | None:
+        """Price for an id that is in no catalog (e.g. a retired model in an old
+        session log), by the table's own prefix rules; None if unknown."""
+```
+
+The store keeps **API facts only** (what `fetch` returned) and calls `enrich` on
+every read. Updating a Kōdo table therefore takes effect on upgrade without a
+re-fetch, and a stale table can never overwrite a fresher API value.
+
+## 4. Public API in `kodo.llms`
+
+Every function that reads a catalog takes `kodo_dir: Path` (the `~/.kodo`
+directory, as the local registry and the OpenRouter catalog already do).
+Callers pass `kodo.project.kodo_user_dir()`.
+
+| Function | Returns |
+|---|---|
+| `get_cloud_registry(kodo_dir)` | `dict[vendor, tuple[CloudModelInfo, ...]]` — visible (non-deprecated) enriched models of the seven catalog vendors |
+| `get_cloud_entry(vendor, model_id, kodo_dir)` | one enriched model, deprecated included; `None` if absent |
+| `find_cloud_vendor(model_id, kodo_dir)` | vendor key whose catalog holds the id, else `None` |
+| `get_cloud_tier_default(vendor, tier, kodo_dir)` | D2 resolution; `""` if the vendor has no models at all |
+| `get_cloud_catalog_status(vendor, kodo_dir)` | `fetched_at: float \| None` (None = snapshot) and the last refresh error, if any |
+| `get_cloud_vendor_display_name`, `get_cloud_vendor_module` | unchanged |
+| `refresh_cloud_catalog(vendor, api_key, kodo_dir)` | §8 |
+
+`CloudLLMEntry` is removed; every caller moves to `CloudModelInfo`.
+`kodo.llms._cloud_thinking` keeps `cloud_thinking_family/tiers/default_tier`
+and `CLOUD_THINKING_FAMILIES`, now built from each source's `thinking_family`
+(plus the OpenRouter and Bedrock entries, which stay in that module).
+
+### Pricing
+
+`compute_cost(usage)` (`kodo.llms._pricing`): find `usage.model` in the
+catalogs (default `kodo_user_dir()`, since `Usage.usd_cost` is a property with
+no directory) → `info.pricing.cost(usage)`; else the source whose
+`model_prefix` matches → `table_pricing`; else `0.0`. `provider_reported_cost`
+still wins, unchanged. The per-vendor `compute_cost` functions and `_PRICING`
+lists go away.
+
+## 5. Store
+
+`~/.kodo/etc/cloud-models/<vendor>.json`:
+
+```json
+{"schema": 1, "vendor": "anthropic", "fetched_at": 1765650000.0, "models": [<CloudModelInfo.to_json()>, ...]}
+```
+
+Read order per vendor: that file if it parses and `schema` matches, else the
+shipped snapshot. Parsed results are memoised by file path + mtime, so the
+per-dispatch lookups stay cheap. A write goes through a temp file + `os.replace`.
+A refresh failure never touches the file (last-known-good wins, as the
+OpenRouter catalog already does).
+
+## 6. Snapshots (D4)
+
+`src/kodo/llms/cloud_catalog/snapshots/<vendor>.json`, same shape as the user
+cache plus `"generated_at"`, `fetched_at: null`. Generated, never hand-edited:
+
+```
+python -m kodo.llms.cloud_catalog --keys-file ~/.kodo/dev/cloud-keys.json [--vendor anthropic ...]
+```
+
+The keys file is `{vendor: secret}` (written by kodo-vsix's development-host
+command "Kōdo (dev): Export Cloud API Keys"); without `--keys-file` the CLI
+reads each vendor's key from the same environment variables kodo-headless
+uses (`kodo.headless` credential names). It never prints a key. It writes only
+the vendors it fetched successfully and reports the rest.
+
+## 7. Plugins
+
+Each cloud plugin factory in `kodo/runtime/_engine/_llm.py` passes the plugin a
+`CloudCatalogView(vendor, kodo_dir)`:
+
+```python
+class CloudCatalogView:
+    def models(self) -> tuple[CloudModelInfo, ...]   # visible, enriched
+    def get(self, model_id: str) -> CloudModelInfo | None   # deprecated included
+```
+
+* `supported_models` returns `[m.model_id for m in view.models()]`.
+* Per-model request shape (adaptive vs budget thinking, `enable_thinking`,
+  whether an effort parameter is sent, `max_tokens` ceilings) is read from
+  `view.get(model)` — its `thinking_tiers`, `max_output_tokens` and `hints` —
+  never from a hardcoded model-id set.
+* Tier clamping: if the session tier is not in `info.thinking_tiers`, use the
+  highest supported tier below it, else the lowest supported tier above it; if
+  `thinking_tiers` is empty, send no tier parameter. A model absent from the
+  catalog gets the vendor's request shape with the session tier unclamped.
+* D5: `input_tokens` = vendor prompt count − cached tokens (never below 0).
+
+## 8. Refresh
+
+`refresh_cloud_catalog(vendor, api_key, kodo_dir) -> CloudCatalogRefresh`
+(`models`, `error: str | None`): one `aiohttp` session, 30 s total timeout,
+`fetch` → write the store. On any exception: log a warning without the key,
+keep the store, return the error text. `CATALOG_TTL_SECONDS = 12 * 3600`.
+
+Triggers:
+
+1. **kodo-vsix, on every `hello.ack`**: for each catalog vendor with an active
+   key whose status is `fetched_at: null` or older than the TTL, send
+   `cloud.models.refresh` (one at a time, silent on failure).
+2. **kodo-vsix, when a key is added or made active**: refresh that vendor.
+3. **kodo-vsix, the vendor tab's "Refresh model list" button**.
+4. **kodo-vsix, a 12 h timer** while the window is open (repeats trigger 1).
+5. **Server, opportunistic**: when a session's plugin factory resolves a key for
+   a vendor whose catalog is stale, start a background refresh (one in flight
+   per vendor; never awaited by the turn).
+6. **kodo-headless / kodo-harbor**: at startup, refresh the selected vendor
+   with its environment key (awaited, 20 s cap, non-fatal), before validating
+   the model id.
+
+The server never stores a key. Triggers 1–4 carry the key in the request
+exactly like `bedrock.models.refresh` does today, because a control-channel
+handler has no session to pull a key over.
+
+## 9. Wire protocol
+
+`hello.ack`'s `cloud_registry` (and the `cloud.models.refresh.ack` below) carry,
+per vendor:
+
+```json
+"anthropic": {
+  "display_name": "Anthropic",
+  "fetched_at": 1765650000.0,            // null = shipped snapshot
+  "refresh_error": null,                 // last refresh failure text, or null
+  "tier_defaults": {"low": "...", "medium": "...", "high": "...", "max": "..."},
+  "models": [{
+    "model_id": "claude-opus-5-5", "name": "Claude Opus 5.5",
+    "description": "...", "recommendation": "...",
+    "context_window": 1000000, "max_output_tokens": 128000,
+    "pricing": {"input": 4.0, "output": 20.0, "cache_write": 5.0, "cache_read": 0.2} | null,
+    "thinking_tiers": ["low", "medium", "high", "xhigh", "max"], "thinking_default": "medium"
+  }]
+}
+```
+
+`pricing` on the wire is the base tier only (USD per 1M tokens); `null` means
+"price unknown".
+
+New control message `cloud.models.refresh` — request `{vendor, api_key}`, reply
+`{"type": "cloud.models.refresh.ack", "vendor": ..., "ok": bool, "error": str | null, "registry": <that vendor's object above>}`.
+An unknown vendor or an empty key is a reply with `ok: false`, not an error frame.
+
+OpenRouter keeps `openrouter_catalog` / `openrouter.models.refresh`; Bedrock
+keeps `bedrock_catalog` / `bedrock.models.refresh`.
+
+## 10. Settings
+
+* A fresh `settings.json` no longer contains tier model ids for the seven
+  catalog vendors (`models.cloud.<vendor>` absent or `{}`); OpenRouter keeps
+  `openrouter/auto`, Bedrock keeps its current defaults.
+* Model resolution (`kodo.runtime._llm_selection`): stored pick for the tier →
+  if present in the catalog (deprecated included) use it; else the tier default
+  (D2) and a `WARNING` log naming the vendor, tier and missing id. A stored id
+  that is merely deprecated keeps working.
+* `Config.default_settings()` and the session change element
+  (`runtime/_engine/_binding.py`) compare against the resolved tier defaults,
+  not compiled-in ids.
+* kodo-vsix drops `DEFAULT_CLOUD_MODELS` and reads `tier_defaults` from
+  `cloud_registry`.
+
+## 11. Who changes what
+
+| Branch | Repo | Owns |
+|---|---|---|
+| `dev/cloud-catalog-core` | kodo | §2–§10 except the vendor fetches: `cloud_catalog` package, registry/pricing/context/thinking rewiring, engine view injection + opportunistic refresh, server payload + `cloud.models.refresh`, settings/selection, headless/harbor startup refresh, one *table-backed* `CATALOG_SOURCE` per vendor that reproduces today's tuple, prices and thinking families with no network call, snapshots generated from those, tests, docs |
+| `dev/cloud-catalog-vsix` | kodo-vsix | the client side of §8–§10 |
+| `dev/cloud-catalog-<vendor>` | kodo | that vendor's real `fetch`, `_catalog_table.py` with current facts, plugin per-model logic from `CloudCatalogView`, D5, tier preferences, thinking vocabulary, live snapshot, tests, that vendor's doc sections |
+| `dev/cloud-catalog-openrouter` | kodo | OpenRouter catalog: pagination, drivable-model filter, max output, per-model reasoning tiers/default, expiry |
