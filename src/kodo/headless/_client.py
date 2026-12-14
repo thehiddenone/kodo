@@ -27,7 +27,7 @@ from typing import cast
 
 import aiohttp
 
-from kodo.common import Envelope
+from kodo.common import Envelope, resolve_vendor_api_key
 from kodo.transport import (
     EVT_AGENT_FINISHED,
     EVT_AGENT_STARTED,
@@ -54,7 +54,6 @@ from kodo.transport import (
     SREQ_WORKSPACE_CONFIRM_FOLDER,
 )
 
-from ._credentials import resolve_vendor_api_key
 from ._events import EventSink
 
 __all__ = ["HEADLESS_ANSWERED_REQUESTS", "HeadlessClient", "RequestError"]

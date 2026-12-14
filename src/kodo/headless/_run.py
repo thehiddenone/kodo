@@ -36,6 +36,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from kodo.common import bedrock_region, resolve_vendor_api_key, vendor_credential_env_names
 from kodo.transport import (
     MSG_AGENT_SET,
     MSG_MODE_SET,
@@ -46,7 +47,6 @@ from kodo.transport import (
 )
 
 from ._client import HeadlessClient, RequestError
-from ._credentials import bedrock_region, resolve_vendor_api_key, vendor_credential_env_names
 from ._events import EventSink
 from ._home import build_headless_home
 from ._model import ModelSpec

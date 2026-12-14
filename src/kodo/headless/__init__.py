@@ -15,9 +15,10 @@ drift breaks this loudly. That discipline, and :class:`ServerProcess` itself,
 were inherited from the now-removed ``kodo.validator`` harness.
 """
 
+from kodo.common import bedrock_region, resolve_vendor_api_key, vendor_credential_env_names
+
 from ._cli import main
 from ._client import HEADLESS_ANSWERED_REQUESTS, HeadlessClient, RequestError
-from ._credentials import bedrock_region, resolve_vendor_api_key, vendor_credential_env_names
 from ._events import OUTPUT_FORMATS, EventSink
 from ._home import build_headless_home
 from ._model import LOCAL_MODEL_PREFIX, ModelSpec

@@ -160,7 +160,8 @@ What a run does, in order:
    `test_every_server_request_type_has_a_deterministic_answer` fails as soon as
    a new `SREQ_*` constant appears without an answer here.
 
-   Credentials (`kodo.headless.resolve_vendor_api_key`): the first non-empty of
+   Credentials (`kodo.headless.resolve_vendor_api_key`, defined in `kodo.common` so
+   the cloud-catalog snapshot generator reads the same names): the first non-empty of
 
    | Vendor | Variables |
    |---|---|

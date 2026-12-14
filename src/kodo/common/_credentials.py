@@ -1,7 +1,10 @@
-"""Cloud credentials for a headless run, read from the process environment.
+"""Cloud credentials read from the process environment.
 
-There is no user to type a key, so ``api_key.request`` is answered from
-environment variables. Each vendor accepts the name kodo itself would use
+Used wherever no user is there to type a key: a headless run answers
+``api_key.request`` from environment variables, and the cloud-catalog snapshot
+generator (``python -m kodo.llms.cloud_catalog``) reads the same names. Kept in
+``kodo.common`` so both the pure-client ``kodo.headless`` and ``kodo.llms`` can
+use one table. Each vendor accepts the name kodo itself would use
 (``<VENDOR>_API_KEY``) plus the names other tools use for the same key —
 Harbor's provider table among them — so an ``--agent-env`` value lands where
 kodo looks without renaming.
