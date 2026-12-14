@@ -65,10 +65,13 @@ def test_a_failed_refresh_validates_against_the_cached_catalog(
     assert "401" in caplog.text and _KEY not in caplog.text
 
 
-def test_a_table_backed_vendor_is_not_refreshed(tmp_path: Path) -> None:
+def test_a_table_backed_vendor_is_not_refreshed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     vendor = CATALOG_VENDORS[0]
     source = catalog_source(vendor)
-    assert source is not None and not source.live, "premise: the source is table-backed"
+    assert source is not None
+    monkeypatch.setattr(type(source), "live", property(lambda self: False))
     known = CloudCatalogStore(tmp_path).read(vendor).visible[0].model_id
     BenchModel.resolve(f"{vendor}/{known}", _env(vendor), tmp_path)
     assert CloudCatalogStore(tmp_path).read(vendor).fetched_at is None

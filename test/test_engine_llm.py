@@ -651,10 +651,13 @@ async def test_a_fresh_catalog_is_not_refreshed(
     assert keys == []
 
 
-async def test_a_table_backed_vendor_is_not_refreshed(tmp_path: Path) -> None:
+async def test_a_table_backed_vendor_is_not_refreshed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     vendor = CATALOG_VENDORS[0]
     source = catalog_source(vendor)
-    assert source is not None and not source.live, "premise: the source is table-backed"
+    assert source is not None
+    monkeypatch.setattr(type(source), "live", property(lambda self: False))
     engine = _make_engine(settings={"mode": "cloud", "active_cloud_vendor": vendor})
     await engine._resolve_plugin("medium")
     await _settle()

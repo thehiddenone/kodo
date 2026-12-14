@@ -59,6 +59,13 @@ def _fetched(vendor: str) -> list[CloudModelInfo]:
     return asyncio.run(_fetch(vendor))
 
 
+def _keys_for_every_vendor(tmp_path: Path) -> str:
+    """A keys file with a placeholder key per vendor, so a live source is not skipped."""
+    keys = tmp_path / "all-keys.json"
+    keys.write_text(json.dumps({v: _SECRET for v in CATALOG_VENDORS}), encoding="utf-8")
+    return str(keys)
+
+
 def _write_cache(kodo_dir: Path, vendor: str, document: object) -> Path:
     path = CloudCatalogStore(kodo_dir).path(vendor)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -535,7 +542,8 @@ async def test_an_overtaken_background_refresh_does_not_report_its_failure(
 def test_cli_writes_every_vendor_snapshot(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert run_snapshot_cli(["--out-dir", str(tmp_path)]) == 0
+    keys = _keys_for_every_vendor(tmp_path)
+    assert run_snapshot_cli(["--keys-file", keys, "--out-dir", str(tmp_path)]) == 0
     for vendor in CATALOG_VENDORS:
         doc = json.loads((tmp_path / f"{vendor}.json").read_text(encoding="utf-8"))
         assert doc["schema"] == CATALOG_SCHEMA and doc["vendor"] == vendor
@@ -572,7 +580,8 @@ def test_cli_reports_an_unwritable_vendor_and_writes_the_others(
 ) -> None:
     blocked = CATALOG_VENDORS[0]
     (tmp_path / f"{blocked}.json").mkdir()  # a directory cannot be replaced by a file
-    assert run_snapshot_cli(["--out-dir", str(tmp_path)]) == 1
+    keys = _keys_for_every_vendor(tmp_path)
+    assert run_snapshot_cli(["--keys-file", keys, "--out-dir", str(tmp_path)]) == 1
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == len(CATALOG_VENDORS)
     assert [line for line in lines if line.startswith(f"{blocked}:")] != []

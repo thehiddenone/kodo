@@ -1,4 +1,11 @@
-"""Shared pytest fixtures.
+"""Suite-wide fixtures.
+
+No test may reach a cloud vendor's API. A catalog vendor whose source fetches
+live (``CloudCatalogSource.live``) gets its ``fetch`` replaced, for every
+test, by a replay of the vendor's shipped snapshot — the same API facts a
+fetch returned when the snapshot was generated. A test that needs another
+fetch outcome patches ``fetch`` itself on top of this; a test of a vendor's
+real fetch builds its own source instance pointed at a local server.
 
 OpenRouter: ``test/fixtures/openrouter/models_page{1,2}.json`` are 13 entries
 cut from OpenRouter's own unauthenticated ``GET /api/v1/models`` response,
@@ -17,15 +24,51 @@ parsing case), and one of each kind the drivable filter drops
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from importlib import resources
 from pathlib import Path
 
 import aiohttp
 import pytest
 
 from kodo.llms import refresh_openrouter_catalog
+from kodo.llms.cloud_catalog import CATALOG_VENDORS, CloudModelInfo, catalog_source
 
 _OPENROUTER_FIXTURES = Path(__file__).parent / "fixtures" / "openrouter"
+
+
+def _snapshot_models(vendor: str) -> list[CloudModelInfo]:
+    """The API facts in *vendor*'s shipped snapshot, in its order."""
+    text = (
+        resources.files("kodo.llms.cloud_catalog")
+        .joinpath("snapshots", f"{vendor}.json")
+        .read_text(encoding="utf-8")
+    )
+    raw = json.loads(text)
+    return [m for m in (CloudModelInfo.from_json(r) for r in raw["models"]) if m is not None]
+
+
+def _replay(vendor: str) -> object:
+    async def fetch(api_key: str, session: aiohttp.ClientSession) -> list[CloudModelInfo]:
+        del api_key, session
+        return _snapshot_models(vendor)
+
+    return fetch
+
+
+@pytest.fixture(autouse=True)
+def _no_live_vendor_fetch() -> Iterator[None]:
+    """Replace every live catalog source's fetch with a snapshot replay.
+
+    Uses its own ``MonkeyPatch`` so a test's ``monkeypatch.undo()`` falls back
+    to the replay, never to the network.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        for vendor in CATALOG_VENDORS:
+            source = catalog_source(vendor)
+            if source is not None and source.live:
+                patch.setattr(source, "fetch", _replay(vendor))
+        yield
 
 
 class _OpenRouterPageResponse:
