@@ -94,7 +94,11 @@ no longer holds falls back to the default and logs a `WARNING` naming the
 vendor, tier and missing id (once per server process). A fresh
 `settings.json` therefore never pins a catalog vendor's model id; hello.ack's
 `cloud_registry[vendor].tier_defaults` tells clients what each unpicked tier
-runs (WS_PROTOCOL.md §4).
+runs (WS_PROTOCOL.md §4). For Anthropic, whose catalog is fetched from its
+Models API, the unpicked tiers run `claude-haiku-5-5` (low),
+`claude-sonnet-5-5` (medium), `claude-opus-5-5` (high) and `claude-fable-5-2`
+(max) while the catalog lists them, each falling back to older models of the
+same line (doc/LLM_REGISTRY.md §3).
 
 Every vendor also has a `models.cloud_uniform.<vendor>` entry (a sibling of
 `models.cloud`, not shown in the trimmed example above) — the "use one model

@@ -118,19 +118,54 @@ The vendor subsections below describe the lineup each vendor's
 defaults, those tables now live in that vendor's `_catalog_table.py`
 (`PRICES`, `MODELS`, `TIER_PREFERENCES`).
 
-Today's Anthropic entries (`claude-fable-5`, `claude-opus-5`,
-`claude-opus-4-8`/`4-7`/`4-6`, `claude-sonnet-5`, `claude-sonnet-4-6`,
-`claude-haiku-4-5-20251001`) — eight models, defaulted one per effort tier
-(low→haiku, medium→sonnet-5, high→opus-5, max→fable-5) but all eight
-selectable in any of the four effort panels. Fable is listed first in
-`_ANTHROPIC_MODELS` — deliberately
-out of API-vintage order — so the Cloud AI Settings webview renders it as the
-top/first option in every effort panel; each entry's `recommendation` string
-is the one-line "when to pick this" blurb shown next to it there. Pricing
-(`kodo/llms/anthropic/_catalog_table.py`'s `PRICES`) is keyed by version-agnostic family prefix
-(`claude-opus`, `claude-sonnet`, `claude-haiku`, `claude-fable`) so a new
-version of an existing family is priced correctly without a pricing-table
-change; Fable is priced at Opus-tier rates as the max-effort tier.
+**Anthropic** (`kodo/llms/anthropic/`, plugin class `ClaudePlugin`) is a
+**live** catalog: `AnthropicCatalogSource.fetch` (`_catalog.py`) calls
+`GET https://api.anthropic.com/v1/models` (header `anthropic-version:
+2023-06-01`, `limit=1000`, following `has_more`/`last_id` through every page)
+and keeps every entry whose `type` is `"model"` and whose `lifecycle` is not
+`"retired"` — the Models API lists only Messages-API Claude models, and the
+plugin can drive each of them because it reads the request shape from the
+same response. No id patterns are involved:
+
+- **Deprecated / shutdown-dated**: `lifecycle == "deprecated"`, or a
+  `deprecated_at`/`retires_at` date, gives `deprecated=True` (hidden from
+  pickers, still resolvable; on 2026-12-13 that is `claude-opus-4-5-20251101`).
+- **Snapshots vs aliases**: ids are kept exactly as listed — the API lists one
+  id per model (dateless from the 4.6 generation on, dated before it, e.g.
+  `claude-haiku-4-5-20251001`) and no convenience aliases.
+- **Limited-availability models** (Mythos) appear only when the key's list
+  holds them, and are then kept.
+
+From the API: `display_name` → `name`, `max_input_tokens` →
+`context_window`, `max_tokens` → `max_output_tokens`, `created_at` →
+`created`, and the request shape as hint `thinking_mode` — `"adaptive"`
+when `capabilities.thinking.types.adaptive` is supported (Opus/Sonnet 4.6
+accept both shapes and get adaptive, since budget thinking is deprecated
+there), else `"enabled"` (`budget_tokens`), else `"none"`. An adaptive
+model's `thinking_tiers` are the `capabilities.effort` levels it supports
+(Opus/Sonnet 4.6 lack `xhigh`, so the session tier clamps to `high`).
+Order is flagship first: by line (`LINE_ORDER`: fable, mythos, opus, sonnet,
+haiku; unknown lines last), newest first within a line.
+
+`_catalog_table.py` holds only what the API lacks, each table citing the
+Anthropic page it came from (2026-12-13): `PRICES` (pricing page; exact ids,
+a dated snapshot priced through its dateless id, the 5-minute cache-write
+column Kōdo's `cache_control` uses, Haiku 5.5's second tier above 100K prompt
+tokens, rows kept for the retired Opus 4/4.1 and Sonnet 4/4.5; no family
+fallback, so an unlisted id is "price unknown"), `RECOMMENDATIONS` (the
+models overview's one-line descriptions for Fable 5.2 / Opus 5.5 / Sonnet 5.5
+/ Haiku 5.5, "prefer the latest model" for older ones), each model's default
+effort (`medium` on Opus 5.5 and Haiku 5.5, `high` elsewhere — effort page),
+`BUDGET_THINKING_TIERS` (an extended-thinking-only model such as Haiku 4.5
+takes the whole vocabulary, mapped onto the plugin's `budget_tokens` sizes),
+`LINE_ORDER` and `TIER_PREFERENCES`: low → `claude-haiku-5-5`, then
+`claude-haiku-4-5-20251001`; medium → `claude-sonnet-5-5`, `claude-sonnet-5`,
+`claude-sonnet-4-6`; high → `claude-opus-5-5`, `claude-opus-5`, `4-8`, `4-7`,
+`4-6`; max → `claude-fable-5-2`, `claude-fable-5-1`, `claude-fable-5`, then
+`claude-opus-5-5`, `claude-opus-5`. Every visible model is selectable in any
+effort panel. `enrich` never overrides an API value; the description (no API
+field) is "Anthropic " + the display name. `Usage.input_tokens` is Anthropic's
+own `input_tokens`, which already excludes cache reads and writes (D5).
 
 Today's OpenAI entries (`kodo/llms/openai/`, plugin class `GPTPlugin`) —
 `gpt-5.6-sol`/`gpt-5.6-terra`/`gpt-5.6-luna` (source:
@@ -2251,7 +2286,7 @@ payload unconditionally rather than derived from an installed-model registry.
 
 | vendor | family | tiers | default | request shape |
 | --- | --- | --- | --- | --- |
-| `anthropic` | `anthropic_effort` | low, medium, high, xhigh, max | `high` | `output_config.effort` (adaptive models) **or** `thinking.budget_tokens` (extended-thinking-only models) |
+| `anthropic` | `anthropic_effort` | low, medium, high, xhigh, max | `high` | `output_config.effort` (adaptive models, tiers from the Models API's `capabilities.effort`) **or** `thinking.budget_tokens` (extended-thinking-only models) |
 | `openai` | `openai_reasoning_effort` | low, medium, high, xhigh, max | `medium` | Responses API `reasoning.effort` |
 | `meta` | `meta_reasoning_effort` | minimal, low, medium, high, xhigh | `medium` | Responses API `reasoning.effort` |
 | `google` | `google_thinking_level` | minimal, low, medium, high | `medium` | Chat Completions `reasoning_effort` (Google maps it onto Gemini's thinking levels) |
@@ -2273,8 +2308,10 @@ Four rules explain every entry in that table:
    at the provider.
 2. **Defaults are each vendor's own documented API default**, so a session
    that never touches the control behaves as it did before the control
-   existed (`anthropic`'s `high` is literally "identical to omitting the
-   parameter"; `meta`'s `medium` is the fixed value the plugin used to send).
+   existed (`anthropic`'s `high` is its flagship Fable 5.2's API default;
+   Opus 5.5 and Haiku 5.5 default to `medium`, which their catalog
+   `thinking_default` records; `meta`'s `medium` is the fixed value the plugin
+   used to send).
 3. **Tier sets are vendor-scoped, never model-scoped.** One session talks to
    several of a vendor's models within a single turn — each agent capability
    tier resolves its own `model_id` (`_resolve_model_key`) — so a per-model
