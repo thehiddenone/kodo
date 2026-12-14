@@ -49,12 +49,14 @@ _DEFAULT_MAX_TOKENS = 8192
 # the family's tier slugs, clamped to the target model's own `thinking_tiers`
 # by the catalog view (kodo.llms.cloud_catalog.CloudCatalogView.request_tier),
 # and lands in *one of two* request shapes depending on the model's catalog
-# hint `thinking_mode` (kodo/llms/anthropic/_catalog_table.py):
+# hint `thinking_mode`, which kodo/llms/anthropic/_catalog.py reads off the
+# Models API's `capabilities.thinking.types`:
 #
 # * "adaptive" models manage their own reasoning budget, take
 #   `thinking: {"type": "adaptive"}` plus the tier as `output_config.effort`
-#   (https://platform.claude.com/docs/en/build-with-claude/effort), and reject
-#   the classic budget shape with a 400.
+#   (https://platform.claude.com/docs/en/build-with-claude/effort); their
+#   `thinking_tiers` are the effort levels the API reports, and a model with
+#   none gets no effort parameter.
 # * "enabled" models (and any model absent from the catalog) have no effort
 #   parameter, so the tier is translated into a `budget_tokens` value instead
 #   (https://platform.claude.com/docs/en/build-with-claude/extended-thinking).
@@ -62,6 +64,8 @@ _DEFAULT_MAX_TOKENS = 8192
 #
 # Both thinking shapes are driven by the same tier, so "Thinking: High" means
 # the same intent on every Claude model even though the wire shape differs.
+# `max_tokens` never exceeds the model's catalog `max_output_tokens` (the
+# Models API's `max_tokens`).
 _ADAPTIVE = "adaptive"
 _ENABLED = "enabled"
 _NO_THINKING = "none"
@@ -78,6 +82,7 @@ _THINKING_BUDGET_TOKENS: dict[str, int] = {
     "max": 24576,
 }
 _DEFAULT_THINKING_BUDGET_TOKENS = _THINKING_BUDGET_TOKENS["high"]
+_MIN_THINKING_BUDGET_TOKENS = 1024
 
 # budget_tokens must be < max_tokens, and the difference is all the room the
 # visible answer has. 4096 is exactly the headroom _DEFAULT_MAX_TOKENS left
@@ -90,20 +95,36 @@ _RESPONSE_TOKEN_HEADROOM = 4096
 # running at xhigh/max effort, since it is a hard limit on thinking *plus*
 # response text and a truncated turn trips kodo's watchdog
 # (runtime/_engine/_watchdog.py reads the "max_tokens" stop reason). Tiers up
-# to and including the `high` default keep _DEFAULT_MAX_TOKENS, so nothing
-# changes for a session that never touches the control.
+# to and including `high` keep _DEFAULT_MAX_TOKENS.
 _ADAPTIVE_MAX_TOKENS: dict[str, int] = {
     "xhigh": 16384,
     "max": 32768,
 }
 
 
-def _thinking_param(mode: str, tier: str) -> dict[str, object] | None:
+def _budget_tokens(tier: str, max_tokens: int) -> int:
+    """The ``budget_tokens`` of a manual-mode request at *tier*.
+
+    Args:
+        tier (str): The (clamped) tier.
+        max_tokens (int): The request's ``max_tokens`` (:func:`_max_tokens_for`).
+
+    Returns:
+        int: The tier's budget, lowered when a small output ceiling would leave
+        less than :data:`_RESPONSE_TOKEN_HEADROOM` for the answer, never below
+        the API floor of 1024.
+    """
+    budget = _THINKING_BUDGET_TOKENS.get(tier, _DEFAULT_THINKING_BUDGET_TOKENS)
+    return max(_MIN_THINKING_BUDGET_TOKENS, min(budget, max_tokens - _RESPONSE_TOKEN_HEADROOM))
+
+
+def _thinking_param(mode: str, tier: str, max_tokens: int) -> dict[str, object] | None:
     """The ``thinking`` request field for a model in *mode* at *tier*.
 
     Args:
         mode (str): The model's ``thinking_mode`` hint.
         tier (str): The (clamped) tier; ``""`` when the model takes none.
+        max_tokens (int): The request's ``max_tokens``.
 
     Returns:
         dict[str, object] | None: The field, or ``None`` to omit it.
@@ -112,10 +133,7 @@ def _thinking_param(mode: str, tier: str) -> dict[str, object] | None:
         return None
     if mode == _ADAPTIVE:
         return {"type": "adaptive"}
-    return {
-        "type": "enabled",
-        "budget_tokens": _THINKING_BUDGET_TOKENS.get(tier, _DEFAULT_THINKING_BUDGET_TOKENS),
-    }
+    return {"type": "enabled", "budget_tokens": _budget_tokens(tier, max_tokens)}
 
 
 def _effort_param(mode: str, tier: str) -> dict[str, object]:
@@ -313,10 +331,11 @@ class ClaudePlugin(LLMPlugin):
         info = self.__catalog.get(model)
         mode = str(info.hints.get("thinking_mode", _ENABLED)) if info is not None else _ENABLED
         tier = self.__catalog.request_tier(model, thinking_level)
-        thinking = _thinking_param(mode, tier)
+        max_tokens = _max_tokens_for(mode, tier, info.max_output_tokens if info else 0)
+        thinking = _thinking_param(mode, tier, max_tokens)
         async with self.__client.messages.stream(
             model=model,
-            max_tokens=_max_tokens_for(mode, tier, info.max_output_tokens if info else 0),
+            max_tokens=max_tokens,
             system=system_blocks,  # type: ignore[arg-type]
             messages=msg_params,  # type: ignore[arg-type]
             **({"thinking": thinking} if thinking is not None else {}),  # type: ignore[arg-type]
@@ -371,6 +390,12 @@ class ClaudePlugin(LLMPlugin):
             if not cancel_event.is_set():
                 final = await stream.get_final_message()
                 raw_usage = final.usage
+                # doc/CLOUD_CATALOG.md D5: Usage.input_tokens is uncached input.
+                # Anthropic's input_tokens already is ("Number of input tokens
+                # that were not read from or used to create a cache";
+                # https://platform.claude.com/docs/en/build-with-claude/prompt-caching),
+                # so it is stored as-is -- subtracting the cache counts would
+                # undercount.
                 usage = Usage(
                     input_tokens=raw_usage.input_tokens,
                     output_tokens=raw_usage.output_tokens,

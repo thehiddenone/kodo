@@ -179,11 +179,30 @@ async def test_max_tokens_never_exceeds_the_models_output_ceiling(
         model_id="claude-small-ceiling",
         name="c",
         max_output_tokens=10_000,
+        thinking_tiers=_family_tiers(),
         hints={"thinking_mode": "adaptive"},
     )
     CloudCatalogStore(tmp_path).write("anthropic", [model], 1.0)
     kwargs = await _request(tmp_path, "claude-small-ceiling", "max", monkeypatch)
     assert kwargs["max_tokens"] == 10_000
+
+
+async def test_a_small_output_ceiling_shrinks_the_thinking_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """budget_tokens stays below max_tokens even when the ceiling caps max_tokens."""
+    model = CloudModelInfo(
+        vendor="anthropic",
+        model_id="claude-small-budget-ceiling",
+        name="c",
+        max_output_tokens=6000,
+        thinking_tiers=_family_tiers(),
+        hints={"thinking_mode": "enabled"},
+    )
+    CloudCatalogStore(tmp_path).write("anthropic", [model], 1.0)
+    kwargs = await _request(tmp_path, model.model_id, _family_tiers()[-1], monkeypatch)
+    assert kwargs["max_tokens"] == 6000
+    assert 1024 <= kwargs["thinking"]["budget_tokens"] < 6000
 
 
 async def test_thinking_mode_none_sends_no_thinking(
