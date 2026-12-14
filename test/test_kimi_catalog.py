@@ -397,12 +397,14 @@ def _recorder(*args: object, **kwargs: object) -> object:
     raise _Captured(dict(kwargs))
 
 
-def _query(plugin: KimiPlugin, model: str, level: str | None) -> AsyncIterator[object]:
+def _query(
+    plugin: KimiPlugin, model: str, level: str | None, messages: list[Message] | None = None
+) -> AsyncIterator[object]:
     return plugin.stream_query(
         stream_id="s",
         model=model,
         system="sys",
-        messages=[Message(role="user", content="Hi")],
+        messages=messages if messages is not None else [Message(role="user", content="Hi")],
         tools=[],
         cache_breakpoints=[],
         thinking_level=level,
@@ -410,11 +412,11 @@ def _query(plugin: KimiPlugin, model: str, level: str | None) -> AsyncIterator[o
 
 
 async def _request_kwargs(
-    view: CloudCatalogView, model: str, level: str | None
+    view: CloudCatalogView, model: str, level: str | None, messages: list[Message] | None = None
 ) -> dict[str, object]:
     plugin = KimiPlugin("test-key", view)
     with pytest.raises(_Captured) as captured:
-        async for _ in _query(plugin, model, level):
+        async for _ in _query(plugin, model, level, messages):
             pass
     return captured.value.kwargs
 
@@ -442,6 +444,34 @@ async def test_each_recorded_model_gets_the_request_shape_its_catalog_entry_desc
             else:
                 assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
                 assert "reasoning_effort" not in kwargs
+
+
+async def test_every_recorded_model_gets_the_prior_turns_reasoning_replayed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Moonshot's Preserved Thinking contract: the assistant message goes back
+    # complete, reasoning_content included (kodo/llms/kimi/_convert.py).
+    monkeypatch.setattr(AsyncCompletions, "create", _recorder)
+    await _store_recorded(tmp_path)
+    view = CloudCatalogView(_VENDOR, tmp_path)
+    history = [
+        Message(role="user", content="Read a"),
+        Message(
+            role="assistant",
+            content=[
+                {"type": "thinking", "thinking": "I should read a."},
+                {"type": "tool_use", "id": "call_1", "name": "read_file", "input": {"path": "a"}},
+            ],
+        ),
+        Message(
+            role="user", content=[{"type": "tool_result", "tool_use_id": "call_1", "content": "x"}]
+        ),
+    ]
+    for model_id in _recorded_ids():
+        kwargs = await _request_kwargs(view, model_id, None, history)
+        sent = cast(list[dict[str, object]], kwargs["messages"])
+        assistant = [m for m in sent if m["role"] == "assistant"]
+        assert [m.get("reasoning_content") for m in assistant] == ["I should read a."], model_id
 
 
 def _recorded_model(name: str) -> str:

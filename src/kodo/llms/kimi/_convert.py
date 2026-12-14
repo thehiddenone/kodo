@@ -9,13 +9,17 @@ separate copy, not an import of any of them — see
 :mod:`kodo.llms._cloud_registry`'s module docstring on vendor packages being
 self-contained.
 
-A persisted ``thinking`` block is dropped outright on replay, same as every
-other vendor here except Gemini. No Moonshot documentation was found
-describing a ``thought_signature``-style mandatory replay requirement for a
-prior turn's reasoning (unlike Gemini's own thinking models, see
-doc/LLM_REGISTRY.md) — dropping it is the conservative default that matches
-4 of the now-6 vendors in this codebase, flagged here as an assumption to
-revisit if Moonshot's docs turn up a stricter requirement later.
+A persisted ``thinking`` block is replayed as the assistant message's
+``reasoning_content``, the field the reasoning arrived on. Moonshot requires
+it for the K3 series, which "always reasons with Preserved Thinking enabled"
+(https://platform.kimi.ai/docs/api/models-overview): "Return the complete
+assistant message unchanged in multi-turn conversations and tool calls"
+(https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart). The K2 models
+accept the field too (verified live on 2026-12-13, as was a K3.1 Pro replay
+carrying it; a replay without it is also accepted, so its absence fails
+silently rather than with an error). Several thinking blocks in one message
+are joined with a blank line; an assistant message without one carries no
+``reasoning_content``.
 
 There is no cache-breakpoint logic here: Kimi's own context caching is
 automatic and prefix-based, hitting on unchanged prefixes aligned to 256-token
@@ -52,13 +56,15 @@ def _flatten_content(content: object) -> str:
 
 def _expand_assistant(blocks: list[dict[str, object]]) -> list[dict[str, object]]:
     text_parts: list[str] = []
+    reasoning_parts: list[str] = []
     tool_calls: list[dict[str, object]] = []
     for block in blocks:
         block_type = block.get("type")
         if block_type == "thinking":
-            # Dropped -- see module docstring on why this differs from
-            # Gemini's mandatory-replay `thought_signature` handling.
-            continue
+            # Replayed as `reasoning_content` -- see the module docstring.
+            thinking = str(block.get("thinking", ""))
+            if thinking:
+                reasoning_parts.append(thinking)
         elif block_type == "text":
             # One-way notifications to the user; never replayed as context.
             text_parts.append(strip_kodo_callouts(str(block.get("text", ""))))
@@ -77,6 +83,8 @@ def _expand_assistant(blocks: list[dict[str, object]]) -> list[dict[str, object]
         "role": "assistant",
         "content": " ".join(text_parts) if text_parts else None,
     }
+    if reasoning_parts:
+        msg["reasoning_content"] = "\n\n".join(reasoning_parts)
     if tool_calls:
         msg["tool_calls"] = tool_calls
     return [msg]

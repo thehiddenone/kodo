@@ -2,15 +2,15 @@
 
 Kimi's OpenAI-compatible endpoint speaks Chat Completions, the same wire
 shape as the Google/Alibaba/DeepSeek/local-llamacpp plugins -- so these cases
-mirror test_deepseek_convert.py's, except there is no ``thought_signature``-
-style replay mechanism to test (see kodo/llms/kimi/_convert.py's module
-docstring): a ``thinking`` block is asserted dropped outright, with no
-extra_content round-trip case at all.
+mirror test_deepseek_convert.py's, except that a ``thinking`` block is
+replayed as the assistant message's ``reasoning_content`` (Moonshot's
+Preserved Thinking contract, see kodo/llms/kimi/_convert.py's module
+docstring) and there is no ``thought_signature``/extra_content round trip.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 from kodo.llms._interface import Message, ToolSpec
@@ -129,25 +129,43 @@ def test_build_chat_messages_user_tool_result_flattens_list_content() -> None:
 
 
 # ---------------------------------------------------------------------------
-# build_chat_messages -- thinking blocks dropped, not re-wrapped
+# build_chat_messages -- thinking blocks replayed as reasoning_content
 # ---------------------------------------------------------------------------
 
 
-def test_build_chat_messages_drops_thinking_block() -> None:
+def test_build_chat_messages_replays_thinking_as_reasoning_content() -> None:
     blocks = [{"type": "thinking", "thinking": "let me think"}]
     result = build_chat_messages("sys", [Message(role="assistant", content=blocks)])
+    assert result[1]["reasoning_content"] == "let me think"
     assert result[1]["content"] is None
     assert "<think>" not in str(result[1])
 
 
-def test_build_chat_messages_drops_thinking_but_keeps_surrounding_text() -> None:
+def test_build_chat_messages_keeps_reasoning_out_of_the_text_content() -> None:
     blocks = [
         {"type": "thinking", "thinking": "let me think"},
         {"type": "text", "text": "the answer"},
     ]
     result = build_chat_messages("sys", [Message(role="assistant", content=blocks)])
     assert result[1]["content"] == "the answer"
-    assert "let me think" not in result[1]["content"]
+    assert result[1]["reasoning_content"] == "let me think"
+
+
+def test_build_chat_messages_replays_reasoning_alongside_tool_calls() -> None:
+    blocks = [
+        {"type": "thinking", "thinking": "first"},
+        {"type": "thinking", "thinking": "second"},
+        {"type": "tool_use", "id": "call_1", "name": "read_file", "input": {"path": "a"}},
+    ]
+    result = build_chat_messages("sys", [Message(role="assistant", content=blocks)])
+    assert result[1]["reasoning_content"] == "first\n\nsecond"
+    assert len(cast(list[object], result[1]["tool_calls"])) == 1
+
+
+def test_build_chat_messages_omits_reasoning_content_without_thinking() -> None:
+    for blocks in ([{"type": "text", "text": "hi"}], [{"type": "thinking", "thinking": ""}]):
+        result = build_chat_messages("sys", [Message(role="assistant", content=blocks)])
+        assert "reasoning_content" not in result[1], blocks
 
 
 # ---------------------------------------------------------------------------

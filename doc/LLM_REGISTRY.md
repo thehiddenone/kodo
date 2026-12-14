@@ -803,14 +803,16 @@ ignored (the context cache is automatic and prefix-based), and
 `kimi/_retry.py` wires the shared `_provider_retry` core with the `openai.*`
 exception classes.
 
-**Open: reasoning replay.** `kodo/llms/kimi/_convert.py` drops a persisted
-`thinking` block on replay. Moonshot's docs now require the opposite for the
-K3 series: "Return the complete assistant message unchanged in multi-turn
-conversations and tool calls"
-(<https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart>) and "pass
-the complete assistant message returned by the API back in messages ,
-including reasoning_content"
-(<https://platform.kimi.ai/docs/api/models-overview>). Not yet changed.
+*Reasoning replay.* `kodo/llms/kimi/_convert.py` replays a persisted
+`thinking` block as the assistant message's `reasoning_content` (several
+blocks joined with a blank line), as Moonshot requires for the K3 series,
+which "always reasons with Preserved Thinking enabled"
+(<https://platform.kimi.ai/docs/api/models-overview>): "Return the complete
+assistant message unchanged in multi-turn conversations and tool calls"
+(<https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart>). Verified
+live on 2026-12-13: a replayed tool call carrying `reasoning_content` was
+accepted by `kimi-k3.1-pro` and `kimi-k2.7-code`. A replay without it is
+accepted too, so dropping it would fail silently, not with an error.
 
 ### 3a. OpenRouter — a fetched catalog, not a compiled-in tuple
 
