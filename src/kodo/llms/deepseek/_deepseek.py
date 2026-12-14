@@ -37,45 +37,48 @@ _log = logging.getLogger(__name__)
 # already use for Gemini/Qwen.
 _BASE_URL = "https://api.deepseek.com/v1"
 
-# Kōdo's four capability tiers map onto two real DeepSeek model IDs -- V4 Pro
-# covers high/max, V4 Flash covers low/medium (see kodo/server/_config.py's
-# models.cloud.deepseek defaults) -- a plain 2-2 split, unlike Google's
-# asymmetric 3-1 one, since DeepSeek's naming makes the capability gap
-# explicit (Pro is the deep-reasoning flagship, Flash the fast/cheap
-# everyday model) rather than "Flash" itself being the strong SKU.
+# Request shape, per model, read from the DeepSeek catalog
+# (kodo.llms.cloud_catalog.CloudCatalogView; doc/CLOUD_CATALOG.md §7):
 #
-# Reasoning ("thinking") is enabled unconditionally for both models -- see
-# _extra_body_for below -- and *how hard* is session-controlled: the engine
-# passes the session's thinking_level (kodo.llms._cloud_thinking's "deepseek"
-# family) on every call and it goes out as a top-level `reasoning_effort`,
-# where DeepSeek's own OpenAI-format examples place it
-# (https://api-docs.deepseek.com/guides/thinking_mode/).
+# * A model whose catalog `thinking_tiers` (the API's
+#   `effort.supported_levels`) are non-empty gets thinking switched on --
+#   `extra_body={"thinking": {"type": "enabled"}}`, the toggle DeepSeek's
+#   OpenAI-format examples pass in `extra_body` -- and the session's tier,
+#   clamped to that model's tiers by CloudCatalogView.request_tier, as a
+#   top-level `reasoning_effort`
+#   (https://api-docs.deepseek.com/guides/thinking_mode).
+# * A catalogued model with no tiers gets neither field: the server's own
+#   default applies.
+# * A model absent from the catalog gets the thinking shape with the session
+#   tier unclamped.
 #
-# Both registered models accept the identical scale. DeepSeek nominally
-# tolerates "medium"/"xhigh" too, but folds both into "high" server-side, so
-# offering them as separate tiers would be a UI lie: only the three values
-# that map to distinct behavior ("low"/"high"/"max") are offered. Default
-# "high" is DeepSeek's own documented default; before this control existed
-# the effort was fixed per model at pro="max"/flash="high".
-# The vocabulary and its default are the catalog thinking family in
-# kodo/llms/deepseek/_catalog_table.py; each model's own catalog
-# `thinking_tiers` clamps the session tier
-# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
-# that takes no tier gets no effort field at all.
+# `max_tokens` is not sent: DeepSeek's default ("64K in thinking mode (128K
+# with `reasoning_effort` set to `max`)") applies. Sending the catalog's
+# `max_output_tokens` (384K) would let one turn run far longer, and "the total
+# length of input tokens and generated tokens is limited by the model's
+# context length", so a large ceiling would only shrink the room left for the
+# prompt (https://api-docs.deepseek.com/api/create-chat-completion).
+#
+# Usage (doc/CLOUD_CATALOG.md D5): DeepSeek's `prompt_tokens` "equals
+# prompt_cache_hit_tokens + prompt_cache_miss_tokens", and
+# `prompt_tokens_details.cached_tokens` is "Same as `prompt_cache_hit_tokens`",
+# so Usage.input_tokens is prompt_tokens minus the cached count (never below
+# 0) and the cached count is Usage.cache_read_tokens.
+
+_THINKING_ON: dict[str, object] = {"thinking": {"type": "enabled"}}
 
 
-def _extra_body_for(model: str) -> dict[str, object]:
-    """Thinking-mode switch for *model* (DeepSeek's ``extra_body``).
+def _cached_tokens(usage: object) -> int:
+    """The prompt tokens DeepSeek served from its context cache.
 
-    Thinking is on unconditionally for both registered models; *how hard* is
-    the session's tier, sent separately as a top-level ``reasoning_effort``
-    kwarg (the catalog's clamped tier) the way DeepSeek's own OpenAI-format
-    examples place it. ``thinking.type`` stays here in ``extra_body`` because
-    it is not a standard OpenAI Chat Completions parameter -- the same
-    field name/shape Kimi's K2.x models use.
+    Reads ``prompt_tokens_details.cached_tokens``, else DeepSeek's own
+    ``prompt_cache_hit_tokens`` (an extra field the SDK keeps as an attribute).
     """
-    del model  # Both registered models take the identical switch.
-    return {"thinking": {"type": "enabled"}}
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached = getattr(details, "cached_tokens", None) if details is not None else None
+    if not isinstance(cached, int):
+        cached = getattr(usage, "prompt_cache_hit_tokens", None)
+    return cached if isinstance(cached, int) and cached > 0 else 0
 
 
 def _map_finish_reason(reason: str | None) -> str:
@@ -115,7 +118,7 @@ class DeepSeekPlugin(LLMPlugin):
     :mod:`kodo.llms.google._gemini`. DeepSeek reports reasoning text on its
     own ``delta.reasoning_content`` field, the same field name/shape Gemini
     and Qwen use, so the streaming loop is nearly identical -- the one real
-    difference is DeepSeek's request body (see ``_extra_body_for`` above) and
+    difference is DeepSeek's request body (see the request-shape notes above) and
     the absence of Gemini's mandatory per-tool-call ``thought_signature``
     replay requirement (see kodo/llms/deepseek/_convert.py's module
     docstring).
@@ -166,10 +169,11 @@ class DeepSeekPlugin(LLMPlugin):
             tools (list[ToolSpec]): Tools the model may invoke.
             cache_breakpoints (list[int]): Accepted for interface parity;
                 ignored -- DeepSeek's context caching is automatic.
-            thinking_level (str | None): The session's reasoning tier for the
-                ``"deepseek"`` thinking family (``"low"``/``"high"``/
-                ``"max"``), or ``None`` for the family default. Forwarded
-                verbatim as a top-level ``reasoning_effort``.
+            thinking_level (str | None): The session's reasoning tier in the
+                ``deepseek_reasoning_effort`` vocabulary, or ``None`` for the
+                family default. Clamped to the model's catalog tiers and sent
+                as a top-level ``reasoning_effort``; omitted for a catalogued
+                model that takes no tier.
         Yields:
             StreamEvent: Token/reasoning deltas, tool calls, then :class:`TurnEnd`.
         """
@@ -242,6 +246,7 @@ class DeepSeekPlugin(LLMPlugin):
 
         oai_messages = build_chat_messages(system, messages)
         oai_tools = build_openai_tools(tools)
+        tier = self.__catalog.request_tier(model, thinking_level)
 
         tool_ids: dict[int, str] = {}
         tool_names: dict[int, str] = {}
@@ -259,8 +264,8 @@ class DeepSeekPlugin(LLMPlugin):
             model=model,
             messages=oai_messages,
             tools=oai_tools if oai_tools else openai.NOT_GIVEN,
-            reasoning_effort=self.__catalog.request_tier(model, thinking_level) or openai.NOT_GIVEN,
-            extra_body=_extra_body_for(model),
+            reasoning_effort=tier or openai.NOT_GIVEN,
+            extra_body=_THINKING_ON if tier else openai.NOT_GIVEN,
             stream=True,
             stream_options={"include_usage": True},
         )
@@ -270,10 +275,9 @@ class DeepSeekPlugin(LLMPlugin):
                 return
 
             if chunk.usage is not None:
-                input_tokens = chunk.usage.prompt_tokens
+                cache_read_tokens = _cached_tokens(chunk.usage)
+                input_tokens = max(0, chunk.usage.prompt_tokens - cache_read_tokens)
                 output_tokens = chunk.usage.completion_tokens
-                details = chunk.usage.prompt_tokens_details
-                cache_read_tokens = details.cached_tokens if details is not None else 0
 
             if not chunk.choices:
                 continue

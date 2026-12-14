@@ -488,7 +488,7 @@ async def test_deepseek_raw_stream_usage_includes_cache_read_tokens() -> None:
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     usage: Usage = turn_ends[0].usage
-    assert usage.input_tokens == 100
+    assert usage.input_tokens == 80  # prompt_tokens minus the cached ones (doc D5)
     assert usage.output_tokens == 50
     assert usage.cache_write_tokens == 0
     assert usage.cache_read_tokens == 20

@@ -1,4 +1,4 @@
-"""Behavior tests for DeepSeek's live catalog source.
+"""Behavior tests for DeepSeek's live catalog source and the plugin's catalog-driven request shape.
 
 The vendor API is replaced by a local aiohttp server answering with
 responses recorded from ``GET https://api.deepseek.com/models`` and a live
@@ -11,18 +11,23 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import aiohttp
+import openai
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from openai.resources.chat.completions import AsyncCompletions
+from openai.types.chat import ChatCompletionChunk
 
 from kodo.llms import (
     CloudCatalogView,
     CloudModelInfo,
+    Message,
+    TurnEnd,
     get_cloud_tier_default,
 )
 from kodo.llms.cloud_catalog import CloudCatalogStore
@@ -31,6 +36,7 @@ from kodo.llms.deepseek import (
     DISPLAY_ORDER,
     RETIRED_MODELS,
     DeepSeekCatalogSource,
+    DeepSeekPlugin,
 )
 
 _VENDOR = "deepseek"
@@ -50,6 +56,18 @@ _RECORDED_MODELS: dict[str, object] = json.loads(
     '"api_capabilities":{"anthropic_messages":{"system_prompt_update":"leading-only",'
     '"tool_update":"leading-only"}}}]}'
 )
+
+# The final stream chunk's `usage` of a live deepseek-flash call repeated
+# once, recorded 2026-12-13 (the repeat hit DeepSeek's context cache).
+_RECORDED_CACHED_USAGE: dict[str, object] = {
+    "completion_tokens": 32,
+    "prompt_tokens": 1016,
+    "total_tokens": 1048,
+    "completion_tokens_details": {"reasoning_tokens": 18},
+    "prompt_tokens_details": {"cached_tokens": 768},
+    "prompt_cache_hit_tokens": 768,
+    "prompt_cache_miss_tokens": 248,
+}
 
 
 def _recorded_entries() -> list[dict[str, object]]:
@@ -403,6 +421,186 @@ def test_thinking_default_is_the_flagships_api_default() -> None:
     effort = flagship["effort"]
     assert isinstance(effort, dict)
     assert family.default == effort["default_level"]
+
+
+# ---------------------------------------------------------------------------
+# Plugin: request shape per model, and D5 usage
+# ---------------------------------------------------------------------------
+
+
+def _chunk(usage: Mapping[str, object] | None, finish: str | None = "stop") -> ChatCompletionChunk:
+    choices: list[dict[str, object]] = (
+        [{"index": 0, "delta": {"content": "ok"}, "finish_reason": finish}] if finish else []
+    )
+    return ChatCompletionChunk.model_validate(
+        {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": choices,
+            "usage": dict(usage) if usage is not None else None,
+        }
+    )
+
+
+class _Stream:
+    """An async iterator over prepared chunks, standing in for the SDK's stream."""
+
+    def __init__(self, chunks: list[ChatCompletionChunk]) -> None:
+        self.__chunks = list(chunks)
+
+    def __aiter__(self) -> _Stream:
+        return self
+
+    async def __anext__(self) -> ChatCompletionChunk:
+        if not self.__chunks:
+            raise StopAsyncIteration
+        return self.__chunks.pop(0)
+
+
+def _answer_with(
+    monkeypatch: pytest.MonkeyPatch, usage: Mapping[str, object]
+) -> list[dict[str, object]]:
+    """Replace the SDK call: record its kwargs, answer one chunk carrying *usage*."""
+    sent: list[dict[str, object]] = []
+
+    async def create(self: object, *args: object, **kwargs: object) -> _Stream:
+        sent.append(dict(kwargs))
+        return _Stream([_chunk(None), _chunk(usage, finish=None)])
+
+    monkeypatch.setattr(AsyncCompletions, "create", create)
+    return sent
+
+
+async def _turn(view: CloudCatalogView, model: str, level: str | None) -> TurnEnd:
+    plugin = DeepSeekPlugin("test-key", view)
+    events = [
+        e
+        async for e in plugin.stream_query(
+            stream_id="s",
+            model=model,
+            system="sys",
+            messages=[Message(role="user", content="hi")],
+            tools=[],
+            cache_breakpoints=[],
+            thinking_level=level,
+        )
+    ]
+    end = events[-1]
+    assert isinstance(end, TurnEnd)
+    return end
+
+
+def _given(value: object) -> object:
+    return None if value is openai.NOT_GIVEN else value
+
+
+async def test_each_model_gets_thinking_and_its_clamped_tier(
+    api: tuple[_Api, DeepSeekCatalogSource], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, source = api
+    await _write_fetched(source, tmp_path)
+    view = CloudCatalogView(_VENDOR, tmp_path)
+    family = view.thinking_family
+    assert family is not None
+    sent = _answer_with(monkeypatch, _RECORDED_CACHED_USAGE)
+    for model in view.models():
+        for level in (*family.tiers, None):
+            await _turn(view, model.model_id, level)
+            kwargs = sent[-1]
+            assert kwargs["model"] == model.model_id
+            assert kwargs["reasoning_effort"] == view.request_tier(model.model_id, level)
+            assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+            assert "max_tokens" not in kwargs
+
+
+async def test_a_model_that_takes_no_tier_gets_no_thinking_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain = CloudModelInfo(vendor=_VENDOR, model_id="deepseek-plain", name="Plain")
+    CloudCatalogStore(tmp_path).write(_VENDOR, [plain], 1.0)
+    sent = _answer_with(monkeypatch, _RECORDED_CACHED_USAGE)
+    await _turn(CloudCatalogView(_VENDOR, tmp_path), plain.model_id, "max")
+    assert _given(sent[-1].get("reasoning_effort")) is None
+    assert _given(sent[-1].get("extra_body")) is None
+
+
+async def test_a_model_absent_from_the_catalog_gets_the_tier_unclamped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = CloudCatalogView(_VENDOR, tmp_path)
+    family = view.thinking_family
+    assert family is not None
+    sent = _answer_with(monkeypatch, _RECORDED_CACHED_USAGE)
+    for level in family.tiers:
+        await _turn(view, "deepseek-not-listed", level)
+        assert sent[-1]["reasoning_effort"] == level
+        assert sent[-1]["extra_body"] == {"thinking": {"type": "enabled"}}
+
+
+def _int(raw: Mapping[str, object], key: str) -> int:
+    value = raw[key]
+    assert isinstance(value, int)
+    return value
+
+
+async def test_input_tokens_exclude_the_cached_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """doc/CLOUD_CATALOG.md D5: DeepSeek's prompt_tokens already include cache hits."""
+    view = CloudCatalogView(_VENDOR, tmp_path)
+    model = view.models()[0].model_id
+    _answer_with(monkeypatch, _RECORDED_CACHED_USAGE)
+    usage = (await _turn(view, model, None)).usage
+    hits = _int(_RECORDED_CACHED_USAGE, "prompt_cache_hit_tokens")
+    misses = _int(_RECORDED_CACHED_USAGE, "prompt_cache_miss_tokens")
+    assert usage.cache_read_tokens == hits
+    assert usage.input_tokens == misses == _int(_RECORDED_CACHED_USAGE, "prompt_tokens") - hits
+    assert usage.output_tokens == _int(_RECORDED_CACHED_USAGE, "completion_tokens")
+
+
+async def test_cached_tokens_are_billed_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = CloudCatalogView(_VENDOR, tmp_path)
+    info = view.models()[0]
+    assert info.pricing is not None
+    _answer_with(monkeypatch, _RECORDED_CACHED_USAGE)
+    usage = (await _turn(view, info.model_id, None)).usage
+    base = info.pricing.base
+    hits = _int(_RECORDED_CACHED_USAGE, "prompt_cache_hit_tokens")
+    misses = _int(_RECORDED_CACHED_USAGE, "prompt_cache_miss_tokens")
+    output = _int(_RECORDED_CACHED_USAGE, "completion_tokens")
+    billed_once = (misses * base.input + hits * base.cache_read + output * base.output) / 1e6
+    billed_twice = billed_once + hits * base.input / 1e6
+    assert info.pricing.cost(usage) == pytest.approx(billed_once)
+    assert info.pricing.cost(usage) < billed_twice
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        # Only DeepSeek's own hit counter, no prompt_tokens_details.
+        ({"prompt_tokens": 100, "completion_tokens": 1, "total_tokens": 101,
+          "prompt_cache_hit_tokens": 64, "prompt_cache_miss_tokens": 36}, (36, 64)),
+        # No cache information at all.
+        ({"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9}, (8, 0)),
+        # A cached count above the prompt never makes the input negative.
+        ({"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11,
+          "prompt_tokens_details": {"cached_tokens": 64}}, (0, 64)),
+    ],
+)  # fmt: skip
+async def test_usage_variants_keep_input_uncached(
+    usage: dict[str, object],
+    expected: tuple[int, int],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    view = CloudCatalogView(_VENDOR, tmp_path)
+    _answer_with(monkeypatch, usage)
+    result = (await _turn(view, view.models()[0].model_id, None)).usage
+    assert (result.input_tokens, result.cache_read_tokens) == expected
 
 
 def test_live_source_needs_a_key() -> None:
