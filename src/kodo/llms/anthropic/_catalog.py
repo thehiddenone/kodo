@@ -28,13 +28,25 @@ response (below). Decisions:
 
 Per-model facts taken from the API: ``display_name`` → name, ``created_at``
 → created, ``max_input_tokens`` → context window, ``max_tokens`` → output
-ceiling, and the request shape as hint ``thinking_mode``: ``"adaptive"``
-when ``capabilities.thinking.types.adaptive`` is supported (preferred: budget
-thinking is deprecated on the 4.6 models that accept both), else
-``"enabled"`` when ``types.enabled`` is (``budget_tokens``), else ``"none"``.
+ceiling, and the request shape as hint ``thinking_mode``: ``"enabled"``
+(``budget_tokens``) when ``capabilities.thinking.types.enabled`` is supported,
+else ``"adaptive"`` when ``types.adaptive`` is, else ``"none"``.
+
+Budget thinking wins on a model that accepts both (Opus 4.6 and Sonnet 4.6),
+although Anthropic deprecates it there: on those two models adaptive thinking
+turns on interleaved thinking and returns summarized (non-empty) thinking
+text, so one response can carry several signed thinking blocks, while the
+engine stores one thinking block per assistant turn (the joined text plus the
+last signature) — a replay Anthropic rejects. Budget thinking without the
+interleaved-thinking beta returns a single thinking block, the shape Kōdo sent
+those models before the live catalog. When Anthropic stops accepting
+``types.enabled`` there, the same rule moves them to adaptive.
+
 An adaptive model's ``thinking_tiers`` are the ``capabilities.effort`` levels
-it supports (none when ``effort`` is unsupported); an ``"enabled"`` model's are
-filled by :meth:`AnthropicCatalogSource.enrich` from the plugin's budget tiers.
+it supports, in :data:`~._catalog_table.THINKING_FAMILY` order and only those
+the family knows (none when ``effort`` is unsupported); an ``"enabled"``
+model's are filled by :meth:`AnthropicCatalogSource.enrich` from the plugin's
+budget tiers.
 
 Display order, flagship first: by line (:data:`~._catalog_table.LINE_ORDER`,
 unknown lines and ``null`` last), then newest ``created_at`` first.
@@ -110,14 +122,14 @@ def _unix_seconds(raw: object) -> int:
 def _request_shape(capabilities: Mapping[str, object]) -> tuple[str, tuple[str, ...]]:
     """The ``thinking_mode`` hint and the effort tiers a model's capabilities allow."""
     types = _obj(_obj(capabilities.get("thinking")).get("types"))
+    if _supported(types.get(_ENABLED)):
+        return _ENABLED, ()
     if _supported(types.get(_ADAPTIVE)):
         effort = _obj(capabilities.get("effort"))
         if effort.get("supported") is not True:
             return _ADAPTIVE, ()
-        tiers = tuple(level for level, value in effort.items() if _supported(value))
+        tiers = tuple(level for level in THINKING_FAMILY.tiers if _supported(effort.get(level)))
         return _ADAPTIVE, tiers
-    if _supported(types.get(_ENABLED)):
-        return _ENABLED, ()
     return _NO_THINKING, ()
 
 
@@ -243,8 +255,8 @@ class AnthropicCatalogSource(CloudCatalogSource):
     def enrich(self, model: CloudModelInfo) -> CloudModelInfo:
         """Fill what the API left empty: price, blurb, budget tiers, default tier, description.
 
-        API values always win; no table value overrides one. An
-        extended-thinking-only model (hint ``thinking_mode: "enabled"``) gets
+        API values always win; no table value overrides one. A budget-thinking
+        model (hint ``thinking_mode: "enabled"``) gets
         :data:`~._catalog_table.BUDGET_THINKING_TIERS`, since its tiers are
         Kōdo's ``budget_tokens`` sizes, not an API fact. The description, which
         the API has no field for, is the vendor name plus the display name.

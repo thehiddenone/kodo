@@ -138,12 +138,18 @@ same response. No id patterns are involved:
 
 From the API: `display_name` → `name`, `max_input_tokens` →
 `context_window`, `max_tokens` → `max_output_tokens`, `created_at` →
-`created`, and the request shape as hint `thinking_mode` — `"adaptive"`
-when `capabilities.thinking.types.adaptive` is supported (Opus/Sonnet 4.6
-accept both shapes and get adaptive, since budget thinking is deprecated
-there), else `"enabled"` (`budget_tokens`), else `"none"`. An adaptive
-model's `thinking_tiers` are the `capabilities.effort` levels it supports
-(Opus/Sonnet 4.6 lack `xhigh`, so the session tier clamps to `high`).
+`created`, and the request shape as hint `thinking_mode` — `"enabled"`
+(`budget_tokens`) when `capabilities.thinking.types.enabled` is supported,
+else `"adaptive"`, else `"none"`. Opus/Sonnet 4.6 accept both shapes and get
+budget thinking, although Anthropic deprecates it there: adaptive thinking on
+those two turns on interleaved thinking with summarized (non-empty) thinking
+text, so one response can hold several signed thinking blocks, and the engine
+replays one block per assistant turn (joined text, last signature), which
+Anthropic rejects. Budget thinking without the interleaved beta returns one
+block, as Kōdo sent before the live catalog; once the API stops listing
+`types.enabled` for them they move to adaptive by the same rule. An adaptive
+model's `thinking_tiers` are the `capabilities.effort` levels it supports, in
+the family's order and vocabulary (a level the family lacks is dropped).
 Order is flagship first: by line (`LINE_ORDER`: fable, mythos, opus, sonnet,
 haiku; unknown lines last), newest first within a line.
 
@@ -2286,7 +2292,7 @@ payload unconditionally rather than derived from an installed-model registry.
 
 | vendor | family | tiers | default | request shape |
 | --- | --- | --- | --- | --- |
-| `anthropic` | `anthropic_effort` | low, medium, high, xhigh, max | `high` | `output_config.effort` (adaptive models, tiers from the Models API's `capabilities.effort`) **or** `thinking.budget_tokens` (extended-thinking-only models) |
+| `anthropic` | `anthropic_effort` | low, medium, high, xhigh, max | `high` | `output_config.effort` (adaptive models, tiers from the Models API's `capabilities.effort`) **or** `thinking.budget_tokens` (models that accept budget thinking, Opus/Sonnet 4.6 included) |
 | `openai` | `openai_reasoning_effort` | low, medium, high, xhigh, max | `medium` | Responses API `reasoning.effort` |
 | `meta` | `meta_reasoning_effort` | minimal, low, medium, high, xhigh | `medium` | Responses API `reasoning.effort` |
 | `google` | `google_thinking_level` | minimal, low, medium, high | `medium` | Chat Completions `reasoning_effort` (Google maps it onto Gemini's thinking levels) |

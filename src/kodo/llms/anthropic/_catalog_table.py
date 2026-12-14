@@ -5,7 +5,7 @@ line, release date, context window, output ceiling, lifecycle and the
 thinking/effort shapes it accepts. Everything here is what that response
 lacks: prices, the "when to pick this" blurbs, each model's default effort,
 the per-tier default-model preferences, the picker order of model lines, and
-the tiers Kōdo maps onto ``budget_tokens`` for extended-thinking-only models.
+the tiers Kōdo maps onto ``budget_tokens`` for budget-thinking models.
 
 Every table carries a ``# source: <URL>, <YYYY-MM-DD>`` comment naming the
 vendor page all of its figures came from; a Kōdo policy (no vendor fact
@@ -69,10 +69,10 @@ THINKING_FAMILY = CloudThinkingFamily(
     default="high",
 )
 
-#: The tiers an extended-thinking-only model (hint ``thinking_mode:
+#: The tiers a budget-thinking model (hint ``thinking_mode:
 #: "enabled"``) accepts: the whole vocabulary, since the Claude plugin maps every
 #: tier to a ``budget_tokens`` size of its own (``kodo.llms.anthropic._claude``);
-#: the API reports no effort levels for these models.
+#: their API effort levels, if any, are not what the plugin sends.
 # source: Kōdo policy (the plugin's budget table), no vendor fact, 2026-12-13
 BUDGET_THINKING_TIERS: tuple[str, ...] = THINKING_FAMILY.tiers
 
@@ -220,8 +220,8 @@ def thinking_default_for(model_id: str, tiers: tuple[str, ...]) -> str:
     """The default tier of *model_id*, given the tiers it accepts.
 
     The API default where Anthropic documents one (``medium`` on Opus 5.5 and
-    Haiku 5.5, ``high`` on every other model with effort); for an
-    extended-thinking-only model, which has no API default, the family default.
+    Haiku 5.5, ``high`` on every other model with effort); for a
+    budget-thinking model, the family default.
     Clamped into *tiers* by the catalog's own rule.
 
     Args:

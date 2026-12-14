@@ -213,8 +213,9 @@ async def test_fetch_reads_name_limits_and_request_shape_from_the_api() -> None:
     for model in await _fetch_recorded():
         entry = entries[model.model_id]
         types = _thinking_types(entry)
+        # Budget thinking wins where both are accepted (the 4.6 models).
         expected_mode = (
-            "adaptive" if types["adaptive"] else "enabled" if types["enabled"] else "none"
+            "enabled" if types["enabled"] else "adaptive" if types["adaptive"] else "none"
         )
         assert model.name == entry["display_name"]
         assert model.context_window == entry["max_input_tokens"]
@@ -263,6 +264,38 @@ async def test_an_unknown_lifecycle_value_stays_visible() -> None:
     entry["lifecycle"] = "legacy"
     models = {m.model_id: m for m in await _fetch(_ModelsApi(pages))}
     assert not models[str(entry["id"])].deprecated
+
+
+async def test_a_model_accepting_both_thinking_shapes_gets_budget_thinking() -> None:
+    both = [
+        e
+        for e in _recorded_entries()
+        if _thinking_types(e)["enabled"] and _thinking_types(e)["adaptive"]
+    ]
+    assert both, "premise: the recording has a model that accepts both thinking shapes"
+    models = {m.model_id: m for m in await _fetch_recorded()}
+    for entry in both:
+        model = models[str(entry["id"])]
+        assert model.hints == {"thinking_mode": "enabled"}, model.model_id
+        assert model.thinking_tiers == ()
+
+
+async def test_effort_tiers_follow_the_family_order_and_vocabulary() -> None:
+    pages = copy.deepcopy(_recorded_pages())
+    entry = next(
+        e
+        for page in pages
+        for e in _entries_of(page)
+        if not _thinking_types(e)["enabled"] and _supported_efforts(e)
+    )
+    capabilities = _obj(entry["capabilities"])
+    effort = _obj(capabilities["effort"])
+    reordered: dict[str, object] = {"supported": True, "minimal": {"supported": True}}
+    reordered.update({level: effort[level] for level in reversed(_supported_efforts(entry))})
+    capabilities["effort"] = reordered
+    models = {m.model_id: m for m in await _fetch(_ModelsApi(pages))}
+    assert models[str(entry["id"])].thinking_tiers == _supported_efforts(entry)
+    assert "minimal" not in models[str(entry["id"])].thinking_tiers
 
 
 class _EndlessModelsApi:

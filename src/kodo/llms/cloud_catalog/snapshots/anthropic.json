@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "vendor": "anthropic",
-  "generated_at": 1797225591.023042,
+  "generated_at": 1797227109.189183,
   "fetched_at": null,
   "models": [
     {
@@ -174,15 +174,10 @@
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "pricing": null,
-      "thinking_tiers": [
-        "low",
-        "medium",
-        "high",
-        "max"
-      ],
+      "thinking_tiers": [],
       "thinking_default": "",
       "hints": {
-        "thinking_mode": "adaptive"
+        "thinking_mode": "enabled"
       },
       "created": 1770163200,
       "deprecated": false
@@ -259,15 +254,10 @@
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "pricing": null,
-      "thinking_tiers": [
-        "low",
-        "medium",
-        "high",
-        "max"
-      ],
+      "thinking_tiers": [],
       "thinking_default": "",
       "hints": {
-        "thinking_mode": "adaptive"
+        "thinking_mode": "enabled"
       },
       "created": 1771286400,
       "deprecated": false
