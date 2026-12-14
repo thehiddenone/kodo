@@ -39,31 +39,55 @@ __all__ = ["GPTPlugin"]
 
 _log = logging.getLogger(__name__)
 
-# Reasoning effort is session-controlled, not model-fixed: the engine passes
-# the session's thinking_level (kodo.llms._cloud_thinking's "openai" family)
-# on every call and it lands verbatim in the Responses API's
+# Request shape (doc/CLOUD_CATALOG.md §7). Reasoning effort is
+# session-controlled: the engine passes the session's thinking_level (the
+# "openai_reasoning_effort" family in _catalog_table.py) and the catalog view
+# clamps it to the model's own `thinking_tiers`
+# (CloudCatalogView.request_tier) before it lands in the Responses API's
 # `reasoning.effort` (https://developers.openai.com/api/docs/guides/reasoning).
 # The tier slugs are that parameter's own vocabulary, so no translation table
-# is needed -- only validation, since an unrecognised value would 400.
+# is needed; a model whose catalog entry lists no tiers gets no effort field
+# at all, and a model absent from the catalog gets the session tier as is.
 #
-# The API's full documented set also includes "none" and "minimal"; kodo
-# offers neither (there is no non-reasoning tier -- doc/LLM_REGISTRY.md
-# §4.5a), and the GPT-5.6 generation does not list "minimal" among its
-# supported values at all. Default "medium" is GPT-5.6's own documented
-# default; before this control existed each model carried one fixed effort
-# (luna="minimal", terra="medium", sol="high"), which the session-wide tier
-# replaces -- the same tier now applies whichever capability tier resolved
-# the model.
-# The vocabulary and its default are the catalog thinking family in
-# kodo/llms/openai/_catalog_table.py; each model's own catalog
-# `thinking_tiers` clamps the session tier
-# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
-# that takes no tier gets no effort field at all.
+# OpenAI models need no vendor-private hints today: every drivable model
+# takes the same Responses request. `max_output_tokens` is not sent: omitting
+# it lets a model use its whole output ceiling, which is exactly what the
+# catalog's `max_output_tokens` records, so sending it could only add a
+# rejection when a table value goes stale.
 
 
 def _reasoning_param(tier: str) -> dict[str, object]:
     """The Responses API ``reasoning`` field for a (clamped) tier; ``""`` sends no effort."""
     return {"effort": tier, "summary": "auto"} if tier else {"summary": "auto"}
+
+
+def _usage_from(response: Response, model: str) -> Usage:
+    """Kōdo's :class:`Usage` for a finished Response (doc/CLOUD_CATALOG.md D5).
+
+    OpenAI's ``usage.input_tokens`` is the whole prompt: it already contains
+    ``input_tokens_details.cached_tokens`` (cache reads) and
+    ``input_tokens_details.cache_write_tokens`` (cache writes) -- the three do
+    not overlap (https://developers.openai.com/api/docs/guides/prompt-caching:
+    "1,000 input tokens are ordinary input: ``12000 - 4000 - 7000``").
+    ``Usage.input_tokens`` is uncached input, so both are subtracted (never
+    below zero); otherwise cached tokens would be billed at the full input
+    rate *and* again at the cache rate.
+    """
+    raw = response.usage
+    if raw is None:
+        return Usage(
+            input_tokens=0, output_tokens=0, cache_write_tokens=0, cache_read_tokens=0, model=model
+        )
+    details = raw.input_tokens_details
+    cache_read = int(getattr(details, "cached_tokens", 0) or 0)
+    cache_write = int(getattr(details, "cache_write_tokens", 0) or 0)
+    return Usage(
+        input_tokens=max(0, raw.input_tokens - cache_read - cache_write),
+        output_tokens=raw.output_tokens,
+        cache_write_tokens=cache_write,
+        cache_read_tokens=cache_read,
+        model=model,
+    )
 
 
 def _map_stop_reason(response: Response, made_tool_call: bool) -> str:
@@ -138,7 +162,8 @@ class GPTPlugin(LLMPlugin):
             thinking_level (str | None): The session's reasoning tier for the
                 ``"openai"`` thinking family (``"low"``/``"medium"``/
                 ``"high"``/``"xhigh"``/``"max"``), or ``None`` for the family
-                default. Forwarded verbatim as ``reasoning.effort``.
+                default. Sent as ``reasoning.effort``, clamped to the tiers
+                the model's catalog entry lists.
 
         Yields:
             StreamEvent: Token/reasoning deltas, tool calls, then :class:`TurnEnd`.
@@ -269,14 +294,7 @@ class GPTPlugin(LLMPlugin):
 
             if not cancel_event.is_set():
                 final = await stream.get_final_response()
-                raw_usage = final.usage
-                usage = Usage(
-                    input_tokens=raw_usage.input_tokens if raw_usage else 0,
-                    output_tokens=raw_usage.output_tokens if raw_usage else 0,
-                    cache_write_tokens=0,
-                    cache_read_tokens=(
-                        raw_usage.input_tokens_details.cached_tokens if raw_usage else 0
-                    ),
-                    model=model,
+                yield TurnEnd(
+                    usage=_usage_from(final, model),
+                    stop_reason=_map_stop_reason(final, made_tool_call),
                 )
-                yield TurnEnd(usage=usage, stop_reason=_map_stop_reason(final, made_tool_call))

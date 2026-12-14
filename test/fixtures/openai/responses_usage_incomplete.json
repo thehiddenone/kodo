@@ -1,0 +1,24 @@
+{
+ "_recorded": "POST /v1/responses, model gpt-6.3-astra, reasoning.effort max, max_output_tokens 16, 2026-12-13; only status and usage kept",
+ "model": "gpt-6.3-astra",
+ "status": "incomplete",
+ "incomplete_details": {
+  "reason": "max_output_tokens"
+ },
+ "usage": {
+  "input_tokens": 550,
+  "input_tokens_details": {
+   "cache_write_tokens": 0,
+   "cached_tokens": 0,
+   "cache_write_tokens_details": {
+    "ttl_12h_tokens": 0,
+    "ttl_30m_tokens": 0
+   }
+  },
+  "output_tokens": 16,
+  "output_tokens_details": {
+   "reasoning_tokens": 16
+  },
+  "total_tokens": 566
+ }
+}
