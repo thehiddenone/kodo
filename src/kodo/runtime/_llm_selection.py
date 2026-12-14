@@ -100,12 +100,38 @@ def resolve_cloud_tier_model(
     return default or stored
 
 
+def _uniform_pick_usable(vendor: str, model_id: str, kodo_dir: Path) -> bool:
+    """Whether the "one model for all" pick may run (doc/CLOUD_CATALOG.md §10, D2).
+
+    Always for a vendor without a Kōdo catalog. For a catalog vendor only when
+    its catalog holds the id (deprecated included), or the catalog is empty;
+    otherwise the miss is logged once per process as a ``WARNING`` and the
+    caller resolves the tier as if the shortcut were off.
+    """
+    if vendor not in CATALOG_VENDORS or get_cloud_entry(vendor, model_id, kodo_dir) is not None:
+        return True
+    if not get_cloud_tier_default(vendor, "medium", kodo_dir):
+        return True
+    if (vendor, "all", model_id) not in _warned_missing_picks:
+        _warned_missing_picks.add((vendor, "all", model_id))
+        _log.warning(
+            "The %s one-model-for-all pick %r is not in the %s catalog; "
+            "using each effort tier's model instead",
+            vendor,
+            model_id,
+            vendor,
+        )
+    return False
+
+
 def resolve_model_key(settings: Mapping[str, object], capability: str, kodo_dir: Path) -> str:
     """The registry model key *settings* select for *capability*.
 
     In ``local`` mode every capability maps to the single selected local
     model. Otherwise OpenRouter's Auto mode wins, then the vendor's "use one
-    model for all effort levels" shortcut. A cloud-catalog vendor then runs
+    model for all effort levels" shortcut — for a cloud-catalog vendor only
+    while its catalog holds that model (else a once-per-process ``WARNING``
+    and the tier resolution below). A cloud-catalog vendor then runs
     the stored pick for the capability when its catalog holds it, else the
     tier's default (:func:`resolve_cloud_tier_model`). OpenRouter and Bedrock
     fall back through the other tiers (``medium`` first). A bare capability
@@ -134,7 +160,7 @@ def resolve_model_key(settings: Mapping[str, object], capability: str, kodo_dir:
     uniform_vendor = _dict(_dict(models_map.get("cloud_uniform", {})).get(vendor, {}))
     if uniform_vendor.get("enabled"):
         uniform_model_id = uniform_vendor.get("model_id")
-        if uniform_model_id:
+        if uniform_model_id and _uniform_pick_usable(vendor, str(uniform_model_id), kodo_dir):
             return str(uniform_model_id)
     vendor_map = _dict(_dict(models_map.get("cloud", {})).get(vendor, {}))
     if vendor in CATALOG_VENDORS:

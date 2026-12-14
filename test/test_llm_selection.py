@@ -123,6 +123,33 @@ def test_a_stored_pick_missing_from_the_catalog_falls_back_with_a_warning(
     assert vendor in message and "high" in message and missing in message
 
 
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+def test_a_uniform_pick_missing_from_the_catalog_falls_back_with_a_warning(
+    vendor: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    missing = f"retired-uniform-{vendor}-{tmp_path.name}"
+    kept = get_cloud_registry(tmp_path)[vendor][-1].model_id
+    settings = _cloud_settings(active_cloud_vendor=vendor)
+    settings["models"]["cloud_uniform"][vendor] = {"enabled": True, "model_id": missing}  # type: ignore[index]
+    settings["models"]["cloud"][vendor] = {"low": kept}  # type: ignore[index]
+    with caplog.at_level(logging.WARNING):
+        assert resolve_model_key(settings, "low", tmp_path) == kept
+        assert resolve_model_key(settings, "high", tmp_path) == get_cloud_tier_default(
+            vendor, "high", tmp_path
+        )
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert vendor in warnings[0] and missing in warnings[0]
+
+
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+def test_a_uniform_pick_in_the_catalog_runs_every_tier(vendor: str, tmp_path: Path) -> None:
+    pick = get_cloud_registry(tmp_path)[vendor][-1].model_id
+    settings = _cloud_settings(active_cloud_vendor=vendor)
+    settings["models"]["cloud_uniform"][vendor] = {"enabled": True, "model_id": pick}  # type: ignore[index]
+    assert {resolve_model_key(settings, tier, tmp_path) for tier in CLOUD_TIERS} == {pick}
+
+
 def test_a_deprecated_stored_pick_keeps_working(tmp_path: Path) -> None:
     vendor = CATALOG_VENDORS[0]
     models = [

@@ -363,6 +363,12 @@ behavior unless the design said otherwise.
   fallback.
 * The missing-pick `WARNING` is logged once per (vendor, tier, id) per
   process; resolution runs on every dispatch.
+* The "one model for all" pick (`models.cloud_uniform.<vendor>.model_id`)
+  follows D2 too: for a catalog vendor it runs only while the catalog holds
+  it (deprecated included, or the catalog is empty). Otherwise a `WARNING`
+  is logged once per (vendor, id) and each tier resolves as if the shortcut
+  were off — its stored pick, else its default — so the per-tier picks the
+  user kept are honoured before the defaults.
 * `resolve_model_key(settings, capability, kodo_dir)` gained the directory; the
   catalog-vendor half is public as `resolve_cloud_tier_model`, which the
   change element also uses: a cloud card's tier row shows the model the tier
