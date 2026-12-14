@@ -30,6 +30,7 @@ from kodo.llms._interface import (
     TurnEnd,
     Usage,
 )
+from kodo.llms.cloud_catalog import CloudCatalogView
 
 from ._convert import build_input_items, build_tool_defs
 from ._retry import with_retry_iter
@@ -53,24 +54,16 @@ _log = logging.getLogger(__name__)
 # (luna="minimal", terra="medium", sol="high"), which the session-wide tier
 # replaces -- the same tier now applies whichever capability tier resolved
 # the model.
-_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
-_DEFAULT_REASONING_EFFORT = "medium"
+# The vocabulary and its default are the catalog thinking family in
+# kodo/llms/openai/_catalog_table.py; each model's own catalog
+# `thinking_tiers` clamps the session tier
+# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
+# that takes no tier gets no effort field at all.
 
 
-def _reasoning_effort_for(thinking_level: str | None) -> str:
-    """Responses API ``reasoning.effort`` for this request's thinking tier.
-
-    Args:
-        thinking_level (str | None): Session tier slug, or ``None``. Anything
-            outside :data:`_REASONING_EFFORTS` falls back to the family
-            default rather than being forwarded to the API.
-
-    Returns:
-        str: A valid ``reasoning.effort`` value.
-    """
-    if thinking_level in _REASONING_EFFORTS:
-        return str(thinking_level)
-    return _DEFAULT_REASONING_EFFORT
+def _reasoning_param(tier: str) -> dict[str, object]:
+    """The Responses API ``reasoning`` field for a (clamped) tier; ``""`` sends no effort."""
+    return {"effort": tier, "summary": "auto"} if tier else {"summary": "auto"}
 
 
 def _map_stop_reason(response: Response, made_tool_call: bool) -> str:
@@ -98,16 +91,19 @@ class GPTPlugin(LLMPlugin):
     """
 
     __client: openai.AsyncOpenAI
+    __catalog: CloudCatalogView
     __cancel_events: dict[str, asyncio.Event]
 
-    def __init__(self, api_key: str) -> None:
-        """Initialise with an OpenAI API key.
+    def __init__(self, api_key: str, catalog: CloudCatalogView) -> None:
+        """Initialise with an OpenAI API key and the OpenAI catalog.
 
         Args:
             api_key (str): OpenAI API key (not written to disk per NFR-06).
+            catalog (CloudCatalogView): The OpenAI model catalog.
         """
         # max_retries=0: kodo.llms._provider_retry/_gateway own retry/backoff.
         self.__client = openai.AsyncOpenAI(api_key=api_key, max_retries=0)
+        self.__catalog = catalog
         self.__cancel_events = {}
 
     @property
@@ -116,7 +112,7 @@ class GPTPlugin(LLMPlugin):
 
     @property
     def supported_models(self) -> list[str]:
-        return ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]
+        return [m.model_id for m in self.__catalog.models()]
 
     def stream_query(
         self,
@@ -228,7 +224,7 @@ class GPTPlugin(LLMPlugin):
             model=model,
             instructions=system,
             input=input_items,
-            reasoning={"effort": _reasoning_effort_for(thinking_level), "summary": "auto"},
+            reasoning=_reasoning_param(self.__catalog.request_tier(model, thinking_level)),
             # kodo resends full conversation history every turn (like the
             # Anthropic plugin) and never uses previous_response_id chaining,
             # so there is no reason to let OpenAI retain this response

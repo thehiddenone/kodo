@@ -30,6 +30,7 @@ from kodo.llms._interface import (
     TurnEnd,
     Usage,
 )
+from kodo.llms.cloud_catalog import CloudCatalogView
 
 from ._convert import build_input_items, build_tool_defs
 from ._retry import with_retry_iter
@@ -57,24 +58,11 @@ _BASE_URL = "https://api.meta.ai/v1"
 # default value -- omitting the parameter leaves the model to pick its own
 # depth -- so the family default stays "medium", the fixed value this plugin
 # sent on every call before the control existed.
-_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
-_DEFAULT_REASONING_EFFORT = "medium"
-
-
-def _reasoning_effort_for(thinking_level: str | None) -> str:
-    """Responses API ``reasoning.effort`` for this request's thinking tier.
-
-    Args:
-        thinking_level (str | None): Session tier slug, or ``None``. Anything
-            outside :data:`_REASONING_EFFORTS` falls back to the family
-            default rather than being forwarded to the API.
-
-    Returns:
-        str: A valid ``reasoning.effort`` value.
-    """
-    if thinking_level in _REASONING_EFFORTS:
-        return str(thinking_level)
-    return _DEFAULT_REASONING_EFFORT
+# The vocabulary and its default are the catalog thinking family in
+# kodo/llms/meta/_catalog_table.py; each model's own catalog
+# `thinking_tiers` clamps the session tier
+# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
+# that takes no tier gets no effort field at all.
 
 
 # The suffix Meta's Model API model id gets when the account-level
@@ -82,6 +70,11 @@ def _reasoning_effort_for(thinking_level: str | None) -> str:
 # threaded in via MusePlugin's constructor) -- see kodo/llms/meta/_catalog_table.py's PRICES
 # for the discounted pricing row it selects.
 _CONTRIBUTOR_SUFFIX = "-contributor"
+
+
+def _reasoning_param(tier: str) -> dict[str, object]:
+    """The Responses API ``reasoning`` field for a (clamped) tier; ``""`` sends no effort."""
+    return {"effort": tier, "summary": "auto"} if tier else {"summary": "auto"}
 
 
 def _map_stop_reason(response: Response, made_tool_call: bool) -> str:
@@ -121,19 +114,24 @@ class MusePlugin(LLMPlugin):
     """
 
     __client: openai.AsyncOpenAI
+    __catalog: CloudCatalogView
     __contributor: bool
     __cancel_events: dict[str, asyncio.Event]
 
-    def __init__(self, api_key: str, *, contributor: bool = False) -> None:
-        """Initialise with a Meta Model API key.
+    def __init__(
+        self, api_key: str, catalog: CloudCatalogView, *, contributor: bool = False
+    ) -> None:
+        """Initialise with a Meta Model API key and the Meta catalog.
 
         Args:
             api_key (str): Meta Model API key (not written to disk per NFR-06).
+            catalog (CloudCatalogView): The Meta model catalog.
             contributor (bool): Whether the account-level "contributor" tier
                 is active -- see the class docstring.
         """
         # max_retries=0: kodo.llms._provider_retry/_gateway own retry/backoff.
         self.__client = openai.AsyncOpenAI(api_key=api_key, base_url=_BASE_URL, max_retries=0)
+        self.__catalog = catalog
         self.__contributor = contributor
         self.__cancel_events = {}
 
@@ -143,7 +141,7 @@ class MusePlugin(LLMPlugin):
 
     @property
     def supported_models(self) -> list[str]:
-        return ["muse-spark-1.2"]
+        return [m.model_id for m in self.__catalog.models()]
 
     def stream_query(
         self,
@@ -258,7 +256,8 @@ class MusePlugin(LLMPlugin):
             model=api_model,
             instructions=system,
             input=input_items,
-            reasoning={"effort": _reasoning_effort_for(thinking_level), "summary": "auto"},
+            # The bare id (not api_model) is the catalog key.
+            reasoning=_reasoning_param(self.__catalog.request_tier(model, thinking_level)),
             # kodo resends full conversation history every turn (like the
             # Anthropic and OpenAI plugins) and never uses
             # previous_response_id chaining, so there is no reason to let

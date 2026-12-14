@@ -1,8 +1,8 @@
 """Tests for ``kodo.llms.anthropic._claude`` -- the Claude LLM plugin.
 
 Covers:
-* :func:`_thinking_param`/:func:`_effort_param`/:func:`_max_tokens_for` --
-  how one session thinking tier lands in each of the two request shapes.
+* How one session thinking tier lands in each of the two request shapes,
+  chosen per model by the Anthropic catalog's ``thinking_mode`` hint.
 * :class:`ClaudePlugin` properties (``name``, ``supported_models``).
 * :meth:`ClaudePlugin.cancel` sets the cancel event.
 * :meth:`ClaudePlugin.stream_query` delegates to the internal stream.
@@ -12,12 +12,14 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from anthropic.resources.messages import AsyncMessages
 
-from kodo.llms._cloud_thinking import cloud_thinking_default_tier, cloud_thinking_tiers
+from kodo.llms import CloudCatalogView, CloudModelInfo, Message
 from kodo.llms._interface import (
     ThinkingDelta,
     ThinkingSignature,
@@ -27,59 +29,54 @@ from kodo.llms._interface import (
     Usage,
 )
 from kodo.llms.anthropic._claude import (
-    _ADAPTIVE_THINKING_MODELS,
-    _DEFAULT_EFFORT,
     _DEFAULT_MAX_TOKENS,
     _THINKING_BUDGET_TOKENS,
     ClaudePlugin,
-    _effort_param,
-    _max_tokens_for,
-    _resolve_tier,
-    _thinking_param,
 )
+from kodo.llms.cloud_catalog import CloudCatalogStore
 
-_MANUAL_MODEL = "claude-haiku-4-5-20251001"
-
-# ---------------------------------------------------------------------------
-# _thinking_param -- pure
-# ---------------------------------------------------------------------------
+_CATALOG = CloudCatalogView("anthropic", Path("/nonexistent-kodo-dir"))
 
 
-def test_thinking_param_adaptive_model() -> None:
-    """Models in _ADAPTIVE_THINKING_MODELS get {\"type\": \"adaptive\"} at every tier."""
-    for model in _ADAPTIVE_THINKING_MODELS:
-        for tier in _THINKING_BUDGET_TOKENS:
-            assert _thinking_param(model, tier) == {"type": "adaptive"}
+class _Captured(Exception):
+    def __init__(self, kwargs: dict[str, Any]) -> None:
+        super().__init__("captured")
+        self.kwargs = kwargs
 
 
-def test_thinking_param_non_adaptive_model() -> None:
-    """Non-adaptive models get {\"type\": \"enabled\", \"budget_tokens\": ...}."""
-    result = _thinking_param("claude-3-5-sonnet-20241022", "medium")
-    assert result == {"type": "enabled", "budget_tokens": 4096}
+def _recorder(*args: object, **kwargs: Any) -> object:
+    raise _Captured(dict(kwargs))
 
 
-def test_thinking_param_opus_4_7() -> None:
-    """claude-opus-4-7 is adaptive (in the newer tier)."""
-    result = _thinking_param("claude-opus-4-7", _DEFAULT_EFFORT)
-    assert result == {"type": "adaptive"}
+async def _request(
+    kodo_dir: Path, model: str, level: str | None, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """The keyword arguments the plugin hands the SDK's ``messages.stream``."""
+    monkeypatch.setattr(AsyncMessages, "stream", _recorder)
+    plugin = ClaudePlugin("test-key", CloudCatalogView("anthropic", kodo_dir))
+    stream = plugin.stream_query(
+        stream_id="s",
+        model=model,
+        system="sys",
+        messages=[Message(role="user", content="hi")],
+        tools=[],
+        cache_breakpoints=[],
+        thinking_level=level,
+    )
+    with pytest.raises(_Captured) as captured:
+        async for _ in stream:
+            pass
+    return captured.value.kwargs
 
 
-def test_thinking_param_opus_4_8() -> None:
-    """claude-opus-4-8 is adaptive."""
-    result = _thinking_param("claude-opus-4-8", _DEFAULT_EFFORT)
-    assert result == {"type": "adaptive"}
+def _models_in_mode(mode: str) -> list[str]:
+    return [m.model_id for m in _CATALOG.models() if m.hints.get("thinking_mode") == mode]
 
 
-def test_thinking_param_opus_5() -> None:
-    """claude-opus-5 is adaptive."""
-    result = _thinking_param("claude-opus-5", _DEFAULT_EFFORT)
-    assert result == {"type": "adaptive"}
-
-
-def test_thinking_param_sonnet_5() -> None:
-    """claude-sonnet-5 is adaptive."""
-    result = _thinking_param("claude-sonnet-5", _DEFAULT_EFFORT)
-    assert result == {"type": "adaptive"}
+def _family_tiers() -> tuple[str, ...]:
+    family = _CATALOG.thinking_family
+    assert family is not None
+    return family.tiers
 
 
 # ---------------------------------------------------------------------------
@@ -87,68 +84,127 @@ def test_thinking_param_sonnet_5() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_tier_accepts_every_registered_family_tier() -> None:
-    """Spec-driven: the tiers the server advertises are the ones honored here.
-
-    A tier offered by kodo.llms._cloud_thinking but unknown to this plugin
-    would silently collapse to the default -- a live control that does nothing.
-    """
-    for tier in cloud_thinking_tiers("anthropic"):
-        assert _resolve_tier(tier) == tier
-    assert cloud_thinking_default_tier("anthropic") == _DEFAULT_EFFORT
+def test_catalog_has_both_thinking_modes() -> None:
+    """The tests below cover both shapes only while the catalog has both."""
+    assert _models_in_mode("adaptive"), "no adaptive model in the Anthropic catalog"
+    assert _models_in_mode("enabled"), "no manual-thinking model in the Anthropic catalog"
 
 
-def test_resolve_tier_falls_back_for_none_and_unknown() -> None:
-    assert _resolve_tier(None) == _DEFAULT_EFFORT
-    assert _resolve_tier("unlimited") == _DEFAULT_EFFORT
+@pytest.mark.parametrize("model", _models_in_mode("adaptive"))
+async def test_adaptive_models_take_the_tier_as_effort(
+    model: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for tier in _family_tiers():
+        kwargs = await _request(tmp_path, model, tier, monkeypatch)
+        assert kwargs["thinking"] == {"type": "adaptive"}
+        assert kwargs["output_config"] == {"effort": _CATALOG.request_tier(model, tier)}
 
 
-def test_effort_param_only_for_adaptive_models() -> None:
-    """Adaptive models take the tier as output_config.effort..."""
-    for model in _ADAPTIVE_THINKING_MODELS:
-        assert _effort_param(model, "low") == {"output_config": {"effort": "low"}}
-
-
-def test_effort_param_empty_for_manual_models() -> None:
-    """...manual ones express it through budget_tokens instead, never both."""
-    assert _effort_param(_MANUAL_MODEL, "low") == {}
-
-
-def test_budget_tokens_scale_with_the_tier() -> None:
-    budgets = [
-        _thinking_param(_MANUAL_MODEL, t)["budget_tokens"]
-        for t in cloud_thinking_tiers("anthropic")
-    ]
+@pytest.mark.parametrize("model", _models_in_mode("enabled"))
+async def test_manual_models_take_the_tier_as_a_budget(
+    model: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budgets = []
+    for tier in _family_tiers():
+        kwargs = await _request(tmp_path, model, tier, monkeypatch)
+        assert "output_config" not in kwargs
+        thinking = kwargs["thinking"]
+        assert thinking["type"] == "enabled"
+        budgets.append(thinking["budget_tokens"])
+        # budget_tokens must stay < max_tokens, with room for the visible answer.
+        assert kwargs["max_tokens"] > thinking["budget_tokens"]
     assert budgets == sorted(budgets)
     assert min(budgets) >= 1024  # API floor
+    assert budgets == [_THINKING_BUDGET_TOKENS[t] for t in _family_tiers()]
 
 
-def test_default_tier_reproduces_the_pre_control_budget() -> None:
+async def test_medium_reproduces_the_pre_control_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """ "medium" is the fixed 4096-token budget this plugin used to always send."""
-    assert _thinking_param(_MANUAL_MODEL, "medium") == {
-        "type": "enabled",
-        "budget_tokens": 4096,
-    }
+    model = _models_in_mode("enabled")[0]
+    kwargs = await _request(tmp_path, model, "medium", monkeypatch)
+    assert kwargs["thinking"] == {"type": "enabled", "budget_tokens": 4096}
+    assert kwargs["max_tokens"] == _DEFAULT_MAX_TOKENS
 
 
-def test_max_tokens_always_leaves_room_above_the_budget() -> None:
-    """budget_tokens must stay < max_tokens, with room for the visible answer."""
-    for tier in cloud_thinking_tiers("anthropic"):
-        budget = _thinking_param(_MANUAL_MODEL, tier)["budget_tokens"]
-        assert isinstance(budget, int)
-        assert _max_tokens_for(_MANUAL_MODEL, tier) > budget
+async def test_max_tokens_unchanged_at_the_default_tier_and_raised_above_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing changes for an untouched session; xhigh/max need room to land."""
+    model = _models_in_mode("adaptive")[0]
+    family = _CATALOG.thinking_family
+    assert family is not None
+    default = await _request(tmp_path, model, None, monkeypatch)
+    assert default["output_config"] == {"effort": family.default}
+    assert default["max_tokens"] == _DEFAULT_MAX_TOKENS
+    for tier in ("xhigh", "max"):
+        deep = await _request(tmp_path, model, tier, monkeypatch)
+        assert deep["max_tokens"] > _DEFAULT_MAX_TOKENS
 
 
-def test_max_tokens_unchanged_at_and_below_the_default_tier() -> None:
-    """Nothing changes for a session that never touches the control."""
-    assert _max_tokens_for("claude-opus-5", _DEFAULT_EFFORT) == _DEFAULT_MAX_TOKENS
-    assert _max_tokens_for(_MANUAL_MODEL, "medium") == _DEFAULT_MAX_TOKENS
+async def test_unknown_tier_falls_back_to_the_family_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    family = _CATALOG.thinking_family
+    assert family is not None
+    model = _models_in_mode("adaptive")[0]
+    kwargs = await _request(tmp_path, model, "unlimited", monkeypatch)
+    assert kwargs["output_config"] == {"effort": family.default}
 
 
-def test_max_tokens_raised_for_the_deepest_adaptive_tiers() -> None:
-    """xhigh/max need room to land -- a truncated turn trips the watchdog."""
-    assert _max_tokens_for("claude-opus-5", "max") > _DEFAULT_MAX_TOKENS
-    assert _max_tokens_for("claude-opus-5", "xhigh") > _DEFAULT_MAX_TOKENS
+async def test_tier_is_clamped_to_the_models_own_tiers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model without xhigh gets the highest tier below it (the 4.6-generation shape)."""
+    model = CloudModelInfo(
+        vendor="anthropic",
+        model_id="claude-no-xhigh",
+        name="n",
+        thinking_tiers=("low", "medium", "high", "max"),
+        hints={"thinking_mode": "adaptive"},
+    )
+    CloudCatalogStore(tmp_path).write("anthropic", [model], 1.0)
+    kwargs = await _request(tmp_path, "claude-no-xhigh", "xhigh", monkeypatch)
+    assert kwargs["output_config"] == {"effort": "high"}
+
+
+async def test_max_tokens_never_exceeds_the_models_output_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = CloudModelInfo(
+        vendor="anthropic",
+        model_id="claude-small-ceiling",
+        name="c",
+        max_output_tokens=10_000,
+        hints={"thinking_mode": "adaptive"},
+    )
+    CloudCatalogStore(tmp_path).write("anthropic", [model], 1.0)
+    kwargs = await _request(tmp_path, "claude-small-ceiling", "max", monkeypatch)
+    assert kwargs["max_tokens"] == 10_000
+
+
+async def test_thinking_mode_none_sends_no_thinking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = CloudModelInfo(
+        vendor="anthropic",
+        model_id="claude-no-thinking",
+        name="t",
+        hints={"thinking_mode": "none"},
+    )
+    CloudCatalogStore(tmp_path).write("anthropic", [model], 1.0)
+    kwargs = await _request(tmp_path, "claude-no-thinking", "high", monkeypatch)
+    assert "thinking" not in kwargs
+    assert "output_config" not in kwargs
+    assert kwargs["max_tokens"] == _DEFAULT_MAX_TOKENS
+
+
+async def test_model_absent_from_the_catalog_gets_the_manual_shape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kwargs = await _request(tmp_path, "claude-3-5-sonnet-20241022", "medium", monkeypatch)
+    assert kwargs["thinking"] == {"type": "enabled", "budget_tokens": 4096}
 
 
 # ---------------------------------------------------------------------------
@@ -157,12 +213,12 @@ def test_max_tokens_raised_for_the_deepest_adaptive_tiers() -> None:
 
 
 def test_claude_plugin_name() -> None:
-    plugin = ClaudePlugin(api_key="test-key-123")
+    plugin = ClaudePlugin(api_key="test-key-123", catalog=_CATALOG)
     assert plugin.name == "anthropic"
 
 
 def test_claude_plugin_supported_models() -> None:
-    plugin = ClaudePlugin(api_key="test-key-123")
+    plugin = ClaudePlugin(api_key="test-key-123", catalog=_CATALOG)
     models = plugin.supported_models
     assert isinstance(models, list)
     assert len(models) >= 1
@@ -177,7 +233,7 @@ def test_claude_plugin_supported_models() -> None:
 @pytest.mark.asyncio
 async def test_claude_plugin_cancel_no_stream_id() -> None:
     """Cancelling a non-existent stream_id is a no-op (no error)."""
-    plugin = ClaudePlugin(api_key="test-key-123")
+    plugin = ClaudePlugin(api_key="test-key-123", catalog=_CATALOG)
     # Should not raise.
     await plugin.cancel("nonexistent-stream")
 
@@ -185,7 +241,7 @@ async def test_claude_plugin_cancel_no_stream_id() -> None:
 @pytest.mark.asyncio
 async def test_claude_plugin_cancel_sets_event() -> None:
     """cancel() sets the asyncio.Event for the given stream_id."""
-    plugin = ClaudePlugin(api_key="test-key-123")
+    plugin = ClaudePlugin(api_key="test-key-123", catalog=_CATALOG)
     # Pre-populate the cancel_events dict.
     event = asyncio.Event()
     plugin._ClaudePlugin__cancel_events["stream-1"] = event
@@ -197,7 +253,7 @@ async def test_claude_plugin_cancel_sets_event() -> None:
 @pytest.mark.asyncio
 async def test_claude_plugin_cancel_unknown_stream_is_noop() -> None:
     """Cancelling a stream that was never started is harmless."""
-    plugin = ClaudePlugin(api_key="test-key-123")
+    plugin = ClaudePlugin(api_key="test-key-123", catalog=_CATALOG)
     # Pre-populate with one stream.
     event = asyncio.Event()
     plugin._ClaudePlugin__cancel_events["stream-1"] = event
@@ -224,7 +280,7 @@ class _FakeEvent:
 @pytest.mark.asyncio
 async def test_claude_plugin_stream_query_delegates_to_raw_stream() -> None:
     """stream_query() delegates to __stream_with_retry which calls __raw_stream."""
-    plugin = ClaudePlugin(api_key="test-key-123")
+    plugin = ClaudePlugin(api_key="test-key-123", catalog=_CATALOG)
 
     async def _fake_raw_stream(**kwargs: Any) -> Any:
         yield _FakeEvent("content_block_delta", delta=_FakeEvent("text_delta", text="hello"))
@@ -254,7 +310,7 @@ async def test_claude_plugin_stream_query_delegates_to_raw_stream() -> None:
 
 
 def test_claude_supported_models_contains_expected_models() -> None:
-    plugin = ClaudePlugin(api_key="test-key-123")
+    plugin = ClaudePlugin(api_key="test-key-123", catalog=_CATALOG)
     models = plugin.supported_models
     # The plugin advertises these specific models.
     assert "claude-opus-4-7" in models
@@ -264,7 +320,7 @@ def test_claude_supported_models_contains_expected_models() -> None:
 @pytest.mark.asyncio
 async def test_claude_stream_query_yields_from_inner() -> None:
     """stream_query delegates to __stream_with_retry which yields from __raw_stream."""
-    plugin = ClaudePlugin(api_key="test-key-123")
+    plugin = ClaudePlugin(api_key="test-key-123", catalog=_CATALOG)
 
     captured_args: dict[str, Any] = {}
 
@@ -299,7 +355,7 @@ async def test_claude_stream_query_yields_from_inner() -> None:
 @pytest.mark.asyncio
 async def test_claude_cancel_sets_event() -> None:
     """cancel() sets the asyncio.Event for the given stream_id."""
-    plugin = ClaudePlugin(api_key="test-key-123")
+    plugin = ClaudePlugin(api_key="test-key-123", catalog=_CATALOG)
 
     event = asyncio.Event()
     plugin._ClaudePlugin__cancel_events["stream-1"] = event
@@ -422,7 +478,7 @@ class _FakeStreamCtx:
 
 def _make_plugin() -> ClaudePlugin:
     """Create a ClaudePlugin with a real SDK client that we will mock."""
-    return ClaudePlugin(api_key="test-key")
+    return ClaudePlugin(api_key="test-key", catalog=_CATALOG)
 
 
 def _patch_client(

@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import openai
 import pytest
 
-from kodo.llms._cloud_thinking import cloud_thinking_default_tier, cloud_thinking_tiers
+from kodo.llms import CloudCatalogView
 from kodo.llms._interface import (
     ThinkingDelta,
     TokenDelta,
@@ -30,48 +31,13 @@ from kodo.llms._interface import (
     Usage,
 )
 from kodo.llms.deepseek._deepseek import (
-    _DEFAULT_REASONING_EFFORT,
-    _REASONING_EFFORTS,
     DeepSeekPlugin,
-    _extra_body_for,
     _map_finish_reason,
-    _reasoning_effort_for,
 )
 
-# ---------------------------------------------------------------------------
-# _extra_body_for / _reasoning_effort_for -- pure
-# ---------------------------------------------------------------------------
+_CATALOG = CloudCatalogView("deepseek", Path("/nonexistent-kodo-dir"))
 
 
-def test_extra_body_is_the_thinking_toggle_only() -> None:
-    """Effort moved out to a top-level kwarg; extra_body keeps the switch."""
-    for model in ("deepseek-v4-pro", "deepseek-v4-flash", "deepseek-v5-nano"):
-        assert _extra_body_for(model) == {"thinking": {"type": "enabled"}}
-
-
-def test_reasoning_effort_forwards_every_valid_tier() -> None:
-    for tier in sorted(_REASONING_EFFORTS):
-        assert _reasoning_effort_for(tier) == tier
-
-
-def test_reasoning_effort_none_falls_back_to_default() -> None:
-    assert _reasoning_effort_for(None) == _DEFAULT_REASONING_EFFORT
-
-
-def test_reasoning_effort_rejects_medium_tier() -> None:
-    """DeepSeek folds "medium" into "high" server-side, so kodo never offers it."""
-    assert "medium" not in _REASONING_EFFORTS
-    assert _reasoning_effort_for("medium") == _DEFAULT_REASONING_EFFORT
-
-
-def test_reasoning_effort_accepts_exactly_the_registered_family_tiers() -> None:
-    """Accepted set == the family catalog the server advertises (see test_gpt)."""
-    assert set(cloud_thinking_tiers("deepseek")) == _REASONING_EFFORTS
-    assert cloud_thinking_default_tier("deepseek") == _DEFAULT_REASONING_EFFORT
-
-
-# ---------------------------------------------------------------------------
-# _map_finish_reason -- pure
 # ---------------------------------------------------------------------------
 
 
@@ -101,12 +67,12 @@ def test_map_finish_reason_none_is_end_turn() -> None:
 
 
 def test_deepseek_plugin_name() -> None:
-    plugin = DeepSeekPlugin(api_key="test-key-123")
+    plugin = DeepSeekPlugin(api_key="test-key-123", catalog=_CATALOG)
     assert plugin.name == "deepseek"
 
 
 def test_deepseek_plugin_supported_models() -> None:
-    plugin = DeepSeekPlugin(api_key="test-key-123")
+    plugin = DeepSeekPlugin(api_key="test-key-123", catalog=_CATALOG)
     models = plugin.supported_models
     assert isinstance(models, list)
     assert "deepseek-v4-pro" in models
@@ -120,13 +86,13 @@ def test_deepseek_plugin_supported_models() -> None:
 
 @pytest.mark.asyncio
 async def test_deepseek_plugin_cancel_no_stream_id() -> None:
-    plugin = DeepSeekPlugin(api_key="test-key-123")
+    plugin = DeepSeekPlugin(api_key="test-key-123", catalog=_CATALOG)
     await plugin.cancel("nonexistent-stream")  # should not raise
 
 
 @pytest.mark.asyncio
 async def test_deepseek_plugin_cancel_sets_event() -> None:
-    plugin = DeepSeekPlugin(api_key="test-key-123")
+    plugin = DeepSeekPlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._DeepSeekPlugin__cancel_events["stream-1"] = event
 
@@ -136,7 +102,7 @@ async def test_deepseek_plugin_cancel_sets_event() -> None:
 
 @pytest.mark.asyncio
 async def test_deepseek_plugin_cancel_unknown_stream_is_noop() -> None:
-    plugin = DeepSeekPlugin(api_key="test-key-123")
+    plugin = DeepSeekPlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._DeepSeekPlugin__cancel_events["stream-1"] = event
 
@@ -152,7 +118,7 @@ async def test_deepseek_plugin_cancel_unknown_stream_is_noop() -> None:
 @pytest.mark.asyncio
 async def test_deepseek_stream_query_yields_from_inner() -> None:
     """stream_query delegates to __stream_with_retry which yields from __raw_stream."""
-    plugin = DeepSeekPlugin(api_key="test-key-123")
+    plugin = DeepSeekPlugin(api_key="test-key-123", catalog=_CATALOG)
     captured_args: dict[str, Any] = {}
 
     async def _fake_with_retry(**kwargs: Any) -> Any:
@@ -245,7 +211,7 @@ def _not_cancelled() -> MagicMock:
 
 
 def _make_plugin() -> DeepSeekPlugin:
-    plugin = DeepSeekPlugin(api_key="test-key")
+    plugin = DeepSeekPlugin(api_key="test-key", catalog=_CATALOG)
     plugin._DeepSeekPlugin__client = MagicMock(spec=openai.AsyncOpenAI)
     return plugin
 
@@ -322,7 +288,9 @@ async def test_deepseek_raw_stream_defaults_effort_when_no_tier_supplied() -> No
     ):
         pass
 
-    assert captured["reasoning_effort"] == _DEFAULT_REASONING_EFFORT
+    family = _CATALOG.thinking_family
+    assert family is not None
+    assert captured["reasoning_effort"] == family.default
     assert "reasoning_effort" not in captured["extra_body"]
 
 

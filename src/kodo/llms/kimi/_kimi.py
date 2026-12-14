@@ -21,6 +21,7 @@ from kodo.llms._interface import (
     TurnEnd,
     Usage,
 )
+from kodo.llms.cloud_catalog import CloudCatalogView
 
 from ._convert import build_chat_messages, build_openai_tools
 from ._retry import with_retry_iter
@@ -62,7 +63,7 @@ _BASE_URL = "https://api.moonshot.ai/v1"
 # count today is two, not three.
 #
 # Reasoning ("thinking") is enabled unconditionally for both models, same
-# posture as DeepSeek/Alibaba -- see _reasoning_kwargs_for below for the
+# posture as DeepSeek/Alibaba -- see _reasoning_kwargs below for the
 # (genuinely different) mechanism each model uses.
 #
 # *How hard* to think is session-controlled on K3: the engine passes the
@@ -75,47 +76,44 @@ _BASE_URL = "https://api.moonshot.ai/v1"
 # (thinking permanently on at its own fixed level), so it silently ignores
 # the tier; kodo-vsix's tier tooltips carry that caveat, since the tier list
 # is vendor-scoped rather than per-model (kodo/llms/_cloud_thinking.py).
-_REASONING_EFFORTS = frozenset({"low", "high", "max"})
-_DEFAULT_REASONING_EFFORT = "max"
+# The vocabulary and its default are the catalog thinking family in
+# kodo/llms/kimi/_catalog_table.py; each model's own catalog
+# `thinking_tiers` clamps the session tier
+# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
+# that takes no tier gets no effort field at all.
 
 
-def _reasoning_kwargs_for(model: str, thinking_level: str | None) -> dict[str, object]:
-    """Extra ``chat.completions.create()`` kwargs enabling reasoning for *model*.
+def _reasoning_kwargs(tier: str) -> dict[str, object]:
+    """Extra ``chat.completions.create()`` kwargs enabling reasoning at *tier*.
 
-    Kimi's two model families do not share a reasoning-config shape.
-    ``kimi-k3`` (thinking permanently on) takes a graded ``reasoning_effort``
-    as a **top-level** keyword argument -- the same direct-kwarg placement
+    Kimi's model families do not share a reasoning-config shape. A model whose
+    catalog ``thinking_tiers`` are non-empty (``kimi-k3``, thinking
+    permanently on) takes a graded ``reasoning_effort`` as a **top-level**
+    keyword argument -- the same direct-kwarg placement
     :mod:`kodo.llms.google._gemini` uses for Gemini, *not* nested in
     ``extra_body`` like DeepSeek's/Qwen's own thinking toggles (confirmed
     against Moonshot's own K3 quickstart docs:
     https://platform.kimi.ai/docs/guide/kimi-k3-quickstart -- "configure
     reasoning effort with the top-level reasoning_effort request field...; do
-    not reuse the K2.x thinking parameter"), carrying this request's thinking
-    tier. Every other registered model (today, only ``kimi-k2.7-code``)
-    instead takes a boolean ``thinking.type`` switch nested inside
-    ``extra_body`` -- the same field name/shape DeepSeek's own
-    ``thinking.type`` toggle uses -- since it is not a standard Chat
-    Completions parameter (confirmed against
+    not reuse the K2.x thinking parameter"). A model with no tiers (today,
+    only ``kimi-k2.7-code``) instead takes a boolean ``thinking.type`` switch
+    nested inside ``extra_body`` -- the same field name/shape DeepSeek's own
+    ``thinking.type`` toggle uses (confirmed against
     https://platform.kimi.ai/docs/guide/use-kimi-k2-thinking-model); fixed at
     ``"enabled"``, because that model accepts neither ``reasoning_effort`` nor
     ``thinking_budget`` and rejects ``"disabled"`` outright. The session's
-    tier therefore has no effect on it -- the one registered model anywhere
-    here that ignores the control.
+    tier therefore has no effect on it.
 
     Args:
-        model (str): Kimi model identifier for this request.
-        thinking_level (str | None): Session tier slug, or ``None``. Anything
-            outside :data:`_REASONING_EFFORTS` falls back to the family
-            default rather than being forwarded to the API.
+        tier (str): The catalog's clamped tier for the request's model
+            (:meth:`~kodo.llms.cloud_catalog.CloudCatalogView.request_tier`);
+            ``""`` when the model takes none.
 
     Returns:
         dict[str, object]: Kwargs to splice into the ``create()`` call.
     """
-    if model == "kimi-k3":
-        effort = (
-            thinking_level if thinking_level in _REASONING_EFFORTS else _DEFAULT_REASONING_EFFORT
-        )
-        return {"reasoning_effort": effort}
+    if tier:
+        return {"reasoning_effort": tier}
     return {"extra_body": {"thinking": {"type": "enabled"}}}
 
 
@@ -159,22 +157,25 @@ class KimiPlugin(LLMPlugin):
     name/shape Gemini/Qwen/DeepSeek use, so the streaming loop is nearly
     identical -- the one real difference is that Kimi's two model families use
     two genuinely different reasoning-config mechanisms on the *request* side
-    (see ``_reasoning_kwargs_for`` above), and, like DeepSeek, there is no
+    (see ``_reasoning_kwargs`` above), and, like DeepSeek, there is no
     Gemini-style mandatory per-tool-call ``thought_signature`` replay
     requirement (see kodo/llms/kimi/_convert.py's module docstring).
     """
 
     __client: openai.AsyncOpenAI
+    __catalog: CloudCatalogView
     __cancel_events: dict[str, asyncio.Event]
 
-    def __init__(self, api_key: str) -> None:
-        """Initialise with a Moonshot AI platform API key.
+    def __init__(self, api_key: str, catalog: CloudCatalogView) -> None:
+        """Initialise with a Moonshot AI platform API key and the Kimi catalog.
 
         Args:
             api_key (str): Kimi/Moonshot API key (not written to disk per NFR-06).
+            catalog (CloudCatalogView): The Kimi model catalog.
         """
         # max_retries=0: kodo.llms._provider_retry/_gateway own retry/backoff.
         self.__client = openai.AsyncOpenAI(api_key=api_key, base_url=_BASE_URL, max_retries=0)
+        self.__catalog = catalog
         self.__cancel_events = {}
 
     @property
@@ -183,7 +184,7 @@ class KimiPlugin(LLMPlugin):
 
     @property
     def supported_models(self) -> list[str]:
-        return ["kimi-k3", "kimi-k2.7-code"]
+        return [m.model_id for m in self.__catalog.models()]
 
     def stream_query(
         self,
@@ -302,7 +303,7 @@ class KimiPlugin(LLMPlugin):
             tools=oai_tools if oai_tools else openai.NOT_GIVEN,
             stream=True,
             stream_options={"include_usage": True},
-            **_reasoning_kwargs_for(model, thinking_level),
+            **_reasoning_kwargs(self.__catalog.request_tier(model, thinking_level)),
         )
         async for chunk in response:
             if cancel_event.is_set():

@@ -14,12 +14,13 @@ Model API is Responses-API-shaped too). Covers:
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-from kodo.llms._cloud_thinking import cloud_thinking_default_tier, cloud_thinking_tiers
+from kodo.llms import CloudCatalogView
 from kodo.llms._interface import (
     ThinkingDelta,
     TokenDelta,
@@ -31,47 +32,13 @@ from kodo.llms._interface import (
 from kodo.llms.meta._muse import (
     _BASE_URL,
     _CONTRIBUTOR_SUFFIX,
-    _DEFAULT_REASONING_EFFORT,
-    _REASONING_EFFORTS,
     MusePlugin,
     _map_stop_reason,
-    _reasoning_effort_for,
 )
 
-# ---------------------------------------------------------------------------
-# _reasoning_effort_for -- pure
-# ---------------------------------------------------------------------------
+_CATALOG = CloudCatalogView("meta", Path("/nonexistent-kodo-dir"))
 
 
-def test_reasoning_effort_forwards_every_valid_tier() -> None:
-    """Muse Spark's own effort levels are the tier slugs -- forwarded verbatim."""
-    for tier in sorted(_REASONING_EFFORTS):
-        assert _reasoning_effort_for(tier) == tier
-
-
-def test_reasoning_effort_none_falls_back_to_default() -> None:
-    assert _reasoning_effort_for(None) == _DEFAULT_REASONING_EFFORT
-
-
-def test_reasoning_effort_rejects_max_tier() -> None:
-    """Muse Spark has no "max" level (its ladder tops out at xhigh)."""
-    assert _reasoning_effort_for("max") == _DEFAULT_REASONING_EFFORT
-
-
-def test_reasoning_effort_never_sends_none_level() -> None:
-    """Meta rejects effort "none" with a 400 -- and kodo offers no off tier."""
-    assert "none" not in _REASONING_EFFORTS
-    assert _reasoning_effort_for("none") == _DEFAULT_REASONING_EFFORT
-
-
-def test_reasoning_effort_accepts_exactly_the_registered_family_tiers() -> None:
-    """Accepted set == the family catalog the server advertises (see test_gpt)."""
-    assert set(cloud_thinking_tiers("meta")) == _REASONING_EFFORTS
-    assert cloud_thinking_default_tier("meta") == _DEFAULT_REASONING_EFFORT
-
-
-# ---------------------------------------------------------------------------
-# _map_stop_reason -- pure
 # ---------------------------------------------------------------------------
 
 
@@ -114,22 +81,22 @@ def test_map_stop_reason_incomplete_with_no_details_is_incomplete() -> None:
 
 
 def test_muse_plugin_name() -> None:
-    plugin = MusePlugin(api_key="test-key-123")
+    plugin = MusePlugin(api_key="test-key-123", catalog=_CATALOG)
     assert plugin.name == "meta"
 
 
 def test_muse_plugin_supported_models() -> None:
-    plugin = MusePlugin(api_key="test-key-123")
+    plugin = MusePlugin(api_key="test-key-123", catalog=_CATALOG)
     assert plugin.supported_models == ["muse-spark-1.2"]
 
 
 def test_muse_plugin_defaults_to_non_contributor() -> None:
-    plugin = MusePlugin(api_key="test-key-123")
+    plugin = MusePlugin(api_key="test-key-123", catalog=_CATALOG)
     assert plugin._MusePlugin__contributor is False
 
 
 def test_muse_plugin_client_points_at_meta_base_url() -> None:
-    plugin = MusePlugin(api_key="test-key-123")
+    plugin = MusePlugin(api_key="test-key-123", catalog=_CATALOG)
     assert str(plugin._MusePlugin__client.base_url).rstrip("/") == _BASE_URL
 
 
@@ -140,13 +107,13 @@ def test_muse_plugin_client_points_at_meta_base_url() -> None:
 
 @pytest.mark.asyncio
 async def test_muse_plugin_cancel_no_stream_id() -> None:
-    plugin = MusePlugin(api_key="test-key-123")
+    plugin = MusePlugin(api_key="test-key-123", catalog=_CATALOG)
     await plugin.cancel("nonexistent-stream")  # should not raise
 
 
 @pytest.mark.asyncio
 async def test_muse_plugin_cancel_sets_event() -> None:
-    plugin = MusePlugin(api_key="test-key-123")
+    plugin = MusePlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._MusePlugin__cancel_events["stream-1"] = event
 
@@ -156,7 +123,7 @@ async def test_muse_plugin_cancel_sets_event() -> None:
 
 @pytest.mark.asyncio
 async def test_muse_plugin_cancel_unknown_stream_is_noop() -> None:
-    plugin = MusePlugin(api_key="test-key-123")
+    plugin = MusePlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._MusePlugin__cancel_events["stream-1"] = event
 
@@ -172,7 +139,7 @@ async def test_muse_plugin_cancel_unknown_stream_is_noop() -> None:
 @pytest.mark.asyncio
 async def test_muse_stream_query_yields_from_inner() -> None:
     """stream_query delegates to __stream_with_retry which yields from __raw_stream."""
-    plugin = MusePlugin(api_key="test-key-123")
+    plugin = MusePlugin(api_key="test-key-123", catalog=_CATALOG)
     captured_args: dict[str, Any] = {}
 
     async def _fake_with_retry(**kwargs: Any) -> Any:
@@ -324,7 +291,7 @@ class _FakeResponseStreamCtx:
 
 
 def _make_plugin(contributor: bool = False) -> MusePlugin:
-    return MusePlugin(api_key="test-key", contributor=contributor)
+    return MusePlugin(api_key="test-key", catalog=_CATALOG, contributor=contributor)
 
 
 def _patch_client(

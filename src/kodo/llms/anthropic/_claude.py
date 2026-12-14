@@ -30,6 +30,7 @@ from kodo.llms._interface import (
     TurnEnd,
     Usage,
 )
+from kodo.llms.cloud_catalog import CloudCatalogView
 from kodo.toolspecs import tool_description
 
 from ._cache import build_message_params, build_system_blocks
@@ -41,50 +42,30 @@ _log = logging.getLogger(__name__)
 
 _DEFAULT_MAX_TOKENS = 8192
 
-# Models on the newer "adaptive thinking" tier manage their own reasoning
-# budget and reject the classic thinking={"type": "enabled", "budget_tokens"}
-# shape with a 400. Earlier-generation models still require that shape —
-# they have no adaptive mode.
-_ADAPTIVE_THINKING_MODELS = frozenset(
-    {
-        "claude-fable-5",
-        "claude-opus-5",
-        "claude-opus-4-8",
-        "claude-opus-4-7",
-        "claude-sonnet-5",
-    }
-)
-
 # ----------------------------------------------------------------------
-# Thinking tiers (kodo.llms._cloud_thinking's "anthropic" family)
+# Thinking tiers (the "anthropic" family of kodo.llms._cloud_thinking)
 # ----------------------------------------------------------------------
 # The session's thinking_level (doc/SESSIONS.md) reaches this plugin as one of
-# the family's five tier slugs, and lands in *one of two* request shapes
-# depending on which mode the model is on -- the split above. Both are driven
-# by the same tier, so "Thinking: High" means the same intent on every Claude
-# model even though the wire shape differs.
+# the family's tier slugs, clamped to the target model's own `thinking_tiers`
+# by the catalog view (kodo.llms.cloud_catalog.CloudCatalogView.request_tier),
+# and lands in *one of two* request shapes depending on the model's catalog
+# hint `thinking_mode` (kodo/llms/anthropic/_catalog_table.py):
 #
-# Adaptive models take it as `output_config.effort`
-# (https://platform.claude.com/docs/en/build-with-claude/effort), whose five
-# levels the tier slugs match 1:1 -- no translation table. `high` is both the
-# family default and the API's own default ("setting effort to high produces
-# exactly the same behavior as omitting the parameter entirely"), so an
-# untouched session sends what this plugin effectively sent before the control
-# existed.
-_DEFAULT_EFFORT = "high"
+# * "adaptive" models manage their own reasoning budget, take
+#   `thinking: {"type": "adaptive"}` plus the tier as `output_config.effort`
+#   (https://platform.claude.com/docs/en/build-with-claude/effort), and reject
+#   the classic budget shape with a 400.
+# * "enabled" models (and any model absent from the catalog) have no effort
+#   parameter, so the tier is translated into a `budget_tokens` value instead
+#   (https://platform.claude.com/docs/en/build-with-claude/extended-thinking).
+# * "none" sends no thinking parameter at all.
+#
+# Both thinking shapes are driven by the same tier, so "Thinking: High" means
+# the same intent on every Claude model even though the wire shape differs.
+_ADAPTIVE = "adaptive"
+_ENABLED = "enabled"
+_NO_THINKING = "none"
 
-# `xhigh` is the one level not offered by every effort-capable model (the
-# 4.6 generation has `max` but no `xhigh`), so a model listed here gets it
-# clamped to `high` rather than 400ing. Empty in practice today -- every
-# model currently in _ADAPTIVE_THINKING_MODELS accepts all five levels -- but
-# the clamp is the guard rail for the next 4.6-shaped model that joins that
-# set (e.g. if claude-sonnet-4-6/claude-opus-4-6 are migrated off manual
-# budgets, which their generation supports).
-_NO_XHIGH_EFFORT_MODELS: frozenset[str] = frozenset()
-
-# Manual ("extended thinking") models have no effort parameter at all, so the
-# same tier is translated into a `budget_tokens` value instead
-# (https://platform.claude.com/docs/en/build-with-claude/extended-thinking).
 # `medium` deliberately reproduces the fixed 4096 budget this plugin used for
 # every manual-mode request before the control existed. The API floor is 1024
 # tokens; the budget is a target, not a hard cap (max_tokens is the real
@@ -117,26 +98,19 @@ _ADAPTIVE_MAX_TOKENS: dict[str, int] = {
 }
 
 
-def _resolve_tier(thinking_level: str | None) -> str:
-    """The tier slug to use for this request — *thinking_level* or the default.
+def _thinking_param(mode: str, tier: str) -> dict[str, object] | None:
+    """The ``thinking`` request field for a model in *mode* at *tier*.
 
     Args:
-        thinking_level (str | None): Caller-supplied tier, or ``None`` when the
-            caller has none (e.g. a session whose thinking level was never
-            resolved). Anything outside the family's tier set falls back to the
-            default rather than being forwarded to the API.
+        mode (str): The model's ``thinking_mode`` hint.
+        tier (str): The (clamped) tier; ``""`` when the model takes none.
 
     Returns:
-        str: One of :data:`_THINKING_BUDGET_TOKENS`' keys.
+        dict[str, object] | None: The field, or ``None`` to omit it.
     """
-    if thinking_level in _THINKING_BUDGET_TOKENS:
-        return str(thinking_level)
-    return _DEFAULT_EFFORT
-
-
-def _thinking_param(model: str, tier: str) -> dict[str, object]:
-    """Return the right ``thinking`` request shape for *model* at *tier*."""
-    if model in _ADAPTIVE_THINKING_MODELS:
+    if mode == _NO_THINKING:
+        return None
+    if mode == _ADAPTIVE:
         return {"type": "adaptive"}
     return {
         "type": "enabled",
@@ -144,26 +118,39 @@ def _thinking_param(model: str, tier: str) -> dict[str, object]:
     }
 
 
-def _effort_param(model: str, tier: str) -> dict[str, object]:
-    """``{"output_config": {...}}`` for an adaptive model, ``{}`` otherwise.
+def _effort_param(mode: str, tier: str) -> dict[str, object]:
+    """``{"output_config": {...}}`` for an adaptive model with a tier, ``{}`` otherwise.
 
     Manual-mode models express the tier through ``budget_tokens`` instead
     (:func:`_thinking_param`); sending an effort alongside it would be a second
-    control over the same intent, and the two oldest registered models don't
-    accept the parameter at all.
+    control over the same intent, and the oldest models don't accept the
+    parameter at all.
     """
-    if model not in _ADAPTIVE_THINKING_MODELS:
+    if mode != _ADAPTIVE or not tier:
         return {}
-    effort = "high" if tier == "xhigh" and model in _NO_XHIGH_EFFORT_MODELS else tier
-    return {"output_config": {"effort": effort}}
+    return {"output_config": {"effort": tier}}
 
 
-def _max_tokens_for(model: str, tier: str) -> int:
-    """Output ceiling for this request — see :data:`_RESPONSE_TOKEN_HEADROOM`."""
-    if model in _ADAPTIVE_THINKING_MODELS:
-        return _ADAPTIVE_MAX_TOKENS.get(tier, _DEFAULT_MAX_TOKENS)
-    budget = _THINKING_BUDGET_TOKENS.get(tier, _DEFAULT_THINKING_BUDGET_TOKENS)
-    return max(_DEFAULT_MAX_TOKENS, budget + _RESPONSE_TOKEN_HEADROOM)
+def _max_tokens_for(mode: str, tier: str, ceiling: int = 0) -> int:
+    """Output ceiling for this request — see :data:`_RESPONSE_TOKEN_HEADROOM`.
+
+    Args:
+        mode (str): The model's ``thinking_mode`` hint.
+        tier (str): The (clamped) tier.
+        ceiling (int): The model's catalog ``max_output_tokens``; ``0`` = unknown
+            (no cap).
+
+    Returns:
+        int: ``max_tokens`` to send.
+    """
+    if mode == _ADAPTIVE:
+        wanted = _ADAPTIVE_MAX_TOKENS.get(tier, _DEFAULT_MAX_TOKENS)
+    elif mode == _NO_THINKING:
+        wanted = _DEFAULT_MAX_TOKENS
+    else:
+        budget = _THINKING_BUDGET_TOKENS.get(tier, _DEFAULT_THINKING_BUDGET_TOKENS)
+        wanted = max(_DEFAULT_MAX_TOKENS, budget + _RESPONSE_TOKEN_HEADROOM)
+    return min(wanted, ceiling) if ceiling > 0 else wanted
 
 
 class ClaudePlugin(LLMPlugin):
@@ -179,21 +166,25 @@ class ClaudePlugin(LLMPlugin):
     ``"anthropic"`` family) on every call, and this plugin translates that one
     tier into whichever request shape the target model speaks — adaptive
     models take ``output_config.effort``, extended-thinking-only models take
-    ``thinking.budget_tokens`` — sizing ``max_tokens`` to match. See the
-    module-level tier tables.
+    ``thinking.budget_tokens`` — sizing ``max_tokens`` to match. Which shape a
+    model speaks, the tiers it accepts and its output ceiling all come from
+    the Anthropic cloud catalog (:class:`~kodo.llms.cloud_catalog.CloudCatalogView`).
     """
 
     __client: anthropic.AsyncAnthropic
+    __catalog: CloudCatalogView
     __cancel_events: dict[str, asyncio.Event]
 
-    def __init__(self, api_key: str) -> None:
-        """Initialise with an Anthropic API key.
+    def __init__(self, api_key: str, catalog: CloudCatalogView) -> None:
+        """Initialise with an Anthropic API key and the Anthropic catalog.
 
         Args:
             api_key (str): Anthropic API key (not written to disk per NFR-06).
+            catalog (CloudCatalogView): The Anthropic model catalog.
         """
         # max_retries=0: kodo.llms._provider_retry/_gateway own retry/backoff.
         self.__client = anthropic.AsyncAnthropic(api_key=api_key, max_retries=0)
+        self.__catalog = catalog
         self.__cancel_events = {}
 
     @property
@@ -202,16 +193,7 @@ class ClaudePlugin(LLMPlugin):
 
     @property
     def supported_models(self) -> list[str]:
-        return [
-            "claude-fable-5",
-            "claude-opus-5",
-            "claude-opus-4-8",
-            "claude-opus-4-7",
-            "claude-opus-4-6",
-            "claude-sonnet-5",
-            "claude-sonnet-4-6",
-            "claude-haiku-4-5-20251001",
-        ]
+        return [m.model_id for m in self.__catalog.models()]
 
     def stream_query(
         self,
@@ -236,8 +218,9 @@ class ClaudePlugin(LLMPlugin):
             thinking_level (str | None): The session's reasoning tier for the
                 ``"anthropic"`` thinking family (``"low"``/``"medium"``/
                 ``"high"``/``"xhigh"``/``"max"``), or ``None`` for the family
-                default. Applied as ``output_config.effort`` on an adaptive
-                model and as ``thinking.budget_tokens`` on a manual one — see
+                default. Clamped to the model's catalog ``thinking_tiers``,
+                then applied as ``output_config.effort`` on an adaptive model
+                and as ``thinking.budget_tokens`` on a manual one — see
                 :func:`_thinking_param`/:func:`_effort_param`.
 
         Yields:
@@ -327,14 +310,17 @@ class ClaudePlugin(LLMPlugin):
         current_tool_name: str | None = None
         current_tool_input_parts: list[str] = []
 
-        tier = _resolve_tier(thinking_level)
+        info = self.__catalog.get(model)
+        mode = str(info.hints.get("thinking_mode", _ENABLED)) if info is not None else _ENABLED
+        tier = self.__catalog.request_tier(model, thinking_level)
+        thinking = _thinking_param(mode, tier)
         async with self.__client.messages.stream(
             model=model,
-            max_tokens=_max_tokens_for(model, tier),
+            max_tokens=_max_tokens_for(mode, tier, info.max_output_tokens if info else 0),
             system=system_blocks,  # type: ignore[arg-type]
             messages=msg_params,  # type: ignore[arg-type]
-            thinking=_thinking_param(model, tier),  # type: ignore[arg-type]
-            **_effort_param(model, tier),  # type: ignore[arg-type]
+            **({"thinking": thinking} if thinking is not None else {}),  # type: ignore[arg-type]
+            **_effort_param(mode, tier),  # type: ignore[arg-type]
             **({"tools": tool_defs} if tool_defs else {}),  # type: ignore[arg-type]
         ) as stream:
             async for raw_event in stream:

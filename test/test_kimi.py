@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import openai
 import pytest
 
-from kodo.llms._cloud_thinking import cloud_thinking_default_tier, cloud_thinking_tiers
+from kodo.llms import CloudCatalogView
 from kodo.llms._interface import (
     ThinkingDelta,
     TokenDelta,
@@ -31,68 +32,13 @@ from kodo.llms._interface import (
     Usage,
 )
 from kodo.llms.kimi._kimi import (
-    _DEFAULT_REASONING_EFFORT,
-    _REASONING_EFFORTS,
     KimiPlugin,
     _map_finish_reason,
-    _reasoning_kwargs_for,
 )
 
-# ---------------------------------------------------------------------------
-# _reasoning_kwargs_for -- pure
-# ---------------------------------------------------------------------------
+_CATALOG = CloudCatalogView("kimi", Path("/nonexistent-kodo-dir"))
 
 
-def test_reasoning_kwargs_k3_uses_top_level_reasoning_effort() -> None:
-    assert _reasoning_kwargs_for("kimi-k3", None) == {"reasoning_effort": _DEFAULT_REASONING_EFFORT}
-
-
-def test_reasoning_kwargs_k3_forwards_every_valid_tier() -> None:
-    """The session's tier reaches K3 verbatim -- Moonshot's own scale."""
-    for tier in sorted(_REASONING_EFFORTS):
-        assert _reasoning_kwargs_for("kimi-k3", tier) == {"reasoning_effort": tier}
-
-
-def test_reasoning_kwargs_k3_rejects_medium_tier() -> None:
-    """K3's scale has no "medium" -- a stale client value falls back, never 400s."""
-    assert _reasoning_kwargs_for("kimi-k3", "medium") == {
-        "reasoning_effort": _DEFAULT_REASONING_EFFORT
-    }
-
-
-def test_reasoning_kwargs_k3_does_not_nest_in_extra_body() -> None:
-    result = _reasoning_kwargs_for("kimi-k3", "high")
-    assert "extra_body" not in result
-
-
-def test_reasoning_kwargs_code_model_uses_extra_body_thinking_toggle() -> None:
-    assert _reasoning_kwargs_for("kimi-k2.7-code", None) == {
-        "extra_body": {"thinking": {"type": "enabled"}}
-    }
-
-
-def test_reasoning_kwargs_code_model_ignores_the_thinking_tier() -> None:
-    """kimi-k2.7-code accepts no effort parameter at all -- the tier is dropped."""
-    for tier in sorted(_REASONING_EFFORTS):
-        result = _reasoning_kwargs_for("kimi-k2.7-code", tier)
-        assert result == {"extra_body": {"thinking": {"type": "enabled"}}}
-        assert "reasoning_effort" not in result
-
-
-def test_reasoning_kwargs_unknown_model_falls_back_to_extra_body_toggle() -> None:
-    """An unregistered/future model id defaults to the boolean-toggle shape, not K3's."""
-    result = _reasoning_kwargs_for("kimi-k4-nano", "max")
-    assert result == {"extra_body": {"thinking": {"type": "enabled"}}}
-
-
-def test_reasoning_effort_accepts_exactly_the_registered_family_tiers() -> None:
-    """Accepted set == the family catalog the server advertises (see test_gpt)."""
-    assert set(cloud_thinking_tiers("kimi")) == _REASONING_EFFORTS
-    assert cloud_thinking_default_tier("kimi") == _DEFAULT_REASONING_EFFORT
-
-
-# ---------------------------------------------------------------------------
-# _map_finish_reason -- pure
 # ---------------------------------------------------------------------------
 
 
@@ -122,12 +68,12 @@ def test_map_finish_reason_none_is_end_turn() -> None:
 
 
 def test_kimi_plugin_name() -> None:
-    plugin = KimiPlugin(api_key="test-key-123")
+    plugin = KimiPlugin(api_key="test-key-123", catalog=_CATALOG)
     assert plugin.name == "kimi"
 
 
 def test_kimi_plugin_supported_models() -> None:
-    plugin = KimiPlugin(api_key="test-key-123")
+    plugin = KimiPlugin(api_key="test-key-123", catalog=_CATALOG)
     models = plugin.supported_models
     assert isinstance(models, list)
     assert "kimi-k3" in models
@@ -141,13 +87,13 @@ def test_kimi_plugin_supported_models() -> None:
 
 @pytest.mark.asyncio
 async def test_kimi_plugin_cancel_no_stream_id() -> None:
-    plugin = KimiPlugin(api_key="test-key-123")
+    plugin = KimiPlugin(api_key="test-key-123", catalog=_CATALOG)
     await plugin.cancel("nonexistent-stream")  # should not raise
 
 
 @pytest.mark.asyncio
 async def test_kimi_plugin_cancel_sets_event() -> None:
-    plugin = KimiPlugin(api_key="test-key-123")
+    plugin = KimiPlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._KimiPlugin__cancel_events["stream-1"] = event
 
@@ -157,7 +103,7 @@ async def test_kimi_plugin_cancel_sets_event() -> None:
 
 @pytest.mark.asyncio
 async def test_kimi_plugin_cancel_unknown_stream_is_noop() -> None:
-    plugin = KimiPlugin(api_key="test-key-123")
+    plugin = KimiPlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._KimiPlugin__cancel_events["stream-1"] = event
 
@@ -173,7 +119,7 @@ async def test_kimi_plugin_cancel_unknown_stream_is_noop() -> None:
 @pytest.mark.asyncio
 async def test_kimi_stream_query_yields_from_inner() -> None:
     """stream_query delegates to __stream_with_retry which yields from __raw_stream."""
-    plugin = KimiPlugin(api_key="test-key-123")
+    plugin = KimiPlugin(api_key="test-key-123", catalog=_CATALOG)
     captured_args: dict[str, Any] = {}
 
     async def _fake_with_retry(**kwargs: Any) -> Any:
@@ -266,7 +212,7 @@ def _not_cancelled() -> MagicMock:
 
 
 def _make_plugin() -> KimiPlugin:
-    plugin = KimiPlugin(api_key="test-key")
+    plugin = KimiPlugin(api_key="test-key", catalog=_CATALOG)
     plugin._KimiPlugin__client = MagicMock(spec=openai.AsyncOpenAI)
     return plugin
 

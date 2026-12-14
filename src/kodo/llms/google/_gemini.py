@@ -21,6 +21,7 @@ from kodo.llms._interface import (
     TurnEnd,
     Usage,
 )
+from kodo.llms.cloud_catalog import CloudCatalogView
 
 from ._convert import build_chat_messages, build_openai_tools
 from ._retry import with_retry_iter
@@ -54,24 +55,11 @@ _BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 # Note the endpoint rejects `reasoning_effort` sent together with a native
 # thinking_level/thinking_budget via extra_body -- kodo only ever sends the
 # former.
-_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high"})
-_DEFAULT_REASONING_EFFORT = "medium"
-
-
-def _reasoning_effort_for(thinking_level: str | None) -> str:
-    """Chat Completions ``reasoning_effort`` for this request's thinking tier.
-
-    Args:
-        thinking_level (str | None): Session tier slug, or ``None``. Anything
-            outside :data:`_REASONING_EFFORTS` falls back to the family
-            default rather than being forwarded to the API.
-
-    Returns:
-        str: A valid ``reasoning_effort`` value.
-    """
-    if thinking_level in _REASONING_EFFORTS:
-        return str(thinking_level)
-    return _DEFAULT_REASONING_EFFORT
+# The vocabulary and its default are the catalog thinking family in
+# kodo/llms/google/_catalog_table.py; each model's own catalog
+# `thinking_tiers` clamps the session tier
+# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
+# that takes no tier gets no effort field at all.
 
 
 def _map_finish_reason(reason: str | None) -> str:
@@ -114,16 +102,19 @@ class GeminiPlugin(LLMPlugin):
     """
 
     __client: openai.AsyncOpenAI
+    __catalog: CloudCatalogView
     __cancel_events: dict[str, asyncio.Event]
 
-    def __init__(self, api_key: str) -> None:
-        """Initialise with a Google Gemini API key.
+    def __init__(self, api_key: str, catalog: CloudCatalogView) -> None:
+        """Initialise with a Google Gemini API key and the Google catalog.
 
         Args:
             api_key (str): Gemini API key (not written to disk per NFR-06).
+            catalog (CloudCatalogView): The Google model catalog.
         """
         # max_retries=0: kodo.llms._provider_retry/_gateway own retry/backoff.
         self.__client = openai.AsyncOpenAI(api_key=api_key, base_url=_BASE_URL, max_retries=0)
+        self.__catalog = catalog
         self.__cancel_events = {}
 
     @property
@@ -132,7 +123,7 @@ class GeminiPlugin(LLMPlugin):
 
     @property
     def supported_models(self) -> list[str]:
-        return ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
+        return [m.model_id for m in self.__catalog.models()]
 
     def stream_query(
         self,
@@ -250,7 +241,7 @@ class GeminiPlugin(LLMPlugin):
             model=model,
             messages=oai_messages,
             tools=oai_tools if oai_tools else openai.NOT_GIVEN,
-            reasoning_effort=_reasoning_effort_for(thinking_level),
+            reasoning_effort=self.__catalog.request_tier(model, thinking_level) or openai.NOT_GIVEN,
             stream=True,
             stream_options={"include_usage": True},
         )

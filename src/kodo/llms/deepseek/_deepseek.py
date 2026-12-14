@@ -21,6 +21,7 @@ from kodo.llms._interface import (
     TurnEnd,
     Usage,
 )
+from kodo.llms.cloud_catalog import CloudCatalogView
 
 from ._convert import build_chat_messages, build_openai_tools
 from ._retry import with_retry_iter
@@ -56,24 +57,11 @@ _BASE_URL = "https://api.deepseek.com/v1"
 # that map to distinct behavior ("low"/"high"/"max") are offered. Default
 # "high" is DeepSeek's own documented default; before this control existed
 # the effort was fixed per model at pro="max"/flash="high".
-_REASONING_EFFORTS = frozenset({"low", "high", "max"})
-_DEFAULT_REASONING_EFFORT = "high"
-
-
-def _reasoning_effort_for(thinking_level: str | None) -> str:
-    """DeepSeek ``reasoning_effort`` for this request's thinking tier.
-
-    Args:
-        thinking_level (str | None): Session tier slug, or ``None``. Anything
-            outside :data:`_REASONING_EFFORTS` falls back to the family
-            default rather than being forwarded to the API.
-
-    Returns:
-        str: A valid ``reasoning_effort`` value.
-    """
-    if thinking_level in _REASONING_EFFORTS:
-        return str(thinking_level)
-    return _DEFAULT_REASONING_EFFORT
+# The vocabulary and its default are the catalog thinking family in
+# kodo/llms/deepseek/_catalog_table.py; each model's own catalog
+# `thinking_tiers` clamps the session tier
+# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
+# that takes no tier gets no effort field at all.
 
 
 def _extra_body_for(model: str) -> dict[str, object]:
@@ -81,7 +69,7 @@ def _extra_body_for(model: str) -> dict[str, object]:
 
     Thinking is on unconditionally for both registered models; *how hard* is
     the session's tier, sent separately as a top-level ``reasoning_effort``
-    kwarg (:func:`_reasoning_effort_for`) the way DeepSeek's own OpenAI-format
+    kwarg (the catalog's clamped tier) the way DeepSeek's own OpenAI-format
     examples place it. ``thinking.type`` stays here in ``extra_body`` because
     it is not a standard OpenAI Chat Completions parameter -- the same
     field name/shape Kimi's K2.x models use.
@@ -134,16 +122,19 @@ class DeepSeekPlugin(LLMPlugin):
     """
 
     __client: openai.AsyncOpenAI
+    __catalog: CloudCatalogView
     __cancel_events: dict[str, asyncio.Event]
 
-    def __init__(self, api_key: str) -> None:
-        """Initialise with a DeepSeek platform API key.
+    def __init__(self, api_key: str, catalog: CloudCatalogView) -> None:
+        """Initialise with a DeepSeek platform API key and the DeepSeek catalog.
 
         Args:
             api_key (str): DeepSeek API key (not written to disk per NFR-06).
+            catalog (CloudCatalogView): The DeepSeek model catalog.
         """
         # max_retries=0: kodo.llms._provider_retry/_gateway own retry/backoff.
         self.__client = openai.AsyncOpenAI(api_key=api_key, base_url=_BASE_URL, max_retries=0)
+        self.__catalog = catalog
         self.__cancel_events = {}
 
     @property
@@ -152,7 +143,7 @@ class DeepSeekPlugin(LLMPlugin):
 
     @property
     def supported_models(self) -> list[str]:
-        return ["deepseek-v4-pro", "deepseek-v4-flash"]
+        return [m.model_id for m in self.__catalog.models()]
 
     def stream_query(
         self,
@@ -268,7 +259,7 @@ class DeepSeekPlugin(LLMPlugin):
             model=model,
             messages=oai_messages,
             tools=oai_tools if oai_tools else openai.NOT_GIVEN,
-            reasoning_effort=_reasoning_effort_for(thinking_level),
+            reasoning_effort=self.__catalog.request_tier(model, thinking_level) or openai.NOT_GIVEN,
             extra_body=_extra_body_for(model),
             stream=True,
             stream_options={"include_usage": True},

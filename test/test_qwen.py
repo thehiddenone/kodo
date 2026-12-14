@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import openai
 import pytest
 
+from kodo.llms import CloudCatalogView
 from kodo.llms._interface import (
     ThinkingDelta,
     TokenDelta,
@@ -29,42 +31,13 @@ from kodo.llms._interface import (
     Usage,
 )
 from kodo.llms.alibaba._qwen import (
-    _DEFAULT_ENABLE_THINKING,
-    _DEFAULT_REASONING_EFFORT,
-    _ENABLE_THINKING,
     QwenPlugin,
-    _enable_thinking_for,
     _map_finish_reason,
 )
 
-# ---------------------------------------------------------------------------
-# _enable_thinking_for -- pure
-# ---------------------------------------------------------------------------
+_CATALOG = CloudCatalogView("alibaba", Path("/nonexistent-kodo-dir"))
 
 
-def test_enable_thinking_max_is_true() -> None:
-    assert _enable_thinking_for("qwen3.8-max") is True
-
-
-def test_enable_thinking_plus_is_true() -> None:
-    assert _enable_thinking_for("qwen3.8-plus") is True
-
-
-def test_enable_thinking_flash_is_true() -> None:
-    assert _enable_thinking_for("qwen3.8-flash") is True
-
-
-def test_enable_thinking_unknown_model_falls_back_to_default() -> None:
-    assert _enable_thinking_for("qwen4.0-nano") == _DEFAULT_ENABLE_THINKING
-
-
-def test_enable_thinking_table_covers_every_supported_model() -> None:
-    plugin = QwenPlugin(api_key="test-key")
-    assert set(_ENABLE_THINKING) == set(plugin.supported_models)
-
-
-# ---------------------------------------------------------------------------
-# _map_finish_reason -- pure
 # ---------------------------------------------------------------------------
 
 
@@ -94,12 +67,12 @@ def test_map_finish_reason_none_is_end_turn() -> None:
 
 
 def test_qwen_plugin_name() -> None:
-    plugin = QwenPlugin(api_key="test-key-123")
+    plugin = QwenPlugin(api_key="test-key-123", catalog=_CATALOG)
     assert plugin.name == "alibaba"
 
 
 def test_qwen_plugin_supported_models() -> None:
-    plugin = QwenPlugin(api_key="test-key-123")
+    plugin = QwenPlugin(api_key="test-key-123", catalog=_CATALOG)
     models = plugin.supported_models
     assert isinstance(models, list)
     assert "qwen3.8-max" in models
@@ -114,13 +87,13 @@ def test_qwen_plugin_supported_models() -> None:
 
 @pytest.mark.asyncio
 async def test_qwen_plugin_cancel_no_stream_id() -> None:
-    plugin = QwenPlugin(api_key="test-key-123")
+    plugin = QwenPlugin(api_key="test-key-123", catalog=_CATALOG)
     await plugin.cancel("nonexistent-stream")  # should not raise
 
 
 @pytest.mark.asyncio
 async def test_qwen_plugin_cancel_sets_event() -> None:
-    plugin = QwenPlugin(api_key="test-key-123")
+    plugin = QwenPlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._QwenPlugin__cancel_events["stream-1"] = event
 
@@ -130,7 +103,7 @@ async def test_qwen_plugin_cancel_sets_event() -> None:
 
 @pytest.mark.asyncio
 async def test_qwen_plugin_cancel_unknown_stream_is_noop() -> None:
-    plugin = QwenPlugin(api_key="test-key-123")
+    plugin = QwenPlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._QwenPlugin__cancel_events["stream-1"] = event
 
@@ -146,7 +119,7 @@ async def test_qwen_plugin_cancel_unknown_stream_is_noop() -> None:
 @pytest.mark.asyncio
 async def test_qwen_stream_query_yields_from_inner() -> None:
     """stream_query delegates to __stream_with_retry which yields from __raw_stream."""
-    plugin = QwenPlugin(api_key="test-key-123")
+    plugin = QwenPlugin(api_key="test-key-123", catalog=_CATALOG)
     captured_args: dict[str, Any] = {}
 
     async def _fake_with_retry(**kwargs: Any) -> Any:
@@ -239,7 +212,7 @@ def _not_cancelled() -> MagicMock:
 
 
 def _make_plugin() -> QwenPlugin:
-    plugin = QwenPlugin(api_key="test-key")
+    plugin = QwenPlugin(api_key="test-key", catalog=_CATALOG)
     plugin._QwenPlugin__client = MagicMock(spec=openai.AsyncOpenAI)
     return plugin
 
@@ -292,7 +265,7 @@ async def test_qwen_raw_stream_sends_enable_thinking_via_extra_body() -> None:
 
     assert captured["extra_body"] == {
         "enable_thinking": True,
-        "reasoning_effort": _DEFAULT_REASONING_EFFORT,
+        "reasoning_effort": _CATALOG.request_tier("qwen3.8-plus", None),
     }
     assert captured["model"] == "qwen3.8-plus"
 

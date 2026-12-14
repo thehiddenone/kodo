@@ -18,6 +18,7 @@ from kodo.common import ApiKey
 from kodo.llms import (
     CLOUD_THINKING_FAMILIES,
     DEFAULT_BEDROCK_REGION,
+    CloudCatalogView,
     LLMPlugin,
     LLMRouting,
     LoggingLLMPlugin,
@@ -54,8 +55,8 @@ from .._agenttools import agent_tool_specs
 from .._llm_selection import resolve_model_key
 from ._proto import EngineHost
 
-# Dotted plugin module (kodo.llms._cloud_registry's _CLOUD_VENDOR_MODULE
-# value) -> a (api_key, settings, key_source) constructor for that vendor's
+# Dotted plugin module (kodo.llms.get_cloud_vendor_module's value) -> a
+# (api_key, settings, key_source, kodo_dir) constructor for that vendor's
 # LLMPlugin. key_source re-reads the vendor's key: Bedrock's expires, and one
 # plugin serves a whole turn of LLM calls, so it needs the current one.
 # The full settings dict is passed (not just api_key) so a vendor whose
@@ -63,23 +64,40 @@ from ._proto import EngineHost
 # account-level toggle, and Bedrock, whose AWS region is a non-secret
 # per-vendor setting rather than part of the credential (doc/SETTINGS.md
 # §2.2c) -- can read it without a vendor-specific branch in _resolve_plugin
-# below. Adding a vendor here is
-# the last step after registering it in _cloud_registry.py and implementing
-# its plugin package.
-_VENDOR_PLUGIN_FACTORIES: dict[
-    str, Callable[[str, dict[str, object], Callable[[], Awaitable[str]]], LLMPlugin]
-] = {
-    "kodo.llms.anthropic": lambda api_key, _settings, _key_source: ClaudePlugin(api_key),
-    "kodo.llms.openai": lambda api_key, _settings, _key_source: GPTPlugin(api_key),
-    "kodo.llms.meta": lambda api_key, settings, _key_source: MusePlugin(
-        api_key, contributor=bool(settings.get("meta_contributor_tier", False))
+# below. kodo_dir hands every cloud-catalog vendor's plugin its catalog
+# (kodo.llms.CloudCatalogView, doc/CLOUD_CATALOG.md §7): supported_models
+# and every per-model request-shape decision read it. Adding a vendor here is
+# the last step after adding it to kodo.llms.cloud_catalog's CATALOG_VENDORS
+# (or giving it a catalog of its own) and implementing its plugin package.
+_PluginFactory = Callable[[str, dict[str, object], Callable[[], Awaitable[str]], Path], LLMPlugin]
+_VENDOR_PLUGIN_FACTORIES: dict[str, _PluginFactory] = {
+    "kodo.llms.anthropic": lambda api_key, _settings, _key_source, kodo_dir: ClaudePlugin(
+        api_key, CloudCatalogView("anthropic", kodo_dir)
     ),
-    "kodo.llms.google": lambda api_key, _settings, _key_source: GeminiPlugin(api_key),
-    "kodo.llms.alibaba": lambda api_key, _settings, _key_source: QwenPlugin(api_key),
-    "kodo.llms.deepseek": lambda api_key, _settings, _key_source: DeepSeekPlugin(api_key),
-    "kodo.llms.kimi": lambda api_key, _settings, _key_source: KimiPlugin(api_key),
-    "kodo.llms.openrouter": lambda api_key, _settings, _key_source: OpenRouterPlugin(api_key),
-    "kodo.llms.bedrock": lambda api_key, settings, key_source: BedrockPlugin(
+    "kodo.llms.openai": lambda api_key, _settings, _key_source, kodo_dir: GPTPlugin(
+        api_key, CloudCatalogView("openai", kodo_dir)
+    ),
+    "kodo.llms.meta": lambda api_key, settings, _key_source, kodo_dir: MusePlugin(
+        api_key,
+        CloudCatalogView("meta", kodo_dir),
+        contributor=bool(settings.get("meta_contributor_tier", False)),
+    ),
+    "kodo.llms.google": lambda api_key, _settings, _key_source, kodo_dir: GeminiPlugin(
+        api_key, CloudCatalogView("google", kodo_dir)
+    ),
+    "kodo.llms.alibaba": lambda api_key, _settings, _key_source, kodo_dir: QwenPlugin(
+        api_key, CloudCatalogView("alibaba", kodo_dir)
+    ),
+    "kodo.llms.deepseek": lambda api_key, _settings, _key_source, kodo_dir: DeepSeekPlugin(
+        api_key, CloudCatalogView("deepseek", kodo_dir)
+    ),
+    "kodo.llms.kimi": lambda api_key, _settings, _key_source, kodo_dir: KimiPlugin(
+        api_key, CloudCatalogView("kimi", kodo_dir)
+    ),
+    "kodo.llms.openrouter": lambda api_key, _settings, _key_source, _kodo_dir: OpenRouterPlugin(
+        api_key
+    ),
+    "kodo.llms.bedrock": lambda api_key, settings, key_source, _kodo_dir: BedrockPlugin(
         api_key, str(settings.get("bedrock_region", DEFAULT_BEDROCK_REGION)), key_source
     ),
 }
@@ -206,7 +224,7 @@ class LLMPlumbingMixin:
                 raise RuntimeError(f"API key request rejected: {key_result.error}")
             return key_result.api_key
 
-        plugin = factory(await current_key(), settings, current_key)
+        plugin = factory(await current_key(), settings, current_key, kodo_dir)
         routing = LLMRouting(residence="cloud", vendor=vendor)
         return LoggingLLMPlugin(plugin, self._llm_logs_dir()), model_key, routing
 

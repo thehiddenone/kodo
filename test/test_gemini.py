@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import openai
 import pytest
 
-from kodo.llms._cloud_thinking import cloud_thinking_default_tier, cloud_thinking_tiers
+from kodo.llms import CloudCatalogView
 from kodo.llms._interface import (
     ThinkingDelta,
     TokenDelta,
@@ -29,41 +30,13 @@ from kodo.llms._interface import (
     Usage,
 )
 from kodo.llms.google._gemini import (
-    _DEFAULT_REASONING_EFFORT,
-    _REASONING_EFFORTS,
     GeminiPlugin,
     _map_finish_reason,
-    _reasoning_effort_for,
 )
 
-# ---------------------------------------------------------------------------
-# _reasoning_effort_for -- pure
-# ---------------------------------------------------------------------------
+_CATALOG = CloudCatalogView("google", Path("/nonexistent-kodo-dir"))
 
 
-def test_reasoning_effort_forwards_every_valid_tier() -> None:
-    """Gemini's thinking levels are the tier slugs -- forwarded verbatim."""
-    for tier in sorted(_REASONING_EFFORTS):
-        assert _reasoning_effort_for(tier) == tier
-
-
-def test_reasoning_effort_none_falls_back_to_default() -> None:
-    assert _reasoning_effort_for(None) == _DEFAULT_REASONING_EFFORT
-
-
-def test_reasoning_effort_rejects_max_tier() -> None:
-    """Gemini has no "max" level -- a stale client value must not be sent on."""
-    assert _reasoning_effort_for("max") == _DEFAULT_REASONING_EFFORT
-
-
-def test_reasoning_effort_accepts_exactly_the_registered_family_tiers() -> None:
-    """Accepted set == the family catalog the server advertises (see test_gpt)."""
-    assert set(cloud_thinking_tiers("google")) == _REASONING_EFFORTS
-    assert cloud_thinking_default_tier("google") == _DEFAULT_REASONING_EFFORT
-
-
-# ---------------------------------------------------------------------------
-# _map_finish_reason -- pure
 # ---------------------------------------------------------------------------
 
 
@@ -93,12 +66,12 @@ def test_map_finish_reason_none_is_end_turn() -> None:
 
 
 def test_gemini_plugin_name() -> None:
-    plugin = GeminiPlugin(api_key="test-key-123")
+    plugin = GeminiPlugin(api_key="test-key-123", catalog=_CATALOG)
     assert plugin.name == "google"
 
 
 def test_gemini_plugin_supported_models() -> None:
-    plugin = GeminiPlugin(api_key="test-key-123")
+    plugin = GeminiPlugin(api_key="test-key-123", catalog=_CATALOG)
     models = plugin.supported_models
     assert isinstance(models, list)
     assert "gemini-3.6-flash" in models
@@ -112,13 +85,13 @@ def test_gemini_plugin_supported_models() -> None:
 
 @pytest.mark.asyncio
 async def test_gemini_plugin_cancel_no_stream_id() -> None:
-    plugin = GeminiPlugin(api_key="test-key-123")
+    plugin = GeminiPlugin(api_key="test-key-123", catalog=_CATALOG)
     await plugin.cancel("nonexistent-stream")  # should not raise
 
 
 @pytest.mark.asyncio
 async def test_gemini_plugin_cancel_sets_event() -> None:
-    plugin = GeminiPlugin(api_key="test-key-123")
+    plugin = GeminiPlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._GeminiPlugin__cancel_events["stream-1"] = event
 
@@ -128,7 +101,7 @@ async def test_gemini_plugin_cancel_sets_event() -> None:
 
 @pytest.mark.asyncio
 async def test_gemini_plugin_cancel_unknown_stream_is_noop() -> None:
-    plugin = GeminiPlugin(api_key="test-key-123")
+    plugin = GeminiPlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._GeminiPlugin__cancel_events["stream-1"] = event
 
@@ -144,7 +117,7 @@ async def test_gemini_plugin_cancel_unknown_stream_is_noop() -> None:
 @pytest.mark.asyncio
 async def test_gemini_stream_query_yields_from_inner() -> None:
     """stream_query delegates to __stream_with_retry which yields from __raw_stream."""
-    plugin = GeminiPlugin(api_key="test-key-123")
+    plugin = GeminiPlugin(api_key="test-key-123", catalog=_CATALOG)
     captured_args: dict[str, Any] = {}
 
     async def _fake_with_retry(**kwargs: Any) -> Any:
@@ -237,7 +210,7 @@ def _not_cancelled() -> MagicMock:
 
 
 def _make_plugin() -> GeminiPlugin:
-    plugin = GeminiPlugin(api_key="test-key")
+    plugin = GeminiPlugin(api_key="test-key", catalog=_CATALOG)
     plugin._GeminiPlugin__client = MagicMock(spec=openai.AsyncOpenAI)
     return plugin
 

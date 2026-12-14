@@ -21,6 +21,7 @@ from kodo.llms._interface import (
     TurnEnd,
     Usage,
 )
+from kodo.llms.cloud_catalog import CloudCatalogView
 
 from ._convert import build_chat_messages, build_openai_tools
 from ._retry import with_retry_iter
@@ -41,28 +42,24 @@ _BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 # Whether to request thinking output for a given model, via the
 # ``enable_thinking`` field DashScope's docs describe as passed through
 # ``extra_body`` (not a standard OpenAI Chat Completions parameter, see
-# https://www.alibabacloud.com/help/en/model-studio/deep-thinking). Every
-# model kodo registers today is one of Qwen's "hybrid" models -- Alibaba's
-# own docs describe these as thinking-enabled by default from the Qwen3.5
-# generation onward -- so this is set unconditionally True and passed
-# explicitly rather than relied on as an undocumented default, same
-# "one fixed reasoning setting per model, not per kodo tier" rationale as
-# kodo/llms/google/_gemini.py's own table (there is no per-tier knob to
-# thread through the silent-turn helpers for one vendor's benefit alone).
-# kodo always streams (stream=True below), which sidesteps a DashScope
-# quirk where some non-streaming thinking-model calls require the caller to
-# pass enable_thinking=False explicitly.
-_ENABLE_THINKING: dict[str, bool] = {
-    "qwen3.8-max": True,
-    "qwen3.8-plus": True,
-    "qwen3.8-flash": True,
-}
+# https://www.alibabacloud.com/help/en/model-studio/deep-thinking). The value
+# per model is the catalog hint ``enable_thinking``
+# (kodo/llms/alibaba/_catalog_table.py); every model registered today is one
+# of Qwen's "hybrid" models -- thinking-enabled by default from the Qwen3.5
+# generation onward -- and the flag is passed explicitly rather than relied
+# on as an undocumented default. A model with no hint (or absent from the
+# catalog) gets ``True``. kodo always streams (stream=True below), which
+# sidesteps a DashScope quirk where some non-streaming thinking-model calls
+# require the caller to pass enable_thinking=False explicitly.
 _DEFAULT_ENABLE_THINKING = True
 
 
-def _enable_thinking_for(model: str) -> bool:
-    """Fixed thinking-enabled flag for *model* (DashScope ``enable_thinking``)."""
-    return _ENABLE_THINKING.get(model, _DEFAULT_ENABLE_THINKING)
+def _extra_body(enable_thinking: bool, tier: str) -> dict[str, object]:
+    """DashScope's ``extra_body``: the thinking switch plus the (clamped) tier, if any."""
+    body: dict[str, object] = {"enable_thinking": enable_thinking}
+    if tier:
+        body["reasoning_effort"] = tier
+    return body
 
 
 # *How hard* to think, on top of the always-on `enable_thinking` switch above,
@@ -82,24 +79,11 @@ def _enable_thinking_for(model: str) -> bool:
 # tokens), is deliberately never sent: qwen3.8-max rejects a request carrying
 # both, and a graded effort maps onto kodo's tier control without a second
 # token-budget scale to reconcile.
-_REASONING_EFFORTS = frozenset({"low", "medium", "xhigh"})
-_DEFAULT_REASONING_EFFORT = "xhigh"
-
-
-def _reasoning_effort_for(thinking_level: str | None) -> str:
-    """DashScope ``reasoning_effort`` for this request's thinking tier.
-
-    Args:
-        thinking_level (str | None): Session tier slug, or ``None``. Anything
-            outside :data:`_REASONING_EFFORTS` falls back to the family
-            default rather than being forwarded to the API.
-
-    Returns:
-        str: A valid ``reasoning_effort`` value.
-    """
-    if thinking_level in _REASONING_EFFORTS:
-        return str(thinking_level)
-    return _DEFAULT_REASONING_EFFORT
+# The vocabulary and its default are the catalog thinking family in
+# kodo/llms/alibaba/_catalog_table.py; each model's own catalog
+# `thinking_tiers` clamps the session tier
+# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
+# that takes no tier gets no effort field at all.
 
 
 def _map_finish_reason(reason: str | None) -> str:
@@ -146,16 +130,19 @@ class QwenPlugin(LLMPlugin):
     """
 
     __client: openai.AsyncOpenAI
+    __catalog: CloudCatalogView
     __cancel_events: dict[str, asyncio.Event]
 
-    def __init__(self, api_key: str) -> None:
-        """Initialise with an Alibaba Cloud Model Studio (DashScope) API key.
+    def __init__(self, api_key: str, catalog: CloudCatalogView) -> None:
+        """Initialise with a Model Studio (DashScope) API key and the Alibaba catalog.
 
         Args:
             api_key (str): Model Studio API key (not written to disk per NFR-06).
+            catalog (CloudCatalogView): The Alibaba model catalog.
         """
         # max_retries=0: kodo.llms._provider_retry/_gateway own retry/backoff.
         self.__client = openai.AsyncOpenAI(api_key=api_key, base_url=_BASE_URL, max_retries=0)
+        self.__catalog = catalog
         self.__cancel_events = {}
 
     @property
@@ -164,7 +151,7 @@ class QwenPlugin(LLMPlugin):
 
     @property
     def supported_models(self) -> list[str]:
-        return ["qwen3.8-max", "qwen3.8-plus", "qwen3.8-flash"]
+        return [m.model_id for m in self.__catalog.models()]
 
     def stream_query(
         self,
@@ -280,10 +267,9 @@ class QwenPlugin(LLMPlugin):
             model=model,
             messages=oai_messages,
             tools=oai_tools if oai_tools else openai.NOT_GIVEN,
-            extra_body={
-                "enable_thinking": _enable_thinking_for(model),
-                "reasoning_effort": _reasoning_effort_for(thinking_level),
-            },
+            extra_body=_extra_body(
+                self.__enable_thinking(model), self.__catalog.request_tier(model, thinking_level)
+            ),
             stream=True,
             stream_options={"include_usage": True},
         )
@@ -360,3 +346,8 @@ class QwenPlugin(LLMPlugin):
             ),
             stop_reason=_map_finish_reason(finish_reason),
         )
+
+    def __enable_thinking(self, model: str) -> bool:
+        info = self.__catalog.get(model)
+        hint = info.hints.get("enable_thinking") if info is not None else None
+        return hint if isinstance(hint, bool) else _DEFAULT_ENABLE_THINKING

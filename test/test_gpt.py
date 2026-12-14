@@ -12,12 +12,13 @@ Mirrors test_claude.py's shape (the Anthropic plugin's equivalent). Covers:
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-from kodo.llms._cloud_thinking import cloud_thinking_default_tier, cloud_thinking_tiers
+from kodo.llms import CloudCatalogView
 from kodo.llms._interface import (
     ThinkingDelta,
     TokenDelta,
@@ -27,47 +28,13 @@ from kodo.llms._interface import (
     Usage,
 )
 from kodo.llms.openai._gpt import (
-    _DEFAULT_REASONING_EFFORT,
-    _REASONING_EFFORTS,
     GPTPlugin,
     _map_stop_reason,
-    _reasoning_effort_for,
 )
 
-# ---------------------------------------------------------------------------
-# _reasoning_effort_for -- pure
-# ---------------------------------------------------------------------------
+_CATALOG = CloudCatalogView("openai", Path("/nonexistent-kodo-dir"))
 
 
-def test_reasoning_effort_forwards_every_valid_tier() -> None:
-    """A tier the API accepts goes out verbatim -- no translation table."""
-    for tier in sorted(_REASONING_EFFORTS):
-        assert _reasoning_effort_for(tier) == tier
-
-
-def test_reasoning_effort_none_falls_back_to_default() -> None:
-    assert _reasoning_effort_for(None) == _DEFAULT_REASONING_EFFORT
-
-
-def test_reasoning_effort_unknown_tier_falls_back_to_default() -> None:
-    """An out-of-family value is never forwarded (it would 400)."""
-    assert _reasoning_effort_for("unlimited") == _DEFAULT_REASONING_EFFORT
-
-
-def test_reasoning_effort_accepts_exactly_the_registered_family_tiers() -> None:
-    """The plugin's accepted set is the family catalog's, read off the registry.
-
-    Spec-driven rather than a second hardcoded list: kodo.llms._cloud_thinking
-    is what the server advertises and what thinking_level.set validates
-    against, so a tier that is offered but rejected here would silently
-    degrade to the default.
-    """
-    assert set(cloud_thinking_tiers("openai")) == _REASONING_EFFORTS
-    assert cloud_thinking_default_tier("openai") == _DEFAULT_REASONING_EFFORT
-
-
-# ---------------------------------------------------------------------------
-# _map_stop_reason -- pure
 # ---------------------------------------------------------------------------
 
 
@@ -110,12 +77,12 @@ def test_map_stop_reason_incomplete_with_no_details_is_incomplete() -> None:
 
 
 def test_gpt_plugin_name() -> None:
-    plugin = GPTPlugin(api_key="test-key-123")
+    plugin = GPTPlugin(api_key="test-key-123", catalog=_CATALOG)
     assert plugin.name == "openai"
 
 
 def test_gpt_plugin_supported_models() -> None:
-    plugin = GPTPlugin(api_key="test-key-123")
+    plugin = GPTPlugin(api_key="test-key-123", catalog=_CATALOG)
     models = plugin.supported_models
     assert isinstance(models, list)
     assert len(models) >= 1
@@ -130,13 +97,13 @@ def test_gpt_plugin_supported_models() -> None:
 
 @pytest.mark.asyncio
 async def test_gpt_plugin_cancel_no_stream_id() -> None:
-    plugin = GPTPlugin(api_key="test-key-123")
+    plugin = GPTPlugin(api_key="test-key-123", catalog=_CATALOG)
     await plugin.cancel("nonexistent-stream")  # should not raise
 
 
 @pytest.mark.asyncio
 async def test_gpt_plugin_cancel_sets_event() -> None:
-    plugin = GPTPlugin(api_key="test-key-123")
+    plugin = GPTPlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._GPTPlugin__cancel_events["stream-1"] = event
 
@@ -146,7 +113,7 @@ async def test_gpt_plugin_cancel_sets_event() -> None:
 
 @pytest.mark.asyncio
 async def test_gpt_plugin_cancel_unknown_stream_is_noop() -> None:
-    plugin = GPTPlugin(api_key="test-key-123")
+    plugin = GPTPlugin(api_key="test-key-123", catalog=_CATALOG)
     event = asyncio.Event()
     plugin._GPTPlugin__cancel_events["stream-1"] = event
 
@@ -162,7 +129,7 @@ async def test_gpt_plugin_cancel_unknown_stream_is_noop() -> None:
 @pytest.mark.asyncio
 async def test_gpt_stream_query_yields_from_inner() -> None:
     """stream_query delegates to __stream_with_retry which yields from __raw_stream."""
-    plugin = GPTPlugin(api_key="test-key-123")
+    plugin = GPTPlugin(api_key="test-key-123", catalog=_CATALOG)
     captured_args: dict[str, Any] = {}
 
     async def _fake_with_retry(**kwargs: Any) -> Any:
@@ -314,7 +281,7 @@ class _FakeResponseStreamCtx:
 
 
 def _make_plugin() -> GPTPlugin:
-    return GPTPlugin(api_key="test-key")
+    return GPTPlugin(api_key="test-key", catalog=_CATALOG)
 
 
 def _patch_client(plugin: GPTPlugin, stream_events: list, final: MagicMock | None = None) -> None:
