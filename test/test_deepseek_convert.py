@@ -2,10 +2,10 @@
 
 DeepSeek's OpenAI-compatible endpoint speaks Chat Completions, the same wire
 shape as the Google/Alibaba/local-llamacpp plugins -- so these cases mirror
-test_alibaba_convert.py's, except there is no ``thought_signature``-style
-replay mechanism to test (see kodo/llms/deepseek/_convert.py's module
-docstring): a ``thinking`` block is asserted dropped outright, with no
-extra_content round-trip case at all.
+test_alibaba_convert.py's, except that a ``thinking`` block is passed back as
+the assistant message's ``reasoning_content`` (DeepSeek rejects a
+tool-carrying request whose earlier assistant turns lack it; see
+kodo/llms/deepseek/_convert.py's module docstring).
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ def test_build_chat_messages_string_user_message() -> None:
 
 def test_build_chat_messages_string_assistant_message() -> None:
     result = build_chat_messages("sys", [Message(role="assistant", content="Hi there")])
-    assert result[1] == {"role": "assistant", "content": "Hi there"}
+    assert result[1] == {"role": "assistant", "content": "Hi there", "reasoning_content": ""}
 
 
 def test_build_chat_messages_strips_callout_from_assistant_string_content() -> None:
@@ -129,25 +129,61 @@ def test_build_chat_messages_user_tool_result_flattens_list_content() -> None:
 
 
 # ---------------------------------------------------------------------------
-# build_chat_messages -- thinking blocks dropped, not re-wrapped
+# build_chat_messages -- thinking blocks passed back as reasoning_content
 # ---------------------------------------------------------------------------
 
 
-def test_build_chat_messages_drops_thinking_block() -> None:
+def test_build_chat_messages_passes_thinking_back_as_reasoning_content() -> None:
     blocks = [{"type": "thinking", "thinking": "let me think"}]
     result = build_chat_messages("sys", [Message(role="assistant", content=blocks)])
     assert result[1]["content"] is None
+    assert result[1]["reasoning_content"] == "let me think"
     assert "<think>" not in str(result[1])
 
 
-def test_build_chat_messages_drops_thinking_but_keeps_surrounding_text() -> None:
+def test_build_chat_messages_keeps_thinking_out_of_the_visible_text() -> None:
     blocks = [
         {"type": "thinking", "thinking": "let me think"},
         {"type": "text", "text": "the answer"},
     ]
     result = build_chat_messages("sys", [Message(role="assistant", content=blocks)])
     assert result[1]["content"] == "the answer"
-    assert "let me think" not in result[1]["content"]
+    assert result[1]["reasoning_content"] == "let me think"
+
+
+def test_build_chat_messages_tool_call_turn_carries_its_reasoning() -> None:
+    blocks = [
+        {"type": "thinking", "thinking": "first "},
+        {"type": "thinking", "thinking": "second"},
+        {"type": "tool_use", "id": "call_1", "name": "read_file", "input": {"path": "a"}},
+    ]
+    result = build_chat_messages("sys", [Message(role="assistant", content=blocks)])
+    assert result[1]["reasoning_content"] == "first second"
+    assert result[1]["tool_calls"] == [
+        {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "read_file", "arguments": '{"path": "a"}'},
+        }
+    ]
+
+
+def test_every_assistant_message_carries_reasoning_content() -> None:
+    """DeepSeek wants the field on every earlier assistant turn, thinking or not."""
+    messages = [
+        Message(role="user", content="hi"),
+        Message(role="assistant", content="hello"),
+        Message(role="assistant", content=[{"type": "text", "text": "no thinking here"}]),
+        Message(
+            role="assistant",
+            content=[{"type": "tool_use", "id": "c", "name": "read_file", "input": {}}],
+        ),
+    ]
+    result = build_chat_messages("sys", messages)
+    assistants = [m for m in result if m["role"] == "assistant"]
+    assert len(assistants) == 3
+    assert all(m["reasoning_content"] == "" for m in assistants)
+    assert all("reasoning_content" not in m for m in result if m["role"] != "assistant")
 
 
 # ---------------------------------------------------------------------------

@@ -9,13 +9,19 @@ a separate copy, not an import of any of them — see
 :mod:`kodo.llms._cloud_registry`'s module docstring on vendor packages being
 self-contained.
 
-A persisted ``thinking`` block is dropped outright on replay, same as every
-other vendor here except Gemini. No DeepSeek documentation was found
-describing a ``thought_signature``-style mandatory replay requirement for a
-prior turn's reasoning (unlike Gemini's own thinking models, see
-doc/LLM_REGISTRY.md) — dropping it is the conservative default that matches
-3 of the now-5 vendors in this codebase, flagged here as an assumption to
-revisit if DeepSeek's docs turn up a stricter requirement later.
+Every assistant message carries ``reasoning_content``: the text of its
+persisted ``thinking`` blocks, or ``""`` when it has none. DeepSeek requires
+it: "for requests carrying the tools parameter, the reasoning_content must be
+fully passed back to the API in all subsequent requests — even for turns
+where the model did not perform a tool call. If your code does not correctly
+pass back reasoning_content, the API will return a 400 error."
+(https://api-docs.deepseek.com/guides/thinking_mode). Without tools it is
+"ignored and will not be concatenated into the context", so it is sent
+unconditionally. Verified live 2026-12-13: a tool-carrying request whose
+replayed tool-call turn lacked the field was rejected with HTTP 400 ("The
+`reasoning_content` in the thinking mode must be passed back to the API"),
+and the same history carrying it — with ``""`` on an earlier text-only turn —
+was accepted.
 
 There is no cache-breakpoint logic here: DeepSeek's own context caching is
 automatic and disk-backed (https://api-docs.deepseek.com/guides/kv_cache),
@@ -51,13 +57,13 @@ def _flatten_content(content: object) -> str:
 
 def _expand_assistant(blocks: list[dict[str, object]]) -> list[dict[str, object]]:
     text_parts: list[str] = []
+    thinking_parts: list[str] = []
     tool_calls: list[dict[str, object]] = []
     for block in blocks:
         block_type = block.get("type")
         if block_type == "thinking":
-            # Dropped -- see module docstring on why this differs from
-            # Gemini's mandatory-replay `thought_signature` handling.
-            continue
+            # Passed back as reasoning_content -- see the module docstring.
+            thinking_parts.append(str(block.get("thinking", "")))
         elif block_type == "text":
             # One-way notifications to the user; never replayed as context.
             text_parts.append(strip_kodo_callouts(str(block.get("text", ""))))
@@ -75,6 +81,7 @@ def _expand_assistant(blocks: list[dict[str, object]]) -> list[dict[str, object]
     msg: dict[str, object] = {
         "role": "assistant",
         "content": " ".join(text_parts) if text_parts else None,
+        "reasoning_content": "".join(thinking_parts),
     }
     if tool_calls:
         msg["tool_calls"] = tool_calls
@@ -102,8 +109,15 @@ def _expand_user(blocks: list[dict[str, object]]) -> list[dict[str, object]]:
 
 def _expand_message(msg: Message) -> list[dict[str, object]]:
     if isinstance(msg.content, str):
-        content = strip_kodo_callouts(msg.content) if msg.role == "assistant" else msg.content
-        return [{"role": msg.role, "content": content}]
+        if msg.role == "assistant":
+            return [
+                {
+                    "role": "assistant",
+                    "content": strip_kodo_callouts(msg.content),
+                    "reasoning_content": "",
+                }
+            ]
+        return [{"role": msg.role, "content": msg.content}]
     blocks = msg.content
     if msg.role == "assistant":
         return _expand_assistant(blocks)
