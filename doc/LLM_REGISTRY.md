@@ -448,8 +448,12 @@ The request shape is read per model from the catalog view:
 * The session's `google_thinking_level` is clamped to the model's
   `thinking_tiers` (`CloudCatalogView.request_tier`) and sent as the direct
   `reasoning_effort=` kwarg, which Google maps onto the model's thinking level.
-* No `max_tokens` is sent. Google's default output limit is the model's own
-  `outputTokenLimit`, which is the catalog's `max_output_tokens`.
+* No `max_tokens` is sent, so Google applies its own default. That default is
+  not the catalog's `max_output_tokens` everywhere: Gemini 4's default cap is
+  65,536 tokens, and only non-streaming calls on `gemini-4-carbon`/`-argon`
+  stop at 32,768, which is what the API reports as their `outputTokenLimit`.
+  Kōdo streams, so capping `max_tokens` at `max_output_tokens` would halve
+  Carbon's output.
 * Google's catalog carries no `hints`.
 
 Streamed reasoning text arrives on `delta.reasoning_content`.

@@ -48,12 +48,13 @@ _BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 #   one absent from the catalog gets the session tier unclamped. The endpoint
 #   rejects `reasoning_effort` sent together with a native
 #   thinking_level/thinking_budget in extra_body -- kodo only sends the former.
-# * Output ceiling: no `max_tokens` is sent. Google's default output limit is
-#   the model's own `outputTokenLimit` ("The default value varies by model, see
-#   the `Model.output_token_limit` attribute",
-#   https://aistudio.google.com/api-reference/generate-content, 2026-12-13),
-#   which is exactly the catalog's `max_output_tokens`, so sending it would
-#   change nothing.
+# * Output ceiling: no `max_tokens` is sent, so Google applies its own default.
+#   That default is NOT always the catalog's `max_output_tokens` (the API's
+#   `outputTokenLimit`): on Gemini 4 "the default `max_output_tokens` cap is
+#   65,536 tokens", and only non-streaming calls on gemini-4-carbon/argon stop
+#   at 32,768 (https://aistudio.google.com/docs/thinking, 2026-12-13), while
+#   the API lists Carbon's outputTokenLimit as 32768. Kodo streams, so capping
+#   `max_tokens` at `max_output_tokens` would halve Carbon's output; don't.
 # * Hints: Google's catalog carries none; every model shares this shape.
 
 
