@@ -65,6 +65,7 @@ THINKING_FAMILY = CloudThinkingFamily(
 
 _TO_MAX = ("low", "medium", "high", "xhigh", "max")
 _TO_XHIGH = ("low", "medium", "high", "xhigh")
+_PRO = ("medium", "high", "xhigh")
 
 #: Per alias id: name, description (the model page's tagline), context_window
 #: (the page's "Maximum input tokens"; where the page gives only the total
@@ -74,7 +75,10 @@ _TO_XHIGH = ("low", "medium", "high", "xhigh")
 #: max_output_tokens, thinking_tiers (the page's
 #: ``reasoning.effort`` values minus "none"/"minimal") and thinking_default
 #: (the page's documented default; "" where the page states none, or where
-#: the default is "none", which Kōdo cannot select).
+#: the default is "none", which Kōdo cannot select). The ``-healthcare``
+#: configurations have no model page (``/models/<id>`` answers 404), so they
+#: have no row: name, limits and tiers stay unknown and the plugin sends them
+#: no effort; only their price is known (:data:`PRICES`).
 MODEL_FACTS: dict[str, CloudModelInfo] = {
     # source: https://developers.openai.com/api/docs/models/gpt-6.3-astra, 2026-12-13
     "gpt-6.3-astra": CloudModelInfo(
@@ -214,6 +218,18 @@ MODEL_FACTS: dict[str, CloudModelInfo] = {
         thinking_default="medium",
     ),
     # The page gives a 1,050,000 context window and no maximum input.
+    # source: https://developers.openai.com/api/docs/models/gpt-5.5-pro, 2026-12-13
+    "gpt-5.5-pro": CloudModelInfo(
+        vendor=VENDOR,
+        model_id="gpt-5.5-pro",
+        name="GPT-5.5 Pro",
+        description="Version of GPT-5.5 that produces smarter and more precise responses.",
+        context_window=922_000,
+        max_output_tokens=128_000,
+        thinking_tiers=_PRO,
+        thinking_default="high",
+    ),
+    # The page gives a 1,050,000 context window and no maximum input.
     # source: https://developers.openai.com/api/docs/models/gpt-5.4, 2026-12-13
     "gpt-5.4": CloudModelInfo(
         vendor=VENDOR,
@@ -223,6 +239,18 @@ MODEL_FACTS: dict[str, CloudModelInfo] = {
         context_window=922_000,
         max_output_tokens=128_000,
         thinking_tiers=_TO_XHIGH,
+    ),
+    # The page gives a 1,050,000 context window and no maximum input.
+    # source: https://developers.openai.com/api/docs/models/gpt-5.4-pro, 2026-12-13
+    "gpt-5.4-pro": CloudModelInfo(
+        vendor=VENDOR,
+        model_id="gpt-5.4-pro",
+        name="GPT-5.4 Pro",
+        description="Version of GPT-5.4 that produces smarter and more precise responses.",
+        context_window=922_000,
+        max_output_tokens=128_000,
+        thinking_tiers=_PRO,
+        thinking_default="medium",
     ),
     # source: https://developers.openai.com/api/docs/models/gpt-5.4-mini, 2026-12-13
     "gpt-5.4-mini": CloudModelInfo(
@@ -266,6 +294,20 @@ MODEL_FACTS: dict[str, CloudModelInfo] = {
         context_window=272_000,
         max_output_tokens=128_000,
         thinking_tiers=_TO_XHIGH,
+    ),
+    # The page gives a 400,000 context window and no maximum input.
+    # source: https://developers.openai.com/api/docs/models/gpt-5.2-pro, 2026-12-13
+    "gpt-5.2-pro": CloudModelInfo(
+        vendor=VENDOR,
+        model_id="gpt-5.2-pro",
+        name="GPT-5.2 Pro",
+        description=(
+            "Previous pro model for professional work that produces smarter and more "
+            "precise responses."
+        ),
+        context_window=272_000,
+        max_output_tokens=128_000,
+        thinking_tiers=_PRO,
     ),
     # The page gives a 400,000 context window and no maximum input.
     # source: https://developers.openai.com/api/docs/models/gpt-5.1, 2026-12-13
@@ -329,7 +371,13 @@ def _price(base: _Rates, long_context: _Rates | None = None) -> CloudPricing:
 # GPT-5.6 and later, cache writes cost 1.25x the standard, uncached
 # input-token rate for the default 30-minute lifetime"). Where the page shows
 # "-" for writes (models before GPT-5.6, which that surcharge does not cover)
-# a write is billed as ordinary input, so cache_write equals the input rate.
+# a write is billed as ordinary input, so cache_write equals the input rate;
+# where it shows "-" for cached input (the -pro models) a cached token is
+# billed as ordinary input too, so cache_read equals the input rate. The
+# -healthcare rows are the page's "Healthcare model configurations" table;
+# its "-" write rates for GPT-6 Astra and GPT-6.1 Sol healthcare fall under
+# the guide's "GPT-5.6 and later" rule, so they are 1.25x input, as on the
+# plain GPT-6 Astra and GPT-6.1 Sol rows.
 # Rows without long-context columns get a single tier. GPT-5.6 Sol/Terra/Luna
 # also price the ids old session logs reference (no OpenAI id Kōdo ever drove
 # has retired).
@@ -348,12 +396,22 @@ PRICES: dict[str, CloudPricing] = {
     "gpt-5.6-terra": _price((2.00, 12.00, 2.50, 0.20), (4.00, 18.00, 5.00, 0.40)),
     "gpt-5.6-luna": _price((0.20, 1.20, 0.25, 0.02), (0.40, 1.80, 0.50, 0.04)),
     "gpt-5.5": _price((5.00, 30.00, 5.00, 0.50), (10.00, 45.00, 10.00, 1.00)),
+    "gpt-5.5-pro": _price((30.00, 180.00, 30.00, 30.00), (60.00, 270.00, 60.00, 60.00)),
     "gpt-5.4": _price((2.50, 15.00, 2.50, 0.25), (5.00, 22.50, 5.00, 0.50)),
+    "gpt-5.4-pro": _price((30.00, 180.00, 30.00, 30.00), (60.00, 270.00, 60.00, 60.00)),
     "gpt-5.4-mini": _price((0.75, 4.50, 0.75, 0.075)),
     "gpt-5.4-nano": _price((0.20, 1.25, 0.20, 0.02)),
     "gpt-5.3-codex": _price((1.75, 14.00, 1.75, 0.175)),
     "gpt-5.2": _price((1.75, 14.00, 1.75, 0.175)),
+    "gpt-5.2-pro": _price((21.00, 168.00, 21.00, 21.00)),
     "gpt-5.1": _price((1.25, 10.00, 1.25, 0.125)),
+    "gpt-6.3-astra-healthcare": _price((8.00, 40.00, 10.00, 0.40), (16.00, 60.00, 20.00, 0.80)),
+    "gpt-6.2-astra-healthcare": _price((8.00, 40.00, 10.00, 0.40), (16.00, 60.00, 20.00, 0.80)),
+    "gpt-6.2-sol-healthcare": _price((2.00, 10.00, 2.50, 0.10), (4.00, 15.00, 5.00, 0.20)),
+    "gpt-6.1-sol-healthcare": _price((2.00, 10.00, 2.50, 0.10), (4.00, 15.00, 5.00, 0.20)),
+    "gpt-6.1-terra-healthcare": _price((1.00, 5.00, 1.25, 0.05), (2.00, 7.50, 2.50, 0.10)),
+    "gpt-6-astra-healthcare": _price((10.00, 50.00, 12.50, 1.00), (20.00, 75.00, 25.00, 2.00)),
+    "gpt-6-luna-healthcare": _price((0.10, 0.50, 0.125, 0.01), (0.20, 0.75, 0.25, 0.02)),
 }
 
 #: Default model per effort tier, most preferred first (doc/CLOUD_CATALOG.md

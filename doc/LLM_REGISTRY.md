@@ -184,52 +184,63 @@ only `id`, `object`, `created`, `owned_by` and `shutdown_date` — no
 capability, modality or endpoint field, and `owned_by` is `"system"` for
 nearly everything — so the drivable set is an id pattern plus one API field:
 
-1. keep `gpt-<major>[.<minor>][-<variant>][-YYYY-MM-DD]` with `major >= 5`
-   (GPT-5 is the first generation that accepts the `reasoning` field the
-   plugin always sends) and `variant` one of `astra`, `sol`, `terra`, `luna`,
-   `codex`, `mini`, `nano` or none. That leaves out `-pro` (the docs warn
-   such requests "may take several minutes" and recommend background mode;
-   Kōdo only streams), the `-healthcare` variants (on neither the models nor
-   the pricing page), `-search-api`, every audio/realtime/live/transcribe/
-   tts/image model, embeddings, moderation and the rolling `chat-latest`
-   alias. A new variant name stays out until it is added to the pattern;
+1. keep `gpt-<major>[.<minor>][-<variant>][-healthcare][-YYYY-MM-DD]` with
+   `major >= 5` (GPT-5 is the first generation that accepts the `reasoning`
+   field the plugin always sends) and `variant` one of `astra`, `sol`,
+   `terra`, `luna`, `pro`, `codex`, `mini`, `nano` or none. The `-pro` models
+   are Responses-only, the endpoint the plugin streams from (their docs warn a
+   request "may take several minutes"; a live `gpt-5.5-pro` stream completed
+   on 2026-12-13). The `-healthcare` ids are the pricing page's "Healthcare
+   model configurations" (a live `gpt-6.2-sol-healthcare` call completed on
+   2026-12-13). The pattern leaves out `-search-api`, every audio/realtime/
+   live/transcribe/tts/image model, embeddings, moderation and the rolling
+   `chat-latest` alias. A new variant name stays out until it is added to
+   the pattern;
 2. previews are excluded (a `-preview` suffix does not match);
 3. dated snapshots are kept, listed right after their alias, and share its
    table facts (name `"GPT-5.5 (2026-04-23)"`);
 4. a non-null `shutdown_date` marks the model `deprecated` (hidden from the
    pickers, still resolvable — D1).
 
-On 2026-12-13 that keeps 24 of the 94 listed ids, 19 visible: `gpt-6.3-astra`,
+On 2026-12-13 that keeps 37 of the 94 listed ids, 32 visible: `gpt-6.3-astra`,
 `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`,
-`gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`/`-terra`/`-luna`, `gpt-5.5`, `gpt-5.4`,
-`gpt-5.4-mini`, `gpt-5.2` (plus the dated snapshots of the last four);
-deprecated are `gpt-5.4-nano` (and its snapshot), `gpt-5.3-codex` and
-`gpt-5.1` (and its snapshot). Display order is flagship first: version
-descending, then variant (astra, sol, terra, luna, base, codex, mini, nano),
-alias before snapshots.
+`gpt-6-sol`, `gpt-6-luna`, the seven `-healthcare` configurations of those
+(all but `gpt-6-sol`), `gpt-5.6-sol`/`-terra`/`-luna`, `gpt-5.5`,
+`gpt-5.5-pro`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.4-mini`, `gpt-5.2`,
+`gpt-5.2-pro` (plus the dated snapshots of the last seven); deprecated are
+`gpt-5.4-nano` (and its snapshot), `gpt-5.3-codex` and `gpt-5.1` (and its
+snapshot). Display order is flagship first: version descending, then variant
+(astra, sol, terra, luna, base, pro, codex, mini, nano), a `-healthcare` id
+after its plain counterpart, alias before snapshots.
 
 The API reports no name, limit, effort set or price (there is no pricing
 endpoint: `GET /v1/pricing` answers 404), so `_catalog_table.py` supplies
 them per alias id, each row citing the OpenAI page it came from:
 `MODEL_FACTS` (name; the model page's tagline as `description`; its
 "Maximum input tokens" as `context_window` — 922,000 for GPT-6.x/5.6,
-272,000 for GPT-5.4 mini/nano and GPT-5.3-Codex; GPT-5.5, 5.4, 5.2 and 5.1
-give only the total window, so theirs is that total minus the 128,000 max
-output (922,000 and 272,000), the relation every page stating both figures
-shows; 128,000 `max_output_tokens`; `thinking_tiers` — the page's `reasoning.effort` values
-minus `none`/`minimal`; `thinking_default` — the page's default, `""` where
-none is stated or it is `none`), `RECOMMENDATIONS` (the current four),
+272,000 for GPT-5.4 mini/nano and GPT-5.3-Codex; GPT-5.5, 5.4, 5.2, 5.1 and
+the three Pro models give only the total window, so theirs is that total
+minus the 128,000 max output (922,000 and 272,000), the relation every page
+stating both figures shows; 128,000 `max_output_tokens`; `thinking_tiers` —
+the page's `reasoning.effort` values minus `none`/`minimal` (medium, high,
+xhigh for the Pro models); `thinking_default` — the page's default, `""`
+where none is stated or it is `none`), `RECOMMENDATIONS` (the current four),
 `PRICES` and `TIER_PREFERENCES`. `enrich` fills only fields the API left
 unknown; nothing it reported is overridden. GPT-6.2 Sol and GPT-6.2 Astra
 document no effort list (only that `none` is rejected); `low` and `max` were
-accepted live on 2026-12-13, so both carry low…max.
+accepted live on 2026-12-13, so both carry low…max. The `-healthcare`
+configurations have no model page (`/models/<id>` answers 404), so they have
+no `MODEL_FACTS` row: they show under their id with no description or limits,
+take no effort parameter, and are priced from the pricing page (D1).
 
 `PRICES` (<https://developers.openai.com/api/docs/pricing>): Standard rates,
 `(input, output, cache_write, cache_read)` per 1M tokens, with a second
 `CloudPriceTier` above 272,000 prompt tokens where the page has long-context
 columns. `cache_write` is the default 30-minute write rate (1.25× input on
 GPT-5.6 and later; Kōdo never sets `prompt_cache_options.ttl`); models before
-GPT-5.6 show no write rate, so a write is billed as ordinary input. Prices
+GPT-5.6 show no write rate, so a write is billed as ordinary input. The Pro
+models show no cached-input rate either, so a cached token is billed as
+ordinary input. Prices
 are keyed by exact alias id (a dated snapshot uses its alias's row), so an id
 the table does not know is "price unknown", never a neighbour's rate. The
 GPT-5.6 rows keep pricing the ids older session logs reference.

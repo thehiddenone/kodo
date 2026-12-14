@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "vendor": "openai",
-  "generated_at": 1797226162.071001,
+  "generated_at": 1797226931.073218,
   "fetched_at": null,
   "models": [
     {
@@ -21,6 +21,21 @@
     },
     {
       "vendor": "openai",
+      "model_id": "gpt-6.3-astra-healthcare",
+      "name": "gpt-6.3-astra-healthcare",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1796440342,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
       "model_id": "gpt-6.2-astra",
       "name": "gpt-6.2-astra",
       "description": "",
@@ -32,6 +47,21 @@
       "thinking_default": "",
       "hints": {},
       "created": 1793430042,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
+      "model_id": "gpt-6.2-astra-healthcare",
+      "name": "gpt-6.2-astra-healthcare",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1793430049,
       "deprecated": false
     },
     {
@@ -51,6 +81,21 @@
     },
     {
       "vendor": "openai",
+      "model_id": "gpt-6.2-sol-healthcare",
+      "name": "gpt-6.2-sol-healthcare",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1793642076,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
       "model_id": "gpt-6.1-sol",
       "name": "gpt-6.1-sol",
       "description": "",
@@ -62,6 +107,21 @@
       "thinking_default": "",
       "hints": {},
       "created": 1790552874,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
+      "model_id": "gpt-6.1-sol-healthcare",
+      "name": "gpt-6.1-sol-healthcare",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1793049919,
       "deprecated": false
     },
     {
@@ -81,6 +141,21 @@
     },
     {
       "vendor": "openai",
+      "model_id": "gpt-6.1-terra-healthcare",
+      "name": "gpt-6.1-terra-healthcare",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1795119466,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
       "model_id": "gpt-6-astra",
       "name": "gpt-6-astra",
       "description": "",
@@ -92,6 +167,21 @@
       "thinking_default": "",
       "hints": {},
       "created": 1787853604,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
+      "model_id": "gpt-6-astra-healthcare",
+      "name": "gpt-6-astra-healthcare",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1792179292,
       "deprecated": false
     },
     {
@@ -122,6 +212,21 @@
       "thinking_default": "",
       "hints": {},
       "created": 1789406102,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
+      "model_id": "gpt-6-luna-healthcare",
+      "name": "gpt-6-luna-healthcare",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1795119471,
       "deprecated": false
     },
     {
@@ -201,6 +306,36 @@
     },
     {
       "vendor": "openai",
+      "model_id": "gpt-5.5-pro",
+      "name": "gpt-5.5-pro",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1776894349,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
+      "model_id": "gpt-5.5-pro-2026-04-23",
+      "name": "gpt-5.5-pro-2026-04-23",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1776894470,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
       "model_id": "gpt-5.4",
       "name": "gpt-5.4",
       "description": "",
@@ -227,6 +362,36 @@
       "thinking_default": "",
       "hints": {},
       "created": 1772654062,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
+      "model_id": "gpt-5.4-pro",
+      "name": "gpt-5.4-pro",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1772659601,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
+      "model_id": "gpt-5.4-pro-2026-03-05",
+      "name": "gpt-5.4-pro-2026-03-05",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1772659657,
       "deprecated": false
     },
     {
@@ -332,6 +497,36 @@
       "thinking_default": "",
       "hints": {},
       "created": 1765313028,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
+      "model_id": "gpt-5.2-pro",
+      "name": "gpt-5.2-pro",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1765343983,
+      "deprecated": false
+    },
+    {
+      "vendor": "openai",
+      "model_id": "gpt-5.2-pro-2025-12-11",
+      "name": "gpt-5.2-pro-2025-12-11",
+      "description": "",
+      "recommendation": "",
+      "context_window": 0,
+      "max_output_tokens": 0,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1765343959,
       "deprecated": false
     },
     {

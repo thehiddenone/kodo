@@ -26,6 +26,9 @@ from kodo.llms.openai import OpenAICatalogSource
 _FIXTURE = Path(__file__).parent / "fixtures" / "openai" / "models_list.json"
 _VENDOR = "openai"
 _KEY = "sk-test-openai-catalog"
+#: The id marker of OpenAI's "Healthcare model configurations", which have no
+#: model page, so the tables price them but cannot describe them.
+_HEALTHCARE = "-healthcare"
 
 
 def _recorded() -> dict[str, object]:
@@ -41,20 +44,31 @@ def _rows() -> list[dict[str, object]]:
 # rule's golden output.
 _EXPECTED_IDS = [
     "gpt-6.3-astra",
+    "gpt-6.3-astra-healthcare",
     "gpt-6.2-astra",
+    "gpt-6.2-astra-healthcare",
     "gpt-6.2-sol",
+    "gpt-6.2-sol-healthcare",
     "gpt-6.1-sol",
+    "gpt-6.1-sol-healthcare",
     "gpt-6.1-terra",
+    "gpt-6.1-terra-healthcare",
     "gpt-6-astra",
+    "gpt-6-astra-healthcare",
     "gpt-6-sol",
     "gpt-6-luna",
+    "gpt-6-luna-healthcare",
     "gpt-5.6-sol",
     "gpt-5.6-terra",
     "gpt-5.6-luna",
     "gpt-5.5",
     "gpt-5.5-2026-04-23",
+    "gpt-5.5-pro",
+    "gpt-5.5-pro-2026-04-23",
     "gpt-5.4",
     "gpt-5.4-2026-03-05",
+    "gpt-5.4-pro",
+    "gpt-5.4-pro-2026-03-05",
     "gpt-5.4-mini",
     "gpt-5.4-mini-2026-03-17",
     "gpt-5.4-nano",
@@ -62,6 +76,8 @@ _EXPECTED_IDS = [
     "gpt-5.3-codex",
     "gpt-5.2",
     "gpt-5.2-2025-12-11",
+    "gpt-5.2-pro",
+    "gpt-5.2-pro-2025-12-11",
     "gpt-5.1",
     "gpt-5.1-2025-11-13",
 ]
@@ -177,7 +193,7 @@ async def test_fetch_drops_every_listed_non_drivable_model() -> None:
     models, _ = await _fetch([_recorded()])
     kept = {m.model_id for m in models}
     dropped = {str(r["id"]) for r in _rows()} - kept
-    for marker in ("-pro", "-healthcare", "-search-api", "audio", "realtime", "image", "tts"):
+    for marker in ("-search-api", "audio", "realtime", "image", "tts"):
         assert any(marker in model_id for model_id in dropped), marker
         assert not any(marker in model_id for model_id in kept), marker
     assert not any(model_id.startswith("gpt-4") for model_id in kept)
@@ -239,6 +255,8 @@ async def test_fetch_raises_on_an_http_error() -> None:
 async def test_enrich_fills_every_current_model_from_the_tables(tmp_path: Path) -> None:
     view = await _fixture_view(tmp_path)
     for model in view.models():
+        if _HEALTHCARE in model.model_id:
+            continue
         assert model.context_window > 0, model.model_id
         assert model.name != model.model_id, model.model_id
         assert model.description, model.model_id
@@ -246,6 +264,17 @@ async def test_enrich_fills_every_current_model_from_the_tables(tmp_path: Path) 
         assert model.pricing is not None and model.pricing.source == "table", model.model_id
         assert model.thinking_tiers, model.model_id
         assert model.thinking_default in ("", *model.thinking_tiers), model.model_id
+
+
+async def test_a_model_without_a_facts_row_is_still_listed_and_priced(tmp_path: Path) -> None:
+    """D1: the healthcare configurations have no model page, yet they still show."""
+    view = await _fixture_view(tmp_path)
+    healthcare = [m for m in view.models() if _HEALTHCARE in m.model_id]
+    assert healthcare
+    for model in healthcare:
+        assert model.name == model.model_id and model.thinking_tiers == (), model.model_id
+        assert model.pricing is not None, model.model_id
+        assert view.request_tier(model.model_id, "high") == "", model.model_id
 
 
 async def test_every_tier_default_model_carries_a_recommendation(tmp_path: Path) -> None:
@@ -335,11 +364,11 @@ async def test_long_context_prompts_switch_to_the_higher_rates(tmp_path: Path) -
         assert long_context.input > base.input and long_context.output > base.output
 
 
-async def test_cache_reads_cost_less_than_uncached_input(tmp_path: Path) -> None:
+async def test_cache_reads_never_cost_more_than_uncached_input(tmp_path: Path) -> None:
     view = await _fixture_view(tmp_path)
     for model in view.models():
         assert model.pricing is not None
-        assert 0.0 < model.pricing.base.cache_read < model.pricing.base.input, model.model_id
+        assert 0.0 < model.pricing.base.cache_read <= model.pricing.base.input, model.model_id
         assert model.pricing.base.cache_write >= model.pricing.base.input, model.model_id
 
 
@@ -391,4 +420,4 @@ async def test_request_tier_clamps_to_each_models_tiers(tmp_path: Path) -> None:
         for level in family.tiers:
             expected = clamp_thinking_tier(level, model.thinking_tiers, family.tiers)
             assert view.request_tier(model.model_id, level) == expected
-            assert expected in model.thinking_tiers
+            assert expected in (model.thinking_tiers or ("",))

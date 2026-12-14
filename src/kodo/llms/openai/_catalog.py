@@ -11,16 +11,19 @@ an id pattern; the one API field that decides anything is ``shutdown_date``.
 The filter rule (mechanical, applied to every listed model):
 
 1. Keep an id only when it matches
-   ``gpt-<major>[.<minor>][-<variant>][-YYYY-MM-DD]`` with ``major >= 5`` and
-   ``variant`` one of ``astra``, ``sol``, ``terra``, ``luna``, ``codex``,
-   ``mini``, ``nano`` (or absent). GPT-5 is the first generation that takes
-   the Responses API ``reasoning`` field the plugin always sends; GPT-4.x and
-   GPT-4o do not. The variant allowlist leaves out, by construction: ``-pro``
-   (docs: requests "may take several minutes", "try using background mode";
-   Kōdo only streams), ``-healthcare`` (on neither the models nor the pricing
-   page), ``-search-api``, every audio/realtime/live/transcribe/tts/image
-   model, embeddings, moderation and the rolling ``chat-latest`` alias. A
-   future variant name stays out until it is added here.
+   ``gpt-<major>[.<minor>][-<variant>][-healthcare][-YYYY-MM-DD]`` with
+   ``major >= 5`` and ``variant`` one of ``astra``, ``sol``, ``terra``,
+   ``luna``, ``pro``, ``codex``, ``mini``, ``nano`` (or absent). GPT-5 is the
+   first generation that takes the Responses API ``reasoning`` field the
+   plugin always sends; GPT-4.x and GPT-4o do not. ``-pro`` models are
+   Responses-only, which is the endpoint the plugin streams from (their docs
+   warn a request "may take several minutes"; a live ``gpt-5.5-pro`` stream
+   completed on 2026-12-13). ``-healthcare`` ids are the pricing page's
+   "Healthcare model configurations" (a live ``gpt-6.2-sol-healthcare`` call
+   completed on 2026-12-13). The pattern leaves out ``-search-api``, every
+   audio/realtime/live/transcribe/tts/image model, embeddings, moderation and
+   the rolling ``chat-latest`` alias. A future variant name stays out until it
+   is added here.
 2. Previews are excluded: a ``-preview`` suffix does not match the pattern.
 3. Dated snapshots are kept next to their alias (both are drivable ids the
    API lists); a snapshot shares its alias's table facts.
@@ -28,8 +31,9 @@ The filter rule (mechanical, applied to every listed model):
    ``deprecated=True`` (doc D1: hidden from pickers, still resolvable).
 
 Display order is flagship first: version descending, then variant (astra,
-sol, terra, luna, base, codex, mini, nano), then the alias before its dated
-snapshots, newest snapshot first.
+sol, terra, luna, base, pro, codex, mini, nano), a ``-healthcare`` id right
+after its plain counterpart, then the alias before its dated snapshots,
+newest snapshot first.
 
 The fetch returns API facts only — ``model_id``, ``created``,
 ``deprecated``; ``name`` is the id, as the API has none. :meth:`enrich` fills
@@ -71,17 +75,18 @@ _MODELS_URL = "https://api.openai.com/v1/models"
 
 _DRIVABLE = re.compile(
     r"^gpt-(?P<major>\d+)(?:\.(?P<minor>\d+))?"
-    r"(?:-(?P<variant>astra|sol|terra|luna|codex|mini|nano))?"
+    r"(?:-(?P<variant>astra|sol|terra|luna|pro|codex|mini|nano))?"
+    r"(?P<healthcare>-healthcare)?"
     r"(?:-(?P<date>\d{4}-\d{2}-\d{2}))?$"
 )
 _MIN_MAJOR = 5
-_VARIANT_ORDER = ("astra", "sol", "terra", "luna", "", "codex", "mini", "nano")
+_VARIANT_ORDER = ("astra", "sol", "terra", "luna", "", "pro", "codex", "mini", "nano")
 #: Upper bound on followed cursors — a guard against a server that never
 #: stops answering ``has_more: true``.
 _MAX_PAGES = 100
 
 
-_DisplayKey = tuple[int, int, int, int, int]
+_DisplayKey = tuple[int, int, int, int, int, int]
 
 
 def _display_key(match: re.Match[str]) -> _DisplayKey:
@@ -91,6 +96,7 @@ def _display_key(match: re.Match[str]) -> _DisplayKey:
         -int(match.group("major")),
         -int(match.group("minor") or 0),
         _VARIANT_ORDER.index(match.group("variant") or ""),
+        1 if match.group("healthcare") else 0,
         1 if date else 0,
         -int(date.replace("-", "")) if date else 0,
     )
