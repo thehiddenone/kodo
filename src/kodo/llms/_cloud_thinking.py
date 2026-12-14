@@ -60,9 +60,11 @@ __all__ = [
 #: The families of the vendors that have no catalog source.
 _RUNTIME_CATALOG_FAMILIES: dict[str, CloudThinkingFamily] = {
     # OpenRouter's unified `reasoning.effort`
-    # (https://openrouter.ai/docs/use-cases/reasoning-tokens) — the first
-    # vendor to get this control (doc/LLM_REGISTRY.md §3a). Also accepts
-    # "minimal"/"xhigh"/"none", which kōdo never sends.
+    # (https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) — the
+    # first vendor to get this control (doc/LLM_REGISTRY.md §3a). The API also
+    # takes "none"/"minimal"/"xhigh"; the plugin clamps a session tier to the
+    # target model's own supported efforts, so it may send "minimal" or
+    # "xhigh", never "none".
     "openrouter": CloudThinkingFamily(
         family="openrouter_reasoning_effort",
         tiers=("low", "medium", "high", "max"),
