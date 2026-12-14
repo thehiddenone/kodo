@@ -2780,8 +2780,12 @@ async def _handle_cloud_models_refresh(req: Request) -> None:
 
     Shaped like ``_handle_bedrock_models_refresh`` above: the key comes in
     the request (a control-connection handler has no session to pull one
-    over), the fetch is awaited, and the reply carries the vendor's catalog
-    as it stands afterwards. An unknown vendor or an empty key is an
+    over), and the reply carries the vendor's catalog as it stands after the
+    fetch. Unlike it, the reply comes from a background task, as
+    ``_handle_bedrock_token_generate``'s does: the connection registry awaits
+    handlers one frame at a time, and a vendor fetch may take up to 30 s, so
+    a client refreshing several vendors must not queue the connection's
+    other messages behind them. An unknown vendor or an empty key is an
     ``ok: false`` reply, not an error frame; a failed fetch keeps the
     last-known-good catalog (``refresh_cloud_catalog``'s own fallback) and
     reports why. The key is never stored or logged.
@@ -2789,24 +2793,28 @@ async def _handle_cloud_models_refresh(req: Request) -> None:
     kodo_dir = kodo_user_dir()
     vendor = str(req.env.payload.get("vendor", ""))
     api_key = str(req.env.payload.get("api_key", ""))
-    error: str | None
-    if vendor not in CATALOG_VENDORS:
-        error = f"Unknown cloud catalog vendor {vendor!r}"
-    elif not api_key:
-        error = "No API key"
-    else:
-        error = (await refresh_cloud_catalog(vendor, api_key, kodo_dir)).error
-    await req.reply(
-        {
-            "type": "cloud.models.refresh.ack",
-            "vendor": vendor,
-            "ok": error is None,
-            "error": error,
-            "registry": (
-                _cloud_vendor_payload(vendor, kodo_dir) if vendor in CATALOG_VENDORS else None
-            ),
-        }
-    )
+
+    async def run() -> None:
+        error: str | None
+        if vendor not in CATALOG_VENDORS:
+            error = f"Unknown cloud catalog vendor {vendor!r}"
+        elif not api_key:
+            error = "No API key"
+        else:
+            error = (await refresh_cloud_catalog(vendor, api_key, kodo_dir)).error
+        await req.reply(
+            {
+                "type": "cloud.models.refresh.ack",
+                "vendor": vendor,
+                "ok": error is None,
+                "error": error,
+                "registry": (
+                    _cloud_vendor_payload(vendor, kodo_dir) if vendor in CATALOG_VENDORS else None
+                ),
+            }
+        )
+
+    asyncio.create_task(run())
 
 
 async def _handle_bedrock_profiles_list(req: Request) -> None:

@@ -2702,8 +2702,11 @@ vendor, with the environment's key.
 `cloud_registry[vendor]` carries it, as it stands after the attempt. Like
 §7.6i, the key travels in the request because a control-connection handler
 has no session to pull one over; the server never stores or logs it, and
-scrubs it from any `error` text. Replies synchronously (one fetch, 30 s
-cap). Outcomes, none of them an error frame:
+scrubs it from any `error` text. The reply comes from a background task
+once the fetch ends (30 s cap), so the connection's other messages are
+answered meanwhile and several refreshes may be in flight at once; match
+each ack by its correlation id or `vendor`. Outcomes, none of them an error
+frame:
 
 | case | `ok` | `error` | `registry` |
 |---|---|---|---|

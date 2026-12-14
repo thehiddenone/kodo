@@ -752,6 +752,34 @@ async def test_cloud_models_refresh_failure_reports_the_error_without_the_key(
     assert registry["fetched_at"] is None
 
 
+async def test_a_slow_cloud_models_refresh_does_not_hold_up_other_control_messages(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vendor = CATALOG_VENDORS[0]
+    source = catalog_source(vendor)
+    assert source is not None
+    async with aiohttp.ClientSession() as session:
+        models = await source.fetch("", session)
+    release = asyncio.Event()
+
+    async def gated_fetch(api_key: str, session: object) -> list[object]:
+        await release.wait()
+        return list(models)
+
+    monkeypatch.setattr(source, "fetch", gated_fetch)
+    monkeypatch.setattr(f"{_APP}.list_bedrock_profiles", lambda: ["default"])
+    refresh_id = await _send(ws, "cloud.models.refresh", vendor=vendor, api_key="sk-x")
+    other = await _request(ws, "bedrock.profiles.list")
+    assert other["type"] == "bedrock.profiles.list.ack"
+    release.set()
+    while True:
+        env = await _recv(ws)
+        if env.kind == "response" and env.correlation_id == refresh_id:
+            break
+    assert env.payload["type"] == "cloud.models.refresh.ack"
+    assert env.payload["ok"] is True
+
+
 async def test_cloud_models_refresh_of_an_unknown_vendor_is_not_ok(
     ws: aiohttp.ClientWebSocketResponse,
 ) -> None:

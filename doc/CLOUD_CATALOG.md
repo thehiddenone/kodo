@@ -412,6 +412,9 @@ behavior unless the design said otherwise.
 
 **Wire and clients**
 
+* `cloud.models.refresh` replies from a background task (as
+  `bedrock.token.generate` does), because the connection registry runs a
+  connection's control handlers one at a time and a fetch may take 30 s.
 * `cloud.models.refresh` with an unknown vendor (including `openrouter` and
   `bedrock`) replies `registry: null`; with an empty key it replies `ok:
   false`, `error: "No API key"` and the vendor's current object, for live and
