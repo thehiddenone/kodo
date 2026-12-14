@@ -76,7 +76,7 @@ class OpenRouterPlugin(LLMPlugin):
     OpenAI-compatible Chat Completions endpoint, with the same
     exponential-backoff retries and cancellation support as the other cloud
     plugins. Unlike every other vendor here, ``model`` is not drawn from a
-    small compiled-in set (:mod:`kodo.llms._cloud_registry`) — it is either
+    vendor's cloud model catalog (:mod:`kodo.llms.cloud_catalog`) — it is either
     the special router pseudo-model ``"openrouter/auto"`` or any of the 400+
     models in OpenRouter's own dynamically fetched catalog
     (:mod:`kodo.llms._openrouter_catalog`), so this plugin never assumes
@@ -95,8 +95,8 @@ class OpenRouterPlugin(LLMPlugin):
       mapped directly onto OpenRouter's own unified ``reasoning.effort``
       parameter (https://openrouter.ai/docs/use-cases/reasoning-tokens).
     * **Cost is read off the response, not computed from a pricing table.**
-      Every other vendor's ``compute_cost`` multiplies token counts by a
-      hand-maintained per-model USD/token table. That doesn't scale to 400+
+      Every catalog vendor's cost multiplies token counts by its model's
+      catalog price (:mod:`kodo.llms._pricing`). That doesn't scale to 400+
       models, and can't work at all for ``openrouter/auto`` (its own catalog
       entry reports ``-1`` pricing — its real per-token rate depends on
       whichever model it routes a request to). OpenRouter's own Chat

@@ -47,7 +47,7 @@ _BASE_URL = "https://api.meta.ai/v1"
 # thinking_level (kodo.llms._cloud_thinking's "meta" family) on every call and
 # it lands verbatim in the Responses API's `reasoning.effort`
 # (https://dev.meta.ai/docs/reasoning). Meta has no effort-tiered lineup
-# (kodo/llms/_cloud_registry.py's _META_MODELS docstring) -- Muse Spark 1.2 is
+# (kodo/llms/meta/_catalog_table.py's MODELS comment) -- Muse Spark 1.2 is
 # one model spanning all four of kodo's capability tiers -- so the session
 # tier is the *only* thing that varies reasoning depth here.
 #
@@ -79,7 +79,7 @@ def _reasoning_effort_for(thinking_level: str | None) -> str:
 
 # The suffix Meta's Model API model id gets when the account-level
 # "contributor" tier is active (settings.json's meta_contributor_tier,
-# threaded in via MusePlugin's constructor) -- see kodo/llms/meta/_usage.py
+# threaded in via MusePlugin's constructor) -- see kodo/llms/meta/_catalog_table.py's PRICES
 # for the discounted pricing row it selects.
 _CONTRIBUTOR_SUFFIX = "-contributor"
 
@@ -114,7 +114,7 @@ class MusePlugin(LLMPlugin):
     ``kodo/runtime/_engine/_llm.py``'s vendor factory and passed in here.
     When set, every outbound call's model id gets a ``-contributor`` suffix
     (both the actual API request and the ``Usage.model`` reported back, so
-    :mod:`kodo.llms.meta._usage` prices it at the discounted rate) --
+    kodo.llms.meta._catalog_table's PRICES price it at the discounted rate) --
     ``supported_models``/the cloud registry still only ever expose the bare
     ``muse-spark-1.2`` id, since the toggle is account-wide, not a model a
     user picks per effort tier.
@@ -312,7 +312,7 @@ class MusePlugin(LLMPlugin):
                     ),
                     # api_model (not the caller's nominal `model`) so a
                     # contributor-tier call prices at the discounted rate --
-                    # see kodo.llms.meta._usage.compute_cost.
+                    # see kodo.llms.meta._catalog_table.PRICES.
                     model=api_model,
                 )
                 yield TurnEnd(usage=usage, stop_reason=_map_stop_reason(final, made_tool_call))

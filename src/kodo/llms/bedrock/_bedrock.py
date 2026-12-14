@@ -109,8 +109,8 @@ class BedrockPlugin(LLMPlugin):
       providers are priced per-region through a separate AWS Price List API
       (a different service, a different IAM grant). So unlike OpenRouter --
       whose whole cost story is ``Usage.provider_reported_cost`` -- Bedrock
-      leaves that ``None`` *and* has no ``compute_cost``: this vendor is
-      absent from ``_CLOUD_VENDOR_MODEL_PREFIX``, so
+      leaves that ``None`` *and* has no catalog price: this vendor has no catalog source and no
+      Bedrock id starts with a catalog vendor's priced ``model_prefix``, so
       :func:`kodo.llms._pricing.compute_cost` returns ``0.0`` and the UI
       shows tokens without a dollar figure. Documented, not accidental.
     """

@@ -1,7 +1,7 @@
 """Cross-registry context-window lookup.
 
 A *model key* means different things depending on residence: for cloud it's
-the ``model_id`` (also the ``CloudLLMEntry`` registry key); for local it's the
+the ``model_id`` (also the cloud catalog's lookup key); for local it's the
 ``LocalLLMEntry.name``. This module accepts either without the caller having
 to know which — the compaction/context-limit code only ever has the key that
 was already resolved via ``_resolve_model_key`` (kodo/runtime/_engine/_llm.py).
@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ._bedrock_catalog import get_bedrock_model
-from ._cloud_registry import get_cloud_registry
+from ._cloud_registry import find_cloud_vendor, get_cloud_entry
 from ._openrouter_catalog import get_openrouter_model
 from .local_registry import LaunchChoice, get_local_registry, resolve_effective_llama_config
 
@@ -26,13 +26,13 @@ _DEFAULT_CONTEXT_WINDOW = 262_144
 def get_context_window(model_key: str, kodo_dir: Path, choice: LaunchChoice | None = None) -> int:
     """Return the maximum context window (in tokens) for *model_key*.
 
-    Checks the cloud registry (by ``model_id``) first, then the two
-    aggregator vendors' own fetched/cached catalogs
-    (:mod:`kodo.llms._openrouter_catalog`, :mod:`kodo.llms._bedrock_catalog`
-    — neither is part of the cloud registry above, since both are dynamic,
-    not compiled in), then the local registry (by name) — for a local entry, its *active
-    configuration*'s ``context_window`` takes precedence over the entry's own
-    (see :func:`kodo.llms.resolve_effective_llama_config`), since that is the
+    Checks the cloud model catalog (by ``model_id``, deprecated models
+    included) first, then the two aggregator vendors' own fetched/cached
+    catalogs (:mod:`kodo.llms._openrouter_catalog`,
+    :mod:`kodo.llms._bedrock_catalog`), then the local registry (by name) —
+    for a local entry, its *active configuration*'s ``context_window`` takes
+    precedence over the entry's own (see
+    :func:`kodo.llms.resolve_effective_llama_config`), since that is the
     context size actually launched. Falls back to
     :data:`_DEFAULT_CONTEXT_WINDOW` for an unknown key or one whose
     ``context_window``/``context_length`` is unset/non-positive — including
@@ -42,9 +42,9 @@ def get_context_window(model_key: str, kodo_dir: Path, choice: LaunchChoice | No
     Args:
         model_key: A cloud ``model_id``, an OpenRouter/Bedrock catalog id, or
             a local registry name.
-        kodo_dir: User-level ``~/.kodo`` directory (needed to load the local
-            registry's external/custom entries and both aggregator catalog
-            caches).
+        kodo_dir: User-level ``~/.kodo`` directory (needed to load the cloud
+            catalogs, the local registry's external/custom entries and both
+            aggregator catalog caches).
         choice: For a local key, the profile and knobs it launches with — a
             bound session's own (doc/SESSION_LLM_BINDING.md D6); ``None``
             (default) uses the registry's stored choice. Ignored for cloud keys.
@@ -52,10 +52,14 @@ def get_context_window(model_key: str, kodo_dir: Path, choice: LaunchChoice | No
     Returns:
         int: The model's context window in tokens (always > 0).
     """
-    for vendor_models in get_cloud_registry().values():
-        for entry in vendor_models:
-            if entry.model_id == model_key:
-                return entry.context_window if entry.context_window > 0 else _DEFAULT_CONTEXT_WINDOW
+    vendor = find_cloud_vendor(model_key, kodo_dir)
+    cloud_entry = get_cloud_entry(vendor, model_key, kodo_dir) if vendor is not None else None
+    if cloud_entry is not None:
+        return (
+            cloud_entry.context_window
+            if cloud_entry.context_window > 0
+            else _DEFAULT_CONTEXT_WINDOW
+        )
 
     openrouter_model = get_openrouter_model(kodo_dir, model_key)
     if openrouter_model is not None and openrouter_model.context_length > 0:

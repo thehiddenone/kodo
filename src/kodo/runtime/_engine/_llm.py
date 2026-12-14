@@ -16,6 +16,7 @@ from pathlib import Path
 from kodo.agents import SubAgent
 from kodo.common import ApiKey
 from kodo.llms import (
+    CLOUD_THINKING_FAMILIES,
     DEFAULT_BEDROCK_REGION,
     LLMPlugin,
     LLMRouting,
@@ -27,17 +28,14 @@ from kodo.llms import (
     TokenDelta,
     ToolCallEvent,
     TurnEnd,
+    cloud_thinking_default_tier,
+    cloud_thinking_tiers,
     default_cache_breakpoints,
-    get_cloud_registry,
+    find_cloud_vendor,
     get_cloud_vendor_module,
     get_local_registry,
     local_thinking_default_tier,
     local_thinking_tiers,
-)
-from kodo.llms._cloud_thinking import (
-    CLOUD_THINKING_FAMILIES,
-    cloud_thinking_default_tier,
-    cloud_thinking_tiers,
 )
 from kodo.llms.alibaba import QwenPlugin
 from kodo.llms.anthropic import ClaudePlugin
@@ -115,14 +113,6 @@ def _thinking_default_for(base_llm: str) -> str:
     return local_thinking_default_tier(base_llm)
 
 
-def _find_cloud_vendor_for_model_id(model_id: str) -> str | None:
-    """Return the vendor key whose hardcoded registry contains *model_id*."""
-    for vendor, models in get_cloud_registry().items():
-        if any(m.model_id == model_id for m in models):
-            return vendor
-    return None
-
-
 class LLMPlumbingMixin:
     """Plugin resolution — per-dispatch, reads fresh settings each time."""
 
@@ -151,7 +141,7 @@ class LLMPlumbingMixin:
             str: A local registry name (local mode) or a cloud ``model_id``
                 (cloud mode).
         """
-        return resolve_model_key(self._effective_settings(), capability)
+        return resolve_model_key(self._effective_settings(), capability, kodo_user_dir())
 
     async def _resolve_plugin(
         self: EngineHost, capability: str, force_model_key: str | None = None
@@ -200,7 +190,7 @@ class LLMPlumbingMixin:
             )
             return LoggingLLMPlugin(plugin, self._llm_logs_dir()), model_key, routing
 
-        vendor = _find_cloud_vendor_for_model_id(model_key) or str(
+        vendor = find_cloud_vendor(model_key, kodo_dir) or str(
             settings.get("active_cloud_vendor", "anthropic")
         )
         self._current_vendor = vendor
@@ -243,7 +233,7 @@ class LLMPlumbingMixin:
         if str(settings.get("mode", "cloud")) == "cloud":
             vendor = str(settings.get("active_cloud_vendor", "anthropic"))
             return vendor if vendor in CLOUD_THINKING_FAMILIES else ""
-        model_key = resolve_model_key(settings, self._top_agent_capability())
+        model_key = resolve_model_key(settings, self._top_agent_capability(), kodo_user_dir())
         entry = get_local_registry(kodo_user_dir()).get(model_key)
         return entry.base_llm if entry is not None else ""
 

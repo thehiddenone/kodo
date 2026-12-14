@@ -40,6 +40,7 @@ from kodo.harbor import (
     main,
 )
 from kodo.llms import get_cloud_registry, get_local_registry
+from kodo.project import kodo_user_dir
 
 # ---------------------------------------------------------------------------
 # Stand-ins
@@ -746,7 +747,7 @@ def test_llama_url_excludes_the_standalone_server_flags(
 def test_llama_url_needs_a_local_model(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    model = get_cloud_registry()["anthropic"][0].model_id
+    model = get_cloud_registry(kodo_user_dir())["anthropic"][0].model_id
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     argv = ["run", "--model", f"anthropic/{model}", "--dataset", "hello-world@1.0"]
 
@@ -1029,7 +1030,7 @@ def test_closing_stdin_interrupts_the_run_and_harbor_winds_down_first(tmp_path: 
     task = tmp_path / "task"
     task.mkdir()
     mark = tmp_path / "harbor-started"
-    model = get_cloud_registry()["anthropic"][0].model_id
+    model = get_cloud_registry(kodo_user_dir())["anthropic"][0].model_id
     env = {
         **os.environ,
         "HOME": str(tmp_path),

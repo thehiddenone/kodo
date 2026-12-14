@@ -25,7 +25,7 @@ revisit if Alibaba's docs turn up a stricter requirement later.
 
 There is no cache-breakpoint logic here: Alibaba's OpenAI-compatible endpoint
 has no ``cache_control`` marker mechanism (context caching is automatic, see
-:mod:`kodo.llms.alibaba._usage`), so ``LLMPlugin.stream_query``'s
+:mod:`kodo.llms.alibaba._catalog_table`), so ``LLMPlugin.stream_query``'s
 ``cache_breakpoints`` argument is simply accepted and ignored by the caller,
 per that method's documented contract for providers without explicit caching.
 """

@@ -27,6 +27,7 @@ from kodo.llms import (
     TurnEnd,
     Usage,
 )
+from kodo.project import kodo_user_dir
 from kodo.runtime import WorkflowEngine
 from kodo.runtime._engine import _llm
 from kodo.runtime._session import SessionState
@@ -122,19 +123,6 @@ def _isolated_kodo_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# _find_cloud_vendor_for_model_id
-# ---------------------------------------------------------------------------
-
-
-def test_find_cloud_vendor_for_model_id_found() -> None:
-    assert _llm._find_cloud_vendor_for_model_id("claude-opus-4-8") == "anthropic"
-
-
-def test_find_cloud_vendor_for_model_id_not_found() -> None:
-    assert _llm._find_cloud_vendor_for_model_id("nonexistent-model-xyz") is None
-
-
-# ---------------------------------------------------------------------------
 # _resolve_model_key
 # ---------------------------------------------------------------------------
 
@@ -177,7 +165,7 @@ def test_resolve_model_key_cloud_mode_falls_back_to_registry_first_model() -> No
     key = engine._resolve_model_key("high")
     from kodo.llms import get_cloud_registry
 
-    assert key == get_cloud_registry()["anthropic"][0].model_id
+    assert key == get_cloud_registry(kodo_user_dir())["anthropic"][0].model_id
 
 
 def test_resolve_model_key_unknown_vendor_falls_back_to_capability_name() -> None:
@@ -195,7 +183,10 @@ def test_resolve_model_key_malformed_vendor_map_is_tolerated() -> None:
     )
     from kodo.llms import get_cloud_registry
 
-    assert engine._resolve_model_key("high") == get_cloud_registry()["anthropic"][0].model_id
+    assert (
+        engine._resolve_model_key("high")
+        == get_cloud_registry(kodo_user_dir())["anthropic"][0].model_id
+    )
 
 
 def test_resolve_model_key_malformed_models_map_is_tolerated() -> None:
@@ -204,7 +195,10 @@ def test_resolve_model_key_malformed_models_map_is_tolerated() -> None:
     )
     from kodo.llms import get_cloud_registry
 
-    assert engine._resolve_model_key("high") == get_cloud_registry()["anthropic"][0].model_id
+    assert (
+        engine._resolve_model_key("high")
+        == get_cloud_registry(kodo_user_dir())["anthropic"][0].model_id
+    )
 
 
 def test_resolve_model_key_openrouter_manual_mode_uses_per_tier_pick() -> None:

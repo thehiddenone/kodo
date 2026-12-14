@@ -1,11 +1,10 @@
 """Dynamic OpenRouter model catalog — fetched, not compiled in.
 
-Every other cloud vendor's models live in a hardcoded ``CloudLLMEntry`` tuple
-in :mod:`kodo.llms._cloud_registry`. OpenRouter is an aggregator with 400+
-models (as of 2026-08-17) across many upstream providers, with per-model
-pricing/context-length/reasoning-support metadata that changes over time — a
-hand-maintained tuple isn't a fit (see ``_cloud_registry``'s module
-docstring on why OpenRouter is deliberately absent from it). This module owns
+The seven direct vendors' models live in the cloud model catalog
+(:mod:`kodo.llms.cloud_catalog`, doc/CLOUD_CATALOG.md). OpenRouter is an
+aggregator with 400+ models (as of 2026-08-17) across many upstream
+providers, with per-model pricing/context-length/reasoning-support metadata
+that changes over time, and keeps this catalog of its own instead. This module owns
 fetching OpenRouter's own public catalog (``GET
 https://openrouter.ai/api/v1/models``, no API key required) and caching it to
 ``~/.kodo/etc/openrouter-models.json`` — the same directory

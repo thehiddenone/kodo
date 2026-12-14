@@ -90,7 +90,7 @@ import sys
 from pathlib import Path
 
 from kodo.agents import PACKAGED_AGENTS_DIR, AgentLoadError, AgentRegistry, SubAgent
-from kodo.llms import CloudLLMEntry, get_cloud_registry, get_local_registry
+from kodo.llms import find_cloud_vendor, get_local_registry
 from kodo.llms.llamacpp import build_openai_tools, get_local_model_manager
 from kodo.project import kodo_agents_dir, kodo_skills_dir, kodo_user_dir
 from kodo.runtime import agent_tool_specs
@@ -267,22 +267,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parsed
 
 
-def _find_cloud_entry(model_id: str) -> CloudLLMEntry | None:
-    """Look up *model_id* across every cloud vendor (there is no flat cloud registry key).
-
-    Args:
-        model_id (str): The API model identifier, e.g. ``"claude-sonnet-5"``.
-
-    Returns:
-        CloudLLMEntry | None: The matching entry, or ``None`` if no vendor has it.
-    """
-    for models in get_cloud_registry().values():
-        for entry in models:
-            if entry.model_id == model_id:
-                return entry
-    return None
-
-
 def _first_installed_local_model(kodo_dir: Path) -> str | None:
     """The first installed entry in the local registry, in registry order.
 
@@ -348,7 +332,8 @@ def _resolve(
             )
             return None, None, 2
     elif (
-        get_local_registry(kodo_dir).get(model_arg) is None and _find_cloud_entry(model_arg) is None
+        get_local_registry(kodo_dir).get(model_arg) is None
+        and find_cloud_vendor(model_arg, kodo_dir) is None
     ):
         print(
             f"Error: unknown LLM id {model_arg!r} — not in the local or cloud registry",

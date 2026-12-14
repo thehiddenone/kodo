@@ -229,7 +229,9 @@ class BindingMixin:
 
         previous_binding = self._bound_selection()
         if previous_binding is not None and previous_binding != target:
-            new_key = resolve_model_key(target.overlay(settings), self._top_agent_capability())
+            new_key = resolve_model_key(
+                target.overlay(settings), self._top_agent_capability(), kodo_dir
+            )
             choice = target.launch_choice if target.is_local else None
             await self._compactor.compact_before_switch(
                 get_context_window(new_key, kodo_dir, choice)
@@ -332,7 +334,7 @@ class BindingMixin:
             identity = f"local:{binding.entry}"
         else:
             params.update(_cloud_params(binding, self._get_default_settings()))
-            model = resolve_model_key(self._effective_settings(), capability)
+            model = resolve_model_key(self._effective_settings(), capability, kodo_dir)
             identity = f"cloud:{binding.vendor}:{model}"
         return ParamsSnapshot(
             llm_identity=identity,

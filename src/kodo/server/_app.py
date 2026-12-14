@@ -585,7 +585,7 @@ def _local_registry_payload() -> dict[str, object]:
     }
 
 
-def _cloud_registry_payload() -> dict[str, object]:
+def _cloud_registry_payload(kodo_dir: Path) -> dict[str, object]:
     return {
         vendor: {
             "display_name": get_cloud_vendor_display_name(vendor),
@@ -600,7 +600,7 @@ def _cloud_registry_payload() -> dict[str, object]:
                 for m in models
             ],
         }
-        for vendor, models in get_cloud_registry().items()
+        for vendor, models in get_cloud_registry(kodo_dir).items()
     }
 
 
@@ -656,7 +656,7 @@ def _llama_payload(settings: dict[str, object] | None = None) -> dict[str, objec
     llama_is_running = active is not None and active.is_running
     active_vendor = str((settings or {}).get("active_cloud_vendor", "anthropic"))
     return {
-        "cloud_registry": _cloud_registry_payload(),
+        "cloud_registry": _cloud_registry_payload(kodo_dir),
         "active_cloud_vendor": active_vendor,
         # Fetched/cached dynamically, not compiled in like cloud_registry
         # above -- see kodo.llms._openrouter_catalog's module docstring.
@@ -1415,7 +1415,7 @@ def _harbor_options_payload() -> dict[str, object]:
         HarborRunError: A suite file does not load.
     """
     kodo_dir = kodo_user_dir()
-    models = [*ListedModel.local(kodo_dir), *ListedModel.cloud(os.environ)]
+    models = [*ListedModel.local(kodo_dir), *ListedModel.cloud(os.environ, kodo_dir)]
     active = LlamaServer.get_active_llama_server()
     running = active is not None and active.is_running
     return {

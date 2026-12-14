@@ -272,7 +272,7 @@ def _list_models(kind: str | None, as_json: bool) -> int:
     if kind != ListedModel.CLOUD:
         rows.extend(ListedModel.local(kodo_user_dir()))
     if kind != ListedModel.LOCAL:
-        rows.extend(ListedModel.cloud(os.environ))
+        rows.extend(ListedModel.cloud(os.environ, kodo_user_dir()))
     if as_json:
         print(json.dumps([row.to_dict() for row in rows], indent=2))
         return 0

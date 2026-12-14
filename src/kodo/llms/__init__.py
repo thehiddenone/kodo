@@ -10,9 +10,10 @@ from ._bedrock_catalog import (
     refresh_bedrock_catalog,
 )
 from ._cloud_registry import (
-    CloudLLMEntry,
+    find_cloud_vendor,
     get_cloud_entry,
     get_cloud_registry,
+    get_cloud_tier_default,
     get_cloud_vendor_display_name,
     get_cloud_vendor_module,
 )
@@ -62,6 +63,20 @@ from ._sampling import (
 )
 from ._sanitize import strip_kodo_callouts
 from ._tool_logger import ToolCallLogger
+from .cloud_catalog import (
+    CATALOG_TTL_SECONDS,
+    CATALOG_VENDORS,
+    CloudCatalogRefresh,
+    CloudCatalogStatus,
+    CloudCatalogView,
+    CloudModelInfo,
+    CloudPriceTier,
+    CloudPricing,
+    get_cloud_catalog_status,
+    is_cloud_catalog_stale,
+    refresh_cloud_catalog,
+    refresh_cloud_catalog_in_background,
+)
 from .local_registry import (
     BASE_LLAMA_ARGS,
     GPT_OSS_REASONING_EFFORT_FAMILY,
@@ -127,8 +142,15 @@ __all__ = [
     "BEDROCK_REGIONS",
     "DEFAULT_BEDROCK_REGION",
     "BedrockModelInfo",
+    "CATALOG_TTL_SECONDS",
+    "CATALOG_VENDORS",
     "CLOUD_THINKING_FAMILIES",
-    "CloudLLMEntry",
+    "CloudCatalogRefresh",
+    "CloudCatalogStatus",
+    "CloudCatalogView",
+    "CloudModelInfo",
+    "CloudPriceTier",
+    "CloudPricing",
     "CloudThinkingFamily",
     "EventSink",
     "GPT_OSS_REASONING_EFFORT_FAMILY",
@@ -188,8 +210,11 @@ __all__ = [
     "detect_ram_gb",
     "detect_vram_gb",
     "get_active_profile",
+    "find_cloud_vendor",
+    "get_cloud_catalog_status",
     "get_cloud_entry",
     "get_cloud_registry",
+    "get_cloud_tier_default",
     "get_cloud_vendor_display_name",
     "get_cloud_vendor_module",
     "get_context_window",
@@ -215,7 +240,10 @@ __all__ = [
     "parse_llama_args",
     "parse_llama_args_text",
     "prune_unknown_model_state",
+    "is_cloud_catalog_stale",
     "refresh_bedrock_catalog",
+    "refresh_cloud_catalog",
+    "refresh_cloud_catalog_in_background",
     "refresh_openrouter_catalog",
     "remove_local_entry",
     "remove_profile",

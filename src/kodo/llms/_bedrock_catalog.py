@@ -3,9 +3,9 @@
 The Bedrock counterpart of :mod:`kodo.llms._openrouter_catalog`, and built to
 the same decisions (doc/LLM_REGISTRY.md §3b): Bedrock is an aggregator with
 110+ text models across ~18 providers whose availability differs per region
-and changes on AWS's schedule, so a hardcoded ``CloudLLMEntry`` tuple in
-:mod:`kodo.llms._cloud_registry` isn't a fit and Bedrock is deliberately
-absent from it. The parsed catalog is cached to
+and changes on AWS's schedule, so it keeps this catalog of its own instead
+of being one of the cloud model catalog's vendors (:mod:`kodo.llms.cloud_catalog`,
+doc/CLOUD_CATALOG.md). The parsed catalog is cached to
 ``~/.kodo/etc/bedrock-models.json`` and served back synchronously for the
 Cloud AI Settings webview's searchable model picker and for context-window
 lookups elsewhere in this package.

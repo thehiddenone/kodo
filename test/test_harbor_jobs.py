@@ -23,7 +23,7 @@ import kodo.agents
 from kodo.agents import AgentRegistry
 from kodo.harbor import AGENT_BASICS_SUITE
 from kodo.llms import LLMGateway, LocalLLMEntry, add_local_entry, get_cloud_registry
-from kodo.project import WorkspaceLayout
+from kodo.project import WorkspaceLayout, kodo_user_dir
 from kodo.runtime import WorkflowEngine
 from kodo.server import HarborJobs, Session, SessionManager, push_trial_activity
 from kodo.state import TransientStore
@@ -336,7 +336,7 @@ async def test_a_cloud_run_asks_vs_code_for_the_key_and_passes_it_only_in_the_en
     bench = bench_factory()
     bench.plan(env=["ANTHROPIC_API_KEY"])
     session = await bench.session()
-    model = f"anthropic/{get_cloud_registry()['anthropic'][0].model_id}"
+    model = f"anthropic/{get_cloud_registry(kodo_user_dir())['anthropic'][0].model_id}"
 
     assert await bench.jobs.start(session, _request(model)) is None
     await _until(lambda: bool(bench.requests(session)))
@@ -359,7 +359,7 @@ async def test_a_rejected_key_fails_the_run_with_the_reason(
 ) -> None:
     bench = bench_factory()
     session = await bench.session()
-    model = f"anthropic/{get_cloud_registry()['anthropic'][0].model_id}"
+    model = f"anthropic/{get_cloud_registry(kodo_user_dir())['anthropic'][0].model_id}"
 
     assert await bench.jobs.start(session, _request(model)) is None
     await _until(lambda: bool(bench.requests(session)))

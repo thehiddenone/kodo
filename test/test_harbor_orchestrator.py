@@ -47,13 +47,14 @@ from kodo.llms import (
     get_local_registry,
     local_thinking_tiers,
 )
+from kodo.project import kodo_user_dir
 
 _SECRET = "sk-ant-test-secret-value"
 
 
 def _cloud_model_id(vendor: str) -> str:
     """A model id the registry really has — never a hardcoded guess."""
-    return get_cloud_registry()[vendor][0].model_id
+    return get_cloud_registry(kodo_user_dir())[vendor][0].model_id
 
 
 def _local_entry(kodo_dir: Path) -> str:
@@ -619,7 +620,7 @@ def test_list_models_local_shows_only_what_run_can_serve(
 def test_list_models_cloud_marks_which_vendors_have_a_credential(
     cli_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    catalog = get_cloud_registry()
+    catalog = get_cloud_registry(kodo_user_dir())
     for vendor in [*catalog, "openrouter", "bedrock"]:
         for name in vendor_credential_env_names(vendor):
             monkeypatch.delenv(name, raising=False)

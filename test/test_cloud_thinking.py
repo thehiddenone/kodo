@@ -27,6 +27,7 @@ from kodo.llms.local_registry._thinking import (
     GPT_OSS_REASONING_EFFORT_FAMILY,
     QWEN_REASONING_BUDGET_FAMILY,
 )
+from kodo.project import kodo_user_dir
 from kodo.server._app import _thinking_families_payload
 
 # ---------------------------------------------------------------------------
@@ -37,7 +38,7 @@ from kodo.server._app import _thinking_families_payload
 def test_every_registered_cloud_vendor_has_a_thinking_family() -> None:
     """Read off the vendor registry, not a hardcoded vendor list -- a vendor
     added without an entry here would silently show "Thinking: N/A"."""
-    for vendor in get_cloud_registry():
+    for vendor in get_cloud_registry(kodo_user_dir()):
         assert vendor in CLOUD_THINKING_FAMILIES, vendor
 
 

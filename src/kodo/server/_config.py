@@ -168,7 +168,7 @@ _DEFAULT_USER_SETTINGS: dict[str, object] = {
         },
     },
     # Meta's discounted "contributor" tier: trades training-data permission
-    # for heavily discounted Muse Spark 1.2 pricing (kodo/llms/meta/_usage.py).
+    # for heavily discounted Muse Spark 1.2 pricing (kodo/llms/meta/_catalog_table.py).
     # Off by default -- turning it on is an explicit opt-in surfaced in the
     # Cloud AI Settings webview's Meta tab (real-world eligibility is
     # country-restricted; see that tab's warning copy). Read fresh per LLM

@@ -1,7 +1,6 @@
-"""Behavior tests for Usage.usd_cost -- kodo.llms._pricing's vendor dispatch
+"""Behavior tests for Usage.usd_cost -- kodo.llms._pricing over the cloud model
 
-plus each vendor's own pricing table (kodo.llms.anthropic._usage,
-kodo.llms.openai._usage, kodo.llms.meta._usage).
+catalog: each catalogued model's own price, else the vendor table's prefix rules.
 """
 
 from kodo.llms import Usage

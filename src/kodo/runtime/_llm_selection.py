@@ -46,7 +46,7 @@ def _str_map(value: object) -> dict[str, str]:
     return {str(k): str(v) for k, v in _dict(value).items() if v is not None}
 
 
-def resolve_model_key(settings: Mapping[str, object], capability: str) -> str:
+def resolve_model_key(settings: Mapping[str, object], capability: str, kodo_dir: Path) -> str:
     """The registry model key *settings* select for *capability*.
 
     In ``local`` mode every capability maps to the single selected local
@@ -61,6 +61,7 @@ def resolve_model_key(settings: Mapping[str, object], capability: str) -> str:
         settings: A settings dict — the machine-wide one, or a session's
             overlay (:meth:`LlmSelection.overlay`).
         capability: ``'max'``, ``'high'``, ``'medium'``, or ``'low'``.
+        kodo_dir: User-level ``~/.kodo`` (for the cloud catalogs).
 
     Returns:
         str: A local registry name (local mode) or a cloud ``model_id``.
@@ -86,7 +87,7 @@ def resolve_model_key(settings: Mapping[str, object], capability: str) -> str:
         model_id = vendor_map.get(key)
         if model_id:
             return str(model_id)
-    registry_models = get_cloud_registry().get(vendor, ())
+    registry_models = get_cloud_registry(kodo_dir).get(vendor, ())
     if registry_models:
         return registry_models[0].model_id
     return capability
@@ -272,7 +273,7 @@ class LlmSelection:
         if self.is_local:
             entry = get_local_registry(kodo_dir).get(self.entry)
             return (entry.description or entry.name) if entry is not None else self.entry
-        model_id = resolve_model_key(self.overlay(settings), capability)
-        cloud_entry = get_cloud_entry(self.vendor, model_id)
+        model_id = resolve_model_key(self.overlay(settings), capability, kodo_dir)
+        cloud_entry = get_cloud_entry(self.vendor, model_id, kodo_dir)
         model = cloud_entry.name if cloud_entry is not None else model_id
         return f"{get_cloud_vendor_display_name(self.vendor)} · {model}"

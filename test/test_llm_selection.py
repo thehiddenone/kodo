@@ -19,6 +19,7 @@ from kodo.llms import (
     set_active_profile,
     set_knobs,
 )
+from kodo.project import kodo_user_dir
 from kodo.runtime import LlmSelection, resolve_model_key
 
 _ANTHROPIC = {
@@ -59,11 +60,11 @@ def _knobbed_entry(kodo_dir: Path) -> str:
 
 def test_local_mode_resolves_every_capability_to_the_local_entry() -> None:
     settings = {"mode": "local", "models": {"local": "my-quant"}}
-    assert {resolve_model_key(settings, c) for c in ("low", "max")} == {"my-quant"}
+    assert {resolve_model_key(settings, c, kodo_user_dir()) for c in ("low", "max")} == {"my-quant"}
 
 
 def test_cloud_mode_resolves_the_capability_tier() -> None:
-    assert resolve_model_key(_cloud_settings(), "high") == "claude-opus-5"
+    assert resolve_model_key(_cloud_settings(), "high", kodo_user_dir()) == "claude-opus-5"
 
 
 def test_uniform_model_wins_over_tiers() -> None:
@@ -72,19 +73,22 @@ def test_uniform_model_wins_over_tiers() -> None:
         "enabled": True,
         "model_id": "claude-sonnet-5",
     }
-    assert resolve_model_key(settings, "max") == "claude-sonnet-5"
+    assert resolve_model_key(settings, "max", kodo_user_dir()) == "claude-sonnet-5"
 
 
 def test_openrouter_auto_wins_over_everything() -> None:
     settings = _cloud_settings(active_cloud_vendor="openrouter", openrouter_auto_mode=True)
-    assert resolve_model_key(settings, "low") == "openrouter/auto"
+    assert resolve_model_key(settings, "low", kodo_user_dir()) == "openrouter/auto"
 
 
 def test_missing_tier_falls_back_to_medium_then_registry() -> None:
     settings = _cloud_settings(active_cloud_vendor="openai")
-    assert resolve_model_key(settings, "low") == "gpt-5.6-terra"
+    assert resolve_model_key(settings, "low", kodo_user_dir()) == "gpt-5.6-terra"
     settings["models"]["cloud"]["openai"] = {}  # type: ignore[index]
-    assert resolve_model_key(settings, "low") == get_cloud_registry()["openai"][0].model_id
+    assert (
+        resolve_model_key(settings, "low", kodo_user_dir())
+        == get_cloud_registry(kodo_user_dir())["openai"][0].model_id
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -151,7 +155,7 @@ def test_overlay_moves_every_lookup_onto_the_card() -> None:
 
     overlaid = local.overlay(global_settings)
 
-    assert resolve_model_key(overlaid, "high") == "my-quant"
+    assert resolve_model_key(overlaid, "high", kodo_user_dir()) == "my-quant"
     assert global_settings["mode"] == "cloud"  # not mutated
 
 
@@ -163,13 +167,15 @@ def test_cloud_overlay_replaces_only_its_vendor() -> None:
 
     overlaid = card.overlay(global_settings)
 
-    assert resolve_model_key(overlaid, "high") == "claude-sonnet-5"
+    assert resolve_model_key(overlaid, "high", kodo_user_dir()) == "claude-sonnet-5"
     assert overlaid["models"]["cloud"]["openai"] == {"medium": "gpt-5.6-terra"}  # type: ignore[index]
 
 
 def test_cloud_label_names_the_vendor_and_the_agents_tier_model(tmp_path: Path) -> None:
     card = LlmSelection.from_settings(_cloud_settings(), tmp_path)
-    entry = next(m for m in get_cloud_registry()["anthropic"] if m.model_id == "claude-opus-5")
+    entry = next(
+        m for m in get_cloud_registry(kodo_user_dir())["anthropic"] if m.model_id == "claude-opus-5"
+    )
 
     label = card.label(_cloud_settings(), "high", tmp_path)
 

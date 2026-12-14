@@ -632,5 +632,5 @@ async def test_muse_raw_stream_contributor_tier_suffixes_model_id() -> None:
     assert kwargs["model"] == "muse-spark-1.2" + _CONTRIBUTOR_SUFFIX
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     # The reported Usage.model carries the suffix too, so pricing
-    # (kodo.llms.meta._usage.compute_cost) picks the discounted row.
+    # (kodo.llms._pricing via the Meta price table) picks the discounted row.
     assert turn_ends[0].usage.model == "muse-spark-1.2-contributor"

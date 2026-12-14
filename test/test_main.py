@@ -43,6 +43,7 @@ from kodo.agents import (
 )
 from kodo.llms import LocalLLMEntry, add_local_entry, get_cloud_registry, get_local_registry
 from kodo.llms.llamacpp import build_openai_tools
+from kodo.project import kodo_user_dir
 from kodo.runtime import agent_tool_specs
 
 _REAL_AGENTS_DIR = Path(subagents_pkg.__file__).parent
@@ -72,7 +73,9 @@ def _local_id(kodo_home: Path) -> str:
 
 def _cloud_id() -> str:
     """A real cloud ``model_id``, read off the live registry."""
-    return sorted(e.model_id for models in get_cloud_registry().values() for e in models)[0]
+    return sorted(
+        e.model_id for models in get_cloud_registry(kodo_user_dir()).values() for e in models
+    )[0]
 
 
 def _agent_names() -> list[str]:
@@ -107,7 +110,9 @@ def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]
 
 def _pin_assumptions() -> None:
     """Fail loudly if this module's structural assumptions stop holding."""
-    assert get_cloud_registry(), "cloud registry is empty — _cloud_id() has nothing to return"
+    assert get_cloud_registry(kodo_user_dir()), (
+        "cloud registry is empty — _cloud_id() has nothing to return"
+    )
     assert _PINNED_AGENT in _agent_names(), (
         f"agent {_PINNED_AGENT!r} no longer ships; pick another pinned agent"
     )
@@ -451,31 +456,6 @@ def test_piping_into_head_does_not_print_a_traceback(tmp_path: Path) -> None:
     assert "BrokenPipeError" not in head.stderr
     assert head.stderr == ""
     assert head.stdout.strip() != ""
-
-
-# ---------------------------------------------------------------------------
-# _find_cloud_entry
-# ---------------------------------------------------------------------------
-
-
-def test_find_cloud_entry_searches_across_vendors() -> None:
-    """There is no flat cloud key, so every vendor's tuple must be scanned."""
-    for models in get_cloud_registry().values():
-        for entry in models:
-            assert main_mod._find_cloud_entry(entry.model_id) is entry
-
-
-def test_find_cloud_entry_returns_none_for_an_unknown_model_id() -> None:
-    assert main_mod._find_cloud_entry("definitely-not-a-model") is None
-
-
-def test_find_cloud_entry_does_not_match_on_the_display_name() -> None:
-    """Lookup is by ``model_id`` — a vendor key or display name must not match."""
-    for vendor, models in get_cloud_registry().items():
-        assert main_mod._find_cloud_entry(vendor) is None
-        for entry in models:
-            if entry.name != entry.model_id:
-                assert main_mod._find_cloud_entry(entry.name) is None
 
 
 # ---------------------------------------------------------------------------
