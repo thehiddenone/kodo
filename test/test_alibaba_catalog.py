@@ -514,14 +514,13 @@ async def test_enrich_keeps_every_api_fact(
         assert enriched.deprecated is model.deprecated
 
 
-async def test_enrich_fills_recommendations_and_tiers_for_the_tier_defaults(
+async def test_enrich_fills_a_recommendation_for_every_visible_model(
     studio: tuple[_ModelStudio, AlibabaCatalogSource], tmp_path: Path
 ) -> None:
     _, source = studio
     view = await _fetched_view(source, tmp_path)
-    for tier in _TIERS:
-        model = view.get(get_cloud_tier_default(_VENDOR, tier, tmp_path))
-        assert model is not None
+    assert view.models()
+    for model in view.models():
         assert model.recommendation, model.model_id
 
 

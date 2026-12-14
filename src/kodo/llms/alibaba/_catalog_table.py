@@ -68,7 +68,8 @@ DISPLAY_ORDER: tuple[str, ...] = (
 
 #: "When to pick this" blurb per model. No vendor API provides one. The
 #: wording is Kōdo's own, built on each model's role on the vendor's models
-#: page (the three-card lineup) and its API price relative to its siblings.
+#: page (the three-card lineup), its ListModels ``description`` (the
+#: open-weight models' sizes) and its API price relative to its siblings.
 # source: https://www.alibabacloud.com/help/en/model-studio/models, 2026-12-13
 RECOMMENDATIONS: dict[str, str] = {
     "qwen4-max": (
@@ -80,10 +81,20 @@ RECOMMENDATIONS: dict[str, str] = {
     ),
     "qwen3.8-flash": "Quick and cheap: ideal for simple, high-volume subagent tasks.",
     "qwen3.8-max": "The previous flagship. Pick it when Qwen4-Max is unavailable.",
+    "qwen3.8-2.4t-a95b": (
+        "The open-weight release of the Qwen3.8 flagship (2.4T total, ~95B active), "
+        "priced like Qwen3.8-Max. It always thinks."
+    ),
+    "qwen4-35b-a3b": (
+        "Small open-weight Qwen4 MoE (~3B active): very cheap, for light subagent work."
+    ),
+    "qwen3.8-27b": "Mid-size open-weight dense Qwen3.8 model for routine coding tasks.",
     "qwen3.7-max": "An older flagship. Pick it only when the newer Max models are unavailable.",
     "qwen3.7-flash": "An older Flash model, cheaper still on short prompts.",
     "qwen3.6-plus": "An older Plus model. Pick it when Qwen3.7-Plus is unavailable.",
     "qwen3.6-flash": "An older Flash model. Pick it when the newer Flash models are unavailable.",
+    "qwen3.6-35b-a3b": "An older small open-weight MoE. Prefer Qwen4-35B-A3B.",
+    "qwen3.6-27b": "An older open-weight dense model. Prefer Qwen3.8-27B.",
 }
 
 #: DashScope's ``reasoning_effort``, sent in ``extra_body`` next to the
