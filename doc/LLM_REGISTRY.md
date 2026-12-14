@@ -348,45 +348,103 @@ order, so a tier the user never picked runs the discounted variant instead
 of Muse Wonder (max) or Muse Ember (low) at standard rates. An explicit pick
 still runs as picked.
 
-Today's Google entry (`kodo/llms/google/`, plugin class `GeminiPlugin`) —
-`gemini-3.6-flash` and `gemini-3.5-flash-lite` (source: web research —
-aipricecompare.org, apidog.com, eesel.ai, benchlm.ai, as of 2026-08-12;
-Google does not publish one authoritative pricing page for this generation
-at the time of writing, so both the model ids and the pricing table below
-carry the same "hand-picked from external sources" epistemic status as the
-OpenAI table). Two SKUs against kodo's four effort tiers —
-`gemini-3.6-flash` covers `medium`/`high`/`max`, `gemini-3.5-flash-lite` is
-reserved for `low` (`kodo/llms/google/_catalog_table.py`'s
-`TIER_PREFERENCES`). **Unlike every other cloud vendor here, Google is built against
-Chat Completions** (`client.chat.completions.create`, not
+Google (`kodo/llms/google/`, plugin class `GeminiPlugin`). **The model list
+is fetched from Google's own API** (doc/CLOUD_CATALOG.md):
+`GoogleCatalogSource.fetch` (`google/_catalog.py`) pages through the native
+`GET https://generativelanguage.googleapis.com/v1beta/models` (`pageSize=1000`,
+then `pageToken` until no `nextPageToken`; key in the `x-goog-api-key` header).
+The OpenAI-compatible list (`/v1beta/openai/models`) has the same ids but no
+token limits, methods or thinking flag, so it is not used. A model is kept
+exactly when its `supportedGenerationMethods` contain both `generateContent`
+and `batchGenerateContent`, `thinking` is `true`, `inputTokenLimit` ≥
+1,048,576, and its id does not end in `-latest`. The three API-field rules
+drop every live, TTS, transcription, music, embedding, image, video,
+robotics, agent and Gemma model without an id pattern. The `-latest` rule drops
+the moving aliases (`gemini-flash-latest`, …), which Google repoints at a new
+release after two weeks' notice, so their price and limits change under the
+same id. Previews are kept. On 2026-12-13 the rule keeps 17 ids, 13 visible:
+`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`,
+`gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`,
+`gemini-3.1-pro-preview-customtools`, `gemini-3.1-flash-lite`,
+`gemini-3-flash-preview`, `gemini-2.5-flash-lite` (Google serves it only to
+accounts that used 2.5 before), `gemini-3.5-flash` and `gemini-3.7-flash`
+(live but on neither Google's models nor pricing page). Four are deprecated:
+`gemini-4-argon`, `gemini-2.5-flash`, `gemini-2.5-pro` and
+`gemini-3.1-flash-lite-preview`.
+
+From the API: id, display name (`displayName`, so "Gemini 3.5 Flash Lite"
+without Google's marketing hyphen), description, context window
+(`inputTokenLimit`) and output limit (`outputTokenLimit`). The API has no
+prices, no deprecation status, no thinking levels and no ranking, so those
+come from Kōdo tables in `google/_catalog_table.py`, each citing the
+aistudio.google.com page it came from (2026-12-13):
+
+* `DEPRECATED_MODELS`: deprecated or shut-down ids from Google's models page.
+  They are flagged `deprecated` at fetch time and again by `enrich`, so a table
+  update reaches an older cache. Pickers hide them; a stored pick still
+  resolves.
+* `DISPLAY_ORDER`: picker order, flagship first (Carbon, Neon, Hydrogen, then
+  previous-generation and preview models). Unlisted models follow in API order.
+* `prices_on(day)`: Paid-tier Standard text prices by exact id, with
+  `gemini-3.1-pro-preview`'s band above 200K prompt tokens ($4/$18/$0.40 vs
+  $2/$12/$0.20) as a second `CloudPriceTier`. The table also holds the two
+  dated changes Google announced: `gemini-3.6-flash`/`gemini-3.8-flash` go
+  from $0.75/$3.75/$0.075 to $1.50/$7.50/$0.15 on 2027-01-01, and Gemini 4
+  cache writes cost 1.25× input from 2027-01-12. `table_pricing` prices with
+  today's date. A catalog read is memoised until the cache file or the process
+  changes, so a new price applies after the next refresh or restart.
+  `cache_write` is otherwise `0.0`, and per-hour cache storage is not modelled.
+  Models with no row on the pricing page are shown as "price unknown".
+* `THINKING_TIERS`: each model's documented levels and its own default, from
+  the thinking page. Models the page does not list (`gemini-3.5-flash`,
+  `gemini-3.7-flash`, `gemini-3.1-pro-preview-customtools`) get no tiers, and
+  the plugin sends them no `reasoning_effort`.
+* `RECOMMENDATIONS`: Kōdo's blurbs.
+* `TIER_PREFERENCES` (D2): `low` `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`;
+  `medium` `gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.6-flash`;
+  `high` `gemini-4-neon` → `gemini-4-carbon` → `gemini-3.8-flash` →
+  `gemini-3.6-flash`; `max` `gemini-4-carbon` → `gemini-4-neon` →
+  `gemini-3.1-pro-preview` → `gemini-3.8-flash` → `gemini-3.6-flash`. On a
+  free-tier key Google answers 429 for Carbon and Neon (their free quota is
+  0), so the `high`/`max` defaults need a paid key.
+
+`enrich` overrides no API value.
+
+**Unlike every other cloud vendor here, Google is built against Chat
+Completions** (`client.chat.completions.create`, not
 `client.responses.stream`) via Gemini's OpenAI-compatible endpoint
-(<https://ai.google.dev/gemini-api/docs/openai>,
-`https://generativelanguage.googleapis.com/v1beta/openai/`) — the only other
+(<https://aistudio.google.com/docs/openai>,
+`https://generativelanguage.googleapis.com/v1beta/openai/`). The only other
 Chat-Completions-shaped plugin in this codebase is the *local* `llamacpp`
 one, so `kodo/llms/google/_convert.py`/`_gemini.py` are adapted from
 `llamacpp/_llama.py`'s message/stream-parsing helpers rather than copied from
-OpenAI's/Meta's Responses-API converters, stripped of every local-only
-concern (no `<think>`-tag parsing, no malformed-tool-call salvage, no
-per-request `max_tokens` cap). Reasoning effort is a **direct**
-`reasoning_effort=` kwarg on `chat.completions.create` (confirmed against
-Google's own docs — not nested in `extra_body`, unlike Gemini-native
-thinking-budget controls), and streamed reasoning text arrives on the
-model's own `delta.reasoning_content` field — the same field name
-`llamacpp/_llama.py` already reads via
-`getattr(delta, "reasoning_content", None)`, so no tag-parsing is needed.
-Same "one fixed reasoning effort per model, not per kodo tier" rationale as
-OpenAI's/Meta's tables — `_REASONING_EFFORT` in `_gemini.py`:
-`gemini-3.6-flash`→medium, `gemini-3.5-flash-lite`→low — applies even though
-three kodo tiers share the one Flash model. Prompt caching is automatic on
-Gemini's side, so `cache_breakpoints` is accepted and ignored, same as
-OpenAI/Meta. Pricing (`kodo/llms/google/_catalog_table.py`'s `PRICES`) mirrors the existing
-table shape: $1.50/$7.50/$0.15 and $0.30/$2.50/$0.03 per-million
-input/output/cached-input for Flash and Flash-Lite respectively;
-`cache_write` is `0.0` (no separate cache-write charge on this endpoint).
-Since Google is reached through the `openai` Python SDK pointed at a custom
-`base_url` (same pattern as Meta), `google/_retry.py` wires the shared
-`_provider_retry` core with the identical `openai.*` exception classes
-Meta's/OpenAI's `_retry.py` use.
+OpenAI's/Meta's Responses-API converters. They are stripped of every
+local-only concern (no `<think>`-tag parsing, no malformed-tool-call salvage).
+The request shape is read per model from the catalog view:
+
+* The session's `google_thinking_level` is clamped to the model's
+  `thinking_tiers` (`CloudCatalogView.request_tier`) and sent as the direct
+  `reasoning_effort=` kwarg, which Google maps onto the model's thinking level.
+* No `max_tokens` is sent. Google's default output limit is the model's own
+  `outputTokenLimit`, which is the catalog's `max_output_tokens`.
+* Google's catalog carries no `hints`.
+
+Streamed reasoning text arrives on `delta.reasoning_content`.
+
+Usage (doc/CLOUD_CATALOG.md D5):
+
+* `Usage.input_tokens` is `prompt_tokens − prompt_tokens_details.cached_tokens`.
+  Google's prompt count includes cached content, which is billed at the cache
+  rate.
+* `Usage.output_tokens` is `total_tokens − prompt_tokens`. The endpoint leaves
+  thinking tokens out of `completion_tokens` (live: 87 + 8 + 21 thoughts =
+  116 on `gemini-4-hydrogen`), and Google bills them as output.
+
+Prompt caching is automatic on Gemini's side, so `cache_breakpoints` is
+accepted and ignored. Since Google is reached through the `openai` Python SDK
+pointed at a custom `base_url` (same pattern as Meta), `google/_retry.py`
+wires the shared `_provider_retry` core with the identical `openai.*`
+exception classes Meta's/OpenAI's `_retry.py` use.
 
 **Gemini's `thought_signature` requirement for tool calls.** Gemini's
 thinking models attach an opaque per-call `thought_signature` to a function
@@ -2409,7 +2467,7 @@ payload unconditionally rather than derived from an installed-model registry.
 | `anthropic` | `anthropic_effort` | low, medium, high, xhigh, max | `high` | `output_config.effort` (adaptive models, tiers from the Models API's `capabilities.effort`) **or** `thinking.budget_tokens` (models that accept budget thinking, Opus/Sonnet 4.6 included) |
 | `openai` | `openai_reasoning_effort` | low, medium, high, xhigh, max | `medium` | Responses API `reasoning.effort` |
 | `meta` | `meta_reasoning_effort` | minimal, low, medium, high, xhigh, max | `high` | Responses API `reasoning.effort` (`max` only on the models that accept it) |
-| `google` | `google_thinking_level` | minimal, low, medium, high | `medium` | Chat Completions `reasoning_effort` (Google maps it onto Gemini's thinking levels) |
+| `google` | `google_thinking_level` | minimal, low, medium, high, xhigh | `medium` | Chat Completions `reasoning_effort` (Google maps it onto Gemini's thinking levels; `xhigh` on Gemini 4 Neon/Hydrogen only, `minimal` not on Gemini 4 or 3.8 Flash) |
 | `alibaba` | `alibaba_reasoning_effort` | low, medium, xhigh | `xhigh` | `extra_body.reasoning_effort`, alongside the always-on `enable_thinking` |
 | `deepseek` | `deepseek_reasoning_effort` | low, high, max | `high` | top-level `reasoning_effort`, alongside `extra_body.thinking.type` |
 | `kimi` | `kimi_reasoning_effort` | low, high, max | `max` | top-level `reasoning_effort` (K3 only) |

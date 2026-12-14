@@ -1179,7 +1179,7 @@ Sent once after every `local_llm.*` / `llama_server_override.*` mutation (§7.6)
     "anthropic": { "family": "anthropic_effort",
                     "tiers": ["low", "medium", "high", "xhigh", "max"], "default": "high" },
     "google": { "family": "google_thinking_level",
-                 "tiers": ["minimal", "low", "medium", "high"], "default": "medium" },
+                 "tiers": ["minimal", "low", "medium", "high", "xhigh"], "default": "medium" },
     "bedrock": { "family": "bedrock_effort",
                  "tiers": ["low", "medium", "high", "xhigh", "max"],
                  "default": "high" },
