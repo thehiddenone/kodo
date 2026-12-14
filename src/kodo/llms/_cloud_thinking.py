@@ -29,7 +29,7 @@ keep them in sync. Eight vendors of that would be a guaranteed drift bug.
 
 **The tier slugs here are the vendor's own API vocabulary, not a normalised
 kōdo scale.** They differ per vendor on purpose (Google has no ``max``,
-DeepSeek/Kimi have no ``medium``, Alibaba jumps ``medium`` -> ``xhigh``), so
+DeepSeek/Kimi have no ``medium``, Alibaba has no ``minimal`` or ``max``), so
 the tier the user sees is always exactly the value the plugin sends. Each
 plugin owns the translation from tier to its own request shape, including
 per-model clamping where one of a vendor's models accepts a narrower set than
