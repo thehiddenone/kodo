@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import date, timedelta
 from pathlib import Path
 from typing import cast
@@ -61,6 +61,11 @@ def _recorded_usage() -> dict[str, dict[str, object]]:
 
 
 class _FakeResponse:
+    """One HTTP response with a JSON *body* and *status*."""
+
+    __body: object
+    __status: int
+
     def __init__(self, body: object, status: int) -> None:
         self.__body = body
         self.__status = status
@@ -84,13 +89,22 @@ class _FakeResponse:
 class _FakeSession:
     """Serves *pages* in turn, keyed by the ``pageToken`` each request carries."""
 
+    __pages: Mapping[str, object]
+    __status: int
+    __requests: list[tuple[str, dict[str, str], dict[str, str]]]
+
     def __init__(self, pages: Mapping[str, object], status: int = 200) -> None:
         self.__pages = pages
         self.__status = status
-        self.requests: list[tuple[str, dict[str, str], dict[str, str]]] = []
+        self.__requests = []
+
+    @property
+    def requests(self) -> tuple[tuple[str, dict[str, str], dict[str, str]], ...]:
+        """Every ``(url, params, headers)`` received, in order."""
+        return tuple(self.__requests)
 
     def get(self, url: str, *, params: dict[str, str], headers: dict[str, str]) -> _FakeResponse:
-        self.requests.append((url, dict(params), dict(headers)))
+        self.__requests.append((url, dict(params), dict(headers)))
         return _FakeResponse(self.__pages[params.get("pageToken", "")], self.__status)
 
 
@@ -423,9 +437,17 @@ async def test_thinking_default_is_the_flagships_own() -> None:
 
 
 class _Captured(Exception):
+    """Raised by the fake ``create`` to hand the request kwargs to the test."""
+
+    __kwargs: dict[str, object]
+
     def __init__(self, kwargs: dict[str, object]) -> None:
         super().__init__("captured")
-        self.kwargs = kwargs
+        self.__kwargs = kwargs
+
+    @property
+    def kwargs(self) -> dict[str, object]:
+        return dict(self.__kwargs)
 
 
 def _recorder(*args: object, **kwargs: object) -> object:
@@ -490,12 +512,27 @@ async def test_a_tier_a_model_lacks_is_clamped_to_its_nearest_lower_tier(
 
 
 class _Chunk:
+    """A stream chunk that carries only usage, as Google's final chunk does."""
+
+    __usage: object
+
     def __init__(self, usage: object) -> None:
-        self.usage = usage
-        self.choices: list[object] = []
+        self.__usage = usage
+
+    @property
+    def usage(self) -> object:
+        return self.__usage
+
+    @property
+    def choices(self) -> list[object]:
+        return []
 
 
 class _Stream:
+    """An async iterator over *chunks*, standing in for the SDK's stream."""
+
+    __chunks: Iterator[_Chunk]
+
     def __init__(self, chunks: list[_Chunk]) -> None:
         self.__chunks = iter(chunks)
 
