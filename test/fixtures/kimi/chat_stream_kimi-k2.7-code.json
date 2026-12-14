@@ -1,0 +1,65 @@
+{
+ "request": {
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "stream": true,
+  "stream_options": {
+   "include_usage": true
+  },
+  "max_completion_tokens": 16,
+  "model": "kimi-k2.7-code",
+  "thinking": {
+   "type": "enabled"
+  }
+ },
+ "final_chunks": [
+  {
+   "id": "chatcmpl-fixture",
+   "object": "chat.completion.chunk",
+   "created": 1797225340,
+   "model": "kimi-k2.7-code",
+   "choices": [
+    {
+     "index": 0,
+     "delta": {},
+     "finish_reason": "length",
+     "usage": {
+      "prompt_tokens": 8,
+      "completion_tokens": 16,
+      "total_tokens": 24,
+      "cached_tokens": 8,
+      "completion_tokens_details": {
+       "reasoning_tokens": 15
+      },
+      "prompt_tokens_details": {
+       "cached_tokens": 8
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "chatcmpl-fixture",
+   "object": "chat.completion.chunk",
+   "created": 1797225340,
+   "model": "kimi-k2.7-code",
+   "choices": [],
+   "usage": {
+    "prompt_tokens": 8,
+    "completion_tokens": 16,
+    "total_tokens": 24,
+    "cached_tokens": 8,
+    "completion_tokens_details": {
+     "reasoning_tokens": 15
+    },
+    "prompt_tokens_details": {
+     "cached_tokens": 8
+    }
+   }
+  }
+ ]
+}

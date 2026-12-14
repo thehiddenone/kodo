@@ -23,6 +23,7 @@ from kodo.llms._interface import (
 )
 from kodo.llms.cloud_catalog import CloudCatalogView
 
+from ._catalog_table import BASE_URL
 from ._convert import build_chat_messages, build_openai_tools
 from ._retry import with_retry_iter
 
@@ -30,79 +31,44 @@ __all__ = ["KimiPlugin"]
 
 _log = logging.getLogger(__name__)
 
-# Moonshot AI's own OpenAI-compatible endpoint
-# (https://platform.moonshot.ai/docs/guide/migrating-from-openai-to-kimi) --
-# reached by pointing openai.AsyncOpenAI at this base_url with a Moonshot
-# platform API key instead of an OpenAI one, same pattern
-# kodo/llms/google/_gemini.py, kodo/llms/alibaba/_qwen.py, and
-# kodo/llms/deepseek/_deepseek.py already use for Gemini/Qwen/DeepSeek.
-_BASE_URL = "https://api.moonshot.ai/v1"
-
-# Kōdo's four capability tiers map onto two real Kimi model IDs. Moonshot's
-# current (2026-08-16) lineup per its own model list
-# (https://platform.kimi.ai/docs/models) has three non-deprecated SKUs --
-# kimi-k3 (flagship, 2.8T-param MoE, 1M context, always-on max reasoning),
-# kimi-k2.6 (general-purpose, vision + text, 256K context, thinking
-# toggleable), and kimi-k2.7-code (coding-tuned, 256K context, thinking
-# toggleable, same $0.95/$4.00 price as K2.6) -- plus kimi-k2.5, which is
-# still live for existing keys but no longer offered to new signups ahead of
-# a full platform sunset on 2026-08-31, and the kimi-k2 series, discontinued
-# outright on 2026-05-25. kimi-k2.5 and kimi-k2 are deliberately not
-# registered here, same "don't register a model already on its way out"
-# posture as deepseek/_deepseek.py's dropped legacy aliases.
+# Every per-model request-shape fact comes from the Kimi catalog
+# (kodo.llms.kimi._catalog, read through CloudCatalogView), never from a
+# hardcoded model-id set:
 #
-# Of the two current non-flagship SKUs, kimi-k2.7-code is registered here and
-# kimi-k2.6 is not -- a judgment call, not a documented Moonshot
-# recommendation: the two are identically priced and comparably capable, but
-# Kōdo is a coding agent with no use for K2.6's vision input, and K2.7 Code's
-# own docs claim higher success rates on coding tasks specifically, so it is
-# the more relevant "everyday" model for this product. This makes for a
-# plain 2-2 split -- kimi-k2.7-code covers low/medium, kimi-k3 covers
-# high/max (kodo/server/_config.py's models.cloud.kimi defaults) -- the same
-# shape as DeepSeek's, for a similar underlying reason: Kimi's real price-tier
-# count today is two, not three.
+# * Thinking is always on. A model whose catalog `thinking_tiers` are
+#   non-empty (the API's `reasoning_efforts.valid_efforts` -- today the K3
+#   series) gets the session tier, clamped to those tiers by
+#   CloudCatalogView.request_tier, as the top-level `reasoning_effort`. A
+#   model with no tiers (the API reports no `reasoning_efforts` -- today the
+#   deprecated K2 models) takes no effort parameter; it gets the
+#   `extra_body` `thinking.type` switch instead. A model absent from the
+#   catalog gets `reasoning_effort` with the tier unclamped
+#   (doc/CLOUD_CATALOG.md §7).
+# * No `max_completion_tokens` is sent: the documented default (131072 for
+#   the K3 series) applies. The catalog's `max_output_tokens` is the most
+#   the API accepts, not a useful request value.
+# * No temperature/top_p/n/penalties are sent: the K3 series fixes them and
+#   rejects any other value.
 #
-# Reasoning ("thinking") is enabled unconditionally for both models, same
-# posture as DeepSeek/Alibaba -- see _reasoning_kwargs below for the
-# (genuinely different) mechanism each model uses.
-#
-# *How hard* to think is session-controlled on K3: the engine passes the
-# session's thinking_level (kodo.llms._cloud_thinking's "kimi" family) on
-# every call and it goes out as K3's top-level `reasoning_effort`. The scale
-# is Moonshot's own three values -- "low"/"high"/"max", with no "medium",
-# the same shape as DeepSeek's -- and the family default "max" is the
-# OpenPlatform API's own default, which is also what this plugin sent before
-# the control existed. `kimi-k2.7-code` supports no effort parameter at all
-# (thinking permanently on at its own fixed level), so it silently ignores
-# the tier; kodo-vsix's tier tooltips carry that caveat, since the tier list
-# is vendor-scoped rather than per-model (kodo/llms/_cloud_thinking.py).
-# The vocabulary and its default are the catalog thinking family in
-# kodo/llms/kimi/_catalog_table.py; each model's own catalog
-# `thinking_tiers` clamps the session tier
-# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
-# that takes no tier gets no effort field at all.
+# Usage (doc/CLOUD_CATALOG.md D5): Chat Completions `usage.prompt_tokens` is
+# the whole prompt; `prompt_tokens_details.cached_tokens` (cache reads) and
+# `prompt_tokens_details.cache_write_tokens` (cache writes, K3 series) are
+# parts of it ("cache reads, cache writes, and the uncached remainder are
+# mutually exclusive and sum to total input tokens" --
+# https://platform.kimi.ai/docs/guide/context-caching). Usage.input_tokens
+# is the uncached remainder, so neither part is billed twice.
 
 
 def _reasoning_kwargs(tier: str) -> dict[str, object]:
     """Extra ``chat.completions.create()`` kwargs enabling reasoning at *tier*.
 
-    Kimi's model families do not share a reasoning-config shape. A model whose
-    catalog ``thinking_tiers`` are non-empty (``kimi-k3``, thinking
-    permanently on) takes a graded ``reasoning_effort`` as a **top-level**
-    keyword argument -- the same direct-kwarg placement
-    :mod:`kodo.llms.google._gemini` uses for Gemini, *not* nested in
-    ``extra_body`` like DeepSeek's/Qwen's own thinking toggles (confirmed
-    against Moonshot's own K3 quickstart docs:
-    https://platform.kimi.ai/docs/guide/kimi-k3-quickstart -- "configure
-    reasoning effort with the top-level reasoning_effort request field...; do
-    not reuse the K2.x thinking parameter"). A model with no tiers (today,
-    only ``kimi-k2.7-code``) instead takes a boolean ``thinking.type`` switch
-    nested inside ``extra_body`` -- the same field name/shape DeepSeek's own
-    ``thinking.type`` toggle uses (confirmed against
-    https://platform.kimi.ai/docs/guide/use-kimi-k2-thinking-model); fixed at
-    ``"enabled"``, because that model accepts neither ``reasoning_effort`` nor
-    ``thinking_budget`` and rejects ``"disabled"`` outright. The session's
-    tier therefore has no effect on it.
+    A model with thinking tiers takes the graded ``reasoning_effort`` as a
+    **top-level** keyword argument ("Configure its reasoning effort with the
+    top-level reasoning_effort request field" --
+    https://platform.kimi.ai/docs/api/models-overview). A model with none (the
+    K2 models) takes no effort parameter; its thinking is switched on with
+    ``thinking.type`` nested in ``extra_body``, fixed at ``"enabled"`` (the
+    plugin always reasons), so the session tier has no effect on it.
 
     Args:
         tier (str): The catalog's clamped tier for the request's model
@@ -115,6 +81,39 @@ def _reasoning_kwargs(tier: str) -> dict[str, object]:
     if tier:
         return {"reasoning_effort": tier}
     return {"extra_body": {"thinking": {"type": "enabled"}}}
+
+
+def _token_count(holder: object, name: str) -> int:
+    """*holder*'s ``name`` attribute when it is a non-negative int, else ``0``.
+
+    Kimi's usage fields are extras the ``openai`` SDK's typed models do not
+    declare, so they are read defensively.
+    """
+    value = getattr(holder, name, None)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _prompt_split(usage: object) -> tuple[int, int, int]:
+    """Split a Chat Completions usage's prompt into (uncached, cache read, cache write).
+
+    ``prompt_tokens`` is the whole prompt; ``prompt_tokens_details.
+    cached_tokens`` and ``prompt_tokens_details.cache_write_tokens`` are parts
+    of it (doc/CLOUD_CATALOG.md D5). The K2 models also repeat the cache-read
+    count as a top-level ``usage.cached_tokens``, read when the details lack
+    it (verified live, 2026-12-13).
+
+    Args:
+        usage (object): The stream's final ``usage`` object.
+
+    Returns:
+        tuple[int, int, int]: Uncached input (never below ``0``), cache-read
+        and cache-write tokens.
+    """
+    details = getattr(usage, "prompt_tokens_details", None)
+    cache_read = _token_count(details, "cached_tokens") or _token_count(usage, "cached_tokens")
+    cache_write = _token_count(details, "cache_write_tokens")
+    uncached = max(0, _token_count(usage, "prompt_tokens") - cache_read - cache_write)
+    return uncached, cache_read, cache_write
 
 
 def _map_finish_reason(reason: str | None) -> str:
@@ -155,9 +154,10 @@ class KimiPlugin(LLMPlugin):
     itself adapted from :mod:`kodo.llms.alibaba._qwen`. Kimi reports reasoning
     text on its own ``delta.reasoning_content`` field, the same field
     name/shape Gemini/Qwen/DeepSeek use, so the streaming loop is nearly
-    identical -- the one real difference is that Kimi's two model families use
-    two genuinely different reasoning-config mechanisms on the *request* side
-    (see ``_reasoning_kwargs`` above), and, like DeepSeek, there is no
+    identical -- the one real difference is that Kimi's models use two
+    different reasoning-config mechanisms on the *request* side, chosen by
+    each model's catalog ``thinking_tiers`` (see ``_reasoning_kwargs``
+    above), and, like DeepSeek, there is no
     Gemini-style mandatory per-tool-call ``thought_signature`` replay
     requirement (see kodo/llms/kimi/_convert.py's module docstring).
     """
@@ -174,7 +174,7 @@ class KimiPlugin(LLMPlugin):
             catalog (CloudCatalogView): The Kimi model catalog.
         """
         # max_retries=0: kodo.llms._provider_retry/_gateway own retry/backoff.
-        self.__client = openai.AsyncOpenAI(api_key=api_key, base_url=_BASE_URL, max_retries=0)
+        self.__client = openai.AsyncOpenAI(api_key=api_key, base_url=BASE_URL, max_retries=0)
         self.__catalog = catalog
         self.__cancel_events = {}
 
@@ -209,9 +209,9 @@ class KimiPlugin(LLMPlugin):
                 ignored -- Kimi's context caching is automatic.
             thinking_level (str | None): The session's reasoning tier for the
                 ``"kimi"`` thinking family (``"low"``/``"high"``/``"max"``),
-                or ``None`` for the family default. Forwarded verbatim as
-                ``kimi-k3``'s top-level ``reasoning_effort``; ``kimi-k2.7-code``
-                has no effort parameter and ignores it.
+                or ``None`` for the family default. Sent as the top-level
+                ``reasoning_effort``, clamped to the model's catalog
+                ``thinking_tiers``; a model with no tiers ignores it.
         Yields:
             StreamEvent: Token/reasoning deltas, tool calls, then :class:`TurnEnd`.
         """
@@ -292,6 +292,7 @@ class KimiPlugin(LLMPlugin):
         input_tokens = 0
         output_tokens = 0
         cache_read_tokens = 0
+        cache_write_tokens = 0
 
         # model/messages/tools are plain dicts/strings built above (not the
         # SDK's own narrow param TypedDicts/Literals), so this can't
@@ -311,10 +312,8 @@ class KimiPlugin(LLMPlugin):
                 return
 
             if chunk.usage is not None:
-                input_tokens = chunk.usage.prompt_tokens
+                input_tokens, cache_read_tokens, cache_write_tokens = _prompt_split(chunk.usage)
                 output_tokens = chunk.usage.completion_tokens
-                details = chunk.usage.prompt_tokens_details
-                cache_read_tokens = details.cached_tokens if details is not None else 0
 
             if not chunk.choices:
                 continue
@@ -372,7 +371,7 @@ class KimiPlugin(LLMPlugin):
             usage=Usage(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
-                cache_write_tokens=0,
+                cache_write_tokens=cache_write_tokens,
                 cache_read_tokens=cache_read_tokens,
                 model=model,
             ),

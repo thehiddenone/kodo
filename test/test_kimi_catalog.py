@@ -12,7 +12,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 from typing import cast
 
@@ -20,16 +20,19 @@ import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from openai.resources.chat.completions import AsyncCompletions
+from openai.types.chat import ChatCompletionChunk
 
-from kodo.llms import Usage, get_cloud_tier_default
+from kodo.llms import Message, TurnEnd, Usage, get_cloud_tier_default
 from kodo.llms.cloud_catalog import (
     CloudCatalogStore,
     CloudCatalogView,
     CloudModelInfo,
     CloudPriceTier,
     CloudPricing,
+    clamp_thinking_tier,
 )
-from kodo.llms.kimi import CATALOG_SOURCE, KimiCatalogSource
+from kodo.llms.kimi import CATALOG_SOURCE, KimiCatalogSource, KimiPlugin
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "kimi"
 _KEY = "sk-kimi-test-key"
@@ -375,3 +378,176 @@ async def test_the_vocabulary_is_the_union_of_the_models_tiers(
         assert list(model.thinking_tiers) == [t for t in family.tiers if t in model.thinking_tiers]
     flagship = next(m for m in models if not m.deprecated)
     assert family.default == flagship.thinking_default
+
+
+# ---------------------------------------------------------------------------
+# plugin: request shape and usage (D5)
+# ---------------------------------------------------------------------------
+
+
+class _Captured(Exception):
+    """Raised in place of the SDK call, carrying its keyword arguments."""
+
+    def __init__(self, kwargs: dict[str, object]) -> None:
+        super().__init__("captured")
+        self.kwargs = kwargs
+
+
+def _recorder(*args: object, **kwargs: object) -> object:
+    raise _Captured(dict(kwargs))
+
+
+def _query(plugin: KimiPlugin, model: str, level: str | None) -> AsyncIterator[object]:
+    return plugin.stream_query(
+        stream_id="s",
+        model=model,
+        system="sys",
+        messages=[Message(role="user", content="Hi")],
+        tools=[],
+        cache_breakpoints=[],
+        thinking_level=level,
+    )
+
+
+async def _request_kwargs(
+    view: CloudCatalogView, model: str, level: str | None
+) -> dict[str, object]:
+    plugin = KimiPlugin("test-key", view)
+    with pytest.raises(_Captured) as captured:
+        async for _ in _query(plugin, model, level):
+            pass
+    return captured.value.kwargs
+
+
+async def test_each_recorded_model_gets_the_request_shape_its_catalog_entry_describes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(AsyncCompletions, "create", _recorder)
+    family = CATALOG_SOURCE.thinking_family
+    assert family is not None
+    await _store_recorded(tmp_path)
+    view = CloudCatalogView(_VENDOR, tmp_path)
+    for model_id in _recorded_ids():
+        info = view.get(model_id)
+        assert info is not None
+        for level in (*family.tiers, None):
+            kwargs = await _request_kwargs(view, model_id, level)
+            assert kwargs["model"] == model_id
+            assert not {"max_tokens", "max_completion_tokens", "temperature", "top_p"} & set(kwargs)
+            if info.thinking_tiers:
+                tier = level if level is not None else family.default
+                expected = clamp_thinking_tier(tier, info.thinking_tiers, family.tiers)
+                assert kwargs["reasoning_effort"] == expected, (model_id, level)
+                assert "extra_body" not in kwargs
+            else:
+                assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+                assert "reasoning_effort" not in kwargs
+
+
+def _recorded_model(name: str) -> str:
+    return cast(str, cast(dict[str, object], _fixture(name)["request"])["model"])
+
+
+def _recorded_usage(name: str) -> dict[str, object]:
+    chunks = cast(list[dict[str, object]], _fixture(name)["final_chunks"])
+    return cast(dict[str, object], chunks[-1]["usage"])
+
+
+def _final_chunk(model: str, usage: Mapping[str, object]) -> dict[str, object]:
+    return {
+        "id": "chatcmpl-fixture",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": model,
+        "choices": [],
+        "usage": dict(usage),
+    }
+
+
+async def _turn_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str, usage: Mapping[str, object]
+) -> Usage:
+    chunk = ChatCompletionChunk.model_validate(_final_chunk(model, usage))
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield chunk
+
+    async def create(*args: object, **kwargs: object) -> AsyncIterator[ChatCompletionChunk]:
+        return stream()
+
+    monkeypatch.setattr(AsyncCompletions, "create", create)
+    await _store_recorded(tmp_path)
+    plugin = KimiPlugin("test-key", CloudCatalogView(_VENDOR, tmp_path))
+    ends = [e async for e in _query(plugin, model, None) if isinstance(e, TurnEnd)]
+    assert len(ends) == 1
+    return ends[0].usage
+
+
+def _details(usage: Mapping[str, object]) -> Mapping[str, object]:
+    return cast(Mapping[str, object], usage.get("prompt_tokens_details") or {})
+
+
+@pytest.mark.parametrize(
+    "fixture", ["chat_stream_kimi-k3.1-pro.json", "chat_stream_kimi-k2.7-code.json"]
+)
+async def test_recorded_usage_splits_the_prompt_into_uncached_read_and_written(
+    fixture: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _recorded_usage(fixture)
+    model = _recorded_model(fixture)
+    usage = await _turn_usage(tmp_path, monkeypatch, model, raw)
+    read = cast(int, _details(raw).get("cached_tokens", 0))
+    written = cast(int, _details(raw).get("cache_write_tokens", 0))
+    assert usage.cache_read_tokens == read
+    assert usage.cache_write_tokens == written
+    assert usage.input_tokens == cast(int, raw["prompt_tokens"]) - read - written
+    assert usage.output_tokens == raw["completion_tokens"]
+
+
+async def test_cached_and_written_tokens_are_billed_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A recorded K3-series usage, with the cache split the context-caching
+    # guide documents for a warm prefix (reads + writes + uncached = prompt).
+    fixture = "chat_stream_kimi-k3.1-pro.json"
+    model = _recorded_model(fixture)
+    raw = {
+        **_recorded_usage(fixture),
+        "prompt_tokens": 1_000_000,
+        "prompt_tokens_details": {"cached_tokens": 600_000, "cache_write_tokens": 300_000},
+    }
+    usage = await _turn_usage(tmp_path, monkeypatch, model, raw)
+    info = CloudCatalogView(_VENDOR, tmp_path).get(model)
+    assert info is not None and info.pricing is not None
+    rate = info.pricing.base
+    expected = (
+        100_000 * rate.input
+        + usage.output_tokens * rate.output
+        + 300_000 * rate.cache_write
+        + 600_000 * rate.cache_read
+    ) / 1_000_000
+    assert info.pricing.cost(usage) == pytest.approx(expected)
+
+
+async def test_a_fully_cached_recorded_prompt_bills_no_uncached_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = "chat_stream_kimi-k2.7-code.json"
+    raw = _recorded_usage(fixture)
+    assert raw["prompt_tokens"] == _details(raw)["cached_tokens"]  # the recording's premise
+    model = _recorded_model(fixture)
+    usage = await _turn_usage(tmp_path, monkeypatch, model, raw)
+    assert usage.input_tokens == 0
+
+
+async def test_uncached_input_never_goes_below_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = "chat_stream_kimi-k3.1-pro.json"
+    raw = {
+        **_recorded_usage(fixture),
+        "prompt_tokens": 10,
+        "prompt_tokens_details": {"cached_tokens": 8, "cache_write_tokens": 8},
+    }
+    usage = await _turn_usage(tmp_path, monkeypatch, _recorded_model(fixture), raw)
+    assert usage.input_tokens == 0

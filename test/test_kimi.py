@@ -4,11 +4,14 @@ Mirrors test_deepseek.py's shape (properties/cancel/stream_query-delegation
 sections, Chat-Completions-shaped ``__raw_stream`` fixtures) since Kimi is
 reached the same way Qwen/Gemini/DeepSeek are: ``client.chat.completions.create``,
 not ``client.responses.stream`` -- see kodo/llms/kimi/_kimi.py's module
-docstring. The one real difference from the DeepSeek tests: Kimi's two model
-families use two different reasoning-config mechanisms (kimi-k3 takes a
-top-level ``reasoning_effort`` kwarg, everything else takes an
+docstring. The one real difference from the DeepSeek tests: Kimi's models use
+two different reasoning-config mechanisms (a model with catalog thinking
+tiers, e.g. kimi-k3, takes a top-level ``reasoning_effort`` kwarg; one
+without, e.g. kimi-k2.7-code, takes an
 ``extra_body={"thinking": {"type": "enabled"}}`` toggle), covered explicitly
-below; there is no per-tool-call signature capture/replay to test.
+below; there is no per-tool-call signature capture/replay to test. The
+catalog-driven request shape and the D5 usage split against recorded
+responses are in test_kimi_catalog.py.
 """
 
 from __future__ import annotations
@@ -487,7 +490,7 @@ async def test_kimi_raw_stream_usage_includes_cache_read_tokens() -> None:
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     usage: Usage = turn_ends[0].usage
-    assert usage.input_tokens == 100
+    assert usage.input_tokens == 80  # uncached: prompt_tokens minus the cache reads (D5)
     assert usage.output_tokens == 50
     assert usage.cache_write_tokens == 0
     assert usage.cache_read_tokens == 20
