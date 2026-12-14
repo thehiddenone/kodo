@@ -352,7 +352,7 @@ aipricecompare.org, apidog.com, eesel.ai, benchlm.ai, as of 2026-08-12;
 Google does not publish one authoritative pricing page for this generation
 at the time of writing, so both the model ids and the pricing table below
 carry the same "hand-picked from external sources" epistemic status as the
-OpenAI/Meta tables). Two SKUs against kodo's four effort tiers —
+OpenAI table). Two SKUs against kodo's four effort tiers —
 `gemini-3.6-flash` covers `medium`/`high`/`max`, `gemini-3.5-flash-lite` is
 reserved for `low` (`kodo/llms/google/_catalog_table.py`'s
 `TIER_PREFERENCES`). **Unlike every other cloud vendor here, Google is built against
@@ -419,7 +419,7 @@ eesel.ai, technode.global, datacamp.com, apidog.com, secondtalent.com, as of
 2026-08-16; Alibaba's own Model Studio pricing page was not directly
 reachable at the time of writing, so both the model ids and the pricing
 table carry the same "hand-picked from external sources" epistemic status as
-the OpenAI/Meta/Google tables). Three SKUs against kodo's four effort tiers,
+the OpenAI/Google tables). Three SKUs against kodo's four effort tiers,
 same shape as OpenAI's lineup — `qwen3.8-plus` covers `medium`/`high`,
 `qwen3.8-flash` is reserved for `low`, `qwen3.8-max` for `max`
 (`kodo/llms/alibaba/_catalog_table.py`'s `TIER_PREFERENCES`). **Like Google
@@ -471,7 +471,7 @@ morphllm.com, cloudzero.com, flowith.io, benchlm.ai, openrouter.ai, as of
 2026-08-16; DeepSeek's legacy `deepseek-chat`/`deepseek-reasoner` aliases
 were deprecated 2026-07-24 in favor of these explicit model ids, so both the
 model ids and the pricing table carry the same "hand-picked from external
-sources" epistemic status as the OpenAI/Meta/Google/Alibaba tables). Two SKUs
+sources" epistemic status as the OpenAI/Google/Alibaba tables). Two SKUs
 against kodo's four effort tiers — unlike every other multi-SKU vendor here
 (OpenAI/Alibaba's "middle SKU covers two tiers", Google's asymmetric 3-1),
 DeepSeek splits evenly: `deepseek-v4-flash` covers `low`/`medium`,
@@ -2424,16 +2424,20 @@ Four rules explain every entry in that table:
    Meta's starts at `minimal`. What the user picks is exactly what
    goes on the wire, so a tier can never mean one thing in the UI and another
    at the provider.
-2. **Defaults are each vendor's own documented API default**, so a session
-   that never touches the control behaves as it did before the control
-   existed (`anthropic`'s `high` is its flagship Fable 5.2's API default;
-   Opus 5.5 and Haiku 5.5 default to `medium`, which their catalog
-   `thinking_default` records for display only: the session tier starts at
-   the family default `high` and is clamped per model, so a session that
-   never touches the control sends `high` to Opus 5.5 and Haiku 5.5, one level
-   above their API default; `meta`'s `high` is Meta's documented default for
-   Muse Spark, its flagship line — Muse Wonder and Muse Ember default to
-   `max`).
+2. **Defaults are each vendor's own documented API default** for its
+   flagship model, so a session that never touches the control sends what
+   that model would do without the parameter (`anthropic`'s `high` is its
+   flagship Fable 5.2's API default). Where a vendor's models default
+   differently the session default still follows the flagship: Opus 5.5 and
+   Haiku 5.5 default to `medium`, which their catalog `thinking_default`
+   records for display only: the session tier starts at the family default
+   `high` and is clamped per model, so a session that never touches the
+   control sends `high` to Opus 5.5 and Haiku 5.5, one level above their API
+   default. `meta`'s `high` is Muse Spark's documented default, while Muse
+   Wonder and Muse Ember default to `max` but are sent `high` too. Meta's
+   session default moved from `medium` (what its plugin used to send) to
+   `high` with the fetched catalog, so an untouched Meta session now reasons
+   more.
 3. **Tier sets are vendor-scoped, never model-scoped.** One session talks to
    several of a vendor's models within a single turn — each agent capability
    tier resolves its own `model_id` (`_resolve_model_key`) — so a per-model
