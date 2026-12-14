@@ -21,6 +21,9 @@ speaks (https://dev.meta.ai/docs/models). That drops:
   models that really have a contributor variant.
 * ``muse-image-*`` (image generation), ``muse-voice-transcribe-*``
   (speech-to-text on ``/v1/asr``), ``sam-*`` (segmentation) and any other line.
+  Any dropped id that is neither a contributor variant nor one of these three
+  lines (a new reasoning line, a suffixed variant) is logged as a warning on
+  every fetch, since it stays out of the pickers until the rule learns it.
 
 Decisions the rule makes definitively:
 
@@ -48,6 +51,7 @@ overrides an API value.
 from __future__ import annotations
 
 import dataclasses
+import logging
 import re
 from collections.abc import Mapping
 from typing import cast
@@ -93,6 +97,12 @@ MODELS_URL = "https://api.meta.ai/v1/models"
 CONTRIBUTOR_SUFFIX = "-contributor"
 
 _DRIVABLE_ID = re.compile(r"^muse-(spark|wonder|ember)-\d+(\.\d+)*$")
+#: Ids the filter drops on purpose: contributor variants and the documented
+#: non-reasoning lines. Any other dropped id is logged (a new line or variant
+#: Kōdo does not show until the filter learns it).
+_KNOWN_UNDRIVABLE_ID = re.compile(r"-contributor$|^(muse-image|muse-voice-transcribe|sam)-")
+
+_log = logging.getLogger(__name__)
 _MAX_PAGES = 50
 
 
@@ -168,6 +178,16 @@ class MetaCatalogSource(CloudCatalogSource):
                     created=created if isinstance(created, int) and created > 0 else 0,
                     hints={"contributor_model_id": contributor} if contributor in listed else {},
                 )
+            )
+        unknown = [
+            i
+            for i in listed
+            if i and not _DRIVABLE_ID.match(i) and not _KNOWN_UNDRIVABLE_ID.search(i)
+        ]
+        if unknown:
+            _log.warning(
+                "Meta lists models the catalog filter does not recognise; not shown: %s",
+                ", ".join(sorted(unknown)),
             )
         if not models:
             raise ValueError("Meta's model list holds no drivable model")

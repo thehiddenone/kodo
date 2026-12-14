@@ -9,6 +9,7 @@ that recording and from the catalog itself, not hardcoded per model.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -139,6 +140,22 @@ async def test_fetch_keeps_exactly_the_drivable_models() -> None:
     ids = [m.model_id for m in models]
     assert set(ids) == _expected_drivable(_listed_ids())
     assert len(ids) == len(set(ids))
+
+
+async def test_fetch_reports_listed_ids_it_does_not_recognise(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    data = _RECORDED_MODEL_LIST["data"]
+    assert isinstance(data, list)
+    with caplog.at_level(logging.WARNING, logger="kodo.llms.meta"):
+        await _fetch({"": _RECORDED_MODEL_LIST})
+    assert not caplog.records  # every recorded id is drivable or dropped on purpose
+    new_ids = ["muse-blaze-1.0", "muse-spark-1.4-preview"]
+    extra = [{"id": i, "object": "model", "created": 0, "owned_by": "meta"} for i in new_ids]
+    with caplog.at_level(logging.WARNING, logger="kodo.llms.meta"):
+        models = await _fetch({"": {"object": "list", "data": [*data, *extra]}})
+    assert not {m.model_id for m in models} & set(new_ids)
+    assert all(i in caplog.text for i in new_ids)
 
 
 async def test_fetch_returns_api_facts_only() -> None:

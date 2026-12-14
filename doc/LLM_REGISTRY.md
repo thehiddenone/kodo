@@ -281,7 +281,9 @@ The **filter** is therefore an id rule: keep an id exactly when it matches
 Spark or Muse Ember id, the three lines Meta documents as its reasoning
 models on the Responses API. It drops the `<id>-contributor` variants
 (reached through `meta_contributor_tier`, below), `muse-image-*`,
-`muse-voice-transcribe-*` and `sam-*`. Previews (Muse Wonder) are kept; Meta
+`muse-voice-transcribe-*` and `sam-*`, and logs a warning naming any other
+id it drops (a new line or suffixed variant stays hidden until the rule
+learns it). Previews (Muse Wonder) are kept; Meta
 has no aliases or dated snapshots, so every listed version is kept; the API
 has no deprecation signal, so nothing is fetched as deprecated
 (`_catalog_table.py`'s `DEPRECATED` set, empty today, would hide a model Meta
