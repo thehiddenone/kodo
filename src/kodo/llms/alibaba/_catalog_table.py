@@ -72,7 +72,7 @@ RECOMMENDATIONS: dict[str, str] = {
         "For the most demanding work -- deep reasoning, gnarly debugging, big architectural calls."
     ),
     "qwen3.8-plus": (
-        "The daily driver -- balances capability and cost for most everyday coding tasks. "
+        "The daily driver -- balances capability and cost for most everyday coding tasks."
     ),
     "qwen3.8-flash": "Quick and cheap -- ideal for simple, high-volume subagent tasks.",
 }

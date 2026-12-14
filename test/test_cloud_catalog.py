@@ -219,6 +219,13 @@ def test_snapshot_models_are_enriched_on_read(vendor: str, tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+def test_display_texts_carry_no_stray_whitespace(vendor: str, tmp_path: Path) -> None:
+    for model in CloudCatalogStore(tmp_path).read(vendor).models:
+        for text in (model.name, model.description, model.recommendation):
+            assert text == text.strip(), (model.model_id, text)
+
+
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
 def test_user_cache_wins_over_the_snapshot(vendor: str, tmp_path: Path) -> None:
     _write_cache(tmp_path, vendor, _one_model_document(vendor, f"{vendor}-cached-only", 1234.5))
     catalog = CloudCatalogStore(tmp_path).read(vendor)

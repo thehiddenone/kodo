@@ -64,7 +64,7 @@ RECOMMENDATIONS: dict[str, str] = {
         "For the most demanding work -- deep reasoning, gnarly debugging, big architectural calls."
     ),
     "deepseek-v4-flash": (
-        "The fast, cheap daily driver -- covers everyday coding at a fraction of Pro's cost. "
+        "The fast, cheap daily driver -- covers everyday coding at a fraction of Pro's cost."
     ),
 }
 
