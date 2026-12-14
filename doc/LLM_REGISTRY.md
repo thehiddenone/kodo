@@ -438,7 +438,7 @@ later.
 Every vendor above has a cloud catalog of a small, hand-picked lineup
 (doc/CLOUD_CATALOG.md). OpenRouter
 (<https://openrouter.ai>) is an aggregator with 400+ models across many
-upstream providers (414 as of 2026-08-17) and per-model pricing/context/
+upstream providers (466 listed, 320 drivable, as of 2026-12-13) and per-model pricing/context/
 reasoning-support metadata that changes on OpenRouter's own schedule — a
 hand-picked catalog isn't a fit, so OpenRouter is **absent** from the cloud
 catalog vendors (`CATALOG_VENDORS`, doc/CLOUD_CATALOG.md); it still gets
@@ -446,14 +446,58 @@ catalog vendors (`CATALOG_VENDORS`, doc/CLOUD_CATALOG.md); it still gets
 `kodo/llms/_cloud_registry.py`, for display name + plugin dispatch.
 
 **The catalog is fetched and cached, not compiled in.**
-`kodo/llms/_openrouter_catalog.py` owns one unauthenticated `GET
+`kodo/llms/_openrouter_catalog.py` owns an unauthenticated `GET
 https://openrouter.ai/api/v1/models` (no API key required to list models),
-caching the parsed result (`OpenRouterModelInfo`: `id`, `name`,
-`context_length`, `price_prompt`/`price_completion`/`price_cache_read`/
-`price_cache_write`, `supports_reasoning`) to
-`~/.kodo/etc/openrouter-models.json` — same directory
-`local-llm-registry.json` lives in, though this file has no user-editable
-part; it's purely a fetched cache. `kodo/server/_app.py`'s `_start_background`
+following `links.next` while the API pages (`_MAX_PAGES` hops at most; one
+page held all 466 models on 2026-12-13), and caches the parsed result
+(`OpenRouterModelInfo`) to `~/.kodo/etc/openrouter-models.json` — same
+directory `local-llm-registry.json` lives in, though this file has no
+user-editable part; it's purely a fetched cache (`"schema": 2`, written
+through a temp file + `os.replace`; a file from before schema 2 is still read,
+its reasoning efforts unknown, until the next refresh rewrites it; any other
+schema is ignored). Every fact comes from that API — Kōdo keeps **no table**
+for OpenRouter models (doc/CLOUD_CATALOG.md D3):
+
+| `OpenRouterModelInfo` field | API source (`data[]` of `/models`) |
+|---|---|
+| `id`, `name` | `id`, `name` |
+| `context_length` | `context_length`; `0` for routers (`architecture.tokenizer == "Router"`, e.g. `openrouter/auto`), whose listed window is the largest of any model they route to — `get_context_window` then uses its default |
+| `price_prompt`/`price_completion`/`price_cache_read`/`price_cache_write` | `pricing.prompt`/`completion`/`input_cache_read`/`input_cache_write` (USD per token, base rates; `pricing.overrides` are not kept — cost is billed from `usage.cost`) |
+| `supports_reasoning` | `"reasoning"` in `supported_parameters` |
+| `max_completion_tokens` | `top_provider.max_completion_tokens` (`0` = unknown) |
+| `reasoning_efforts` | `reasoning.supported_efforts`, lowest first in OpenRouter's vocabulary `none, minimal, low, medium, high, xhigh, max`; `None` = every effort (`supported_efforts: null`, or no `reasoning` object on a reasoning model — the routers); `()` = no effort choice (no reasoning, or `supported_efforts` omitted: reasoning can only be switched on) |
+| `reasoning_default`, `reasoning_mandatory` | `reasoning.default_effort`, `reasoning.mandatory` |
+| `expiration_date` | `expiration_date` (`""` = not deprecated) |
+| `alias_target` | `alias_target.slug` (`~vendor/*-latest` aliases) |
+
+**Only drivable models are kept** (`is_drivable_openrouter_model`, API fields
+only): the model is served on `/api/v1/chat/completions`, its
+`supported_parameters` lists `"tools"`, `architecture.input_modalities`
+contains `"text"`, and `architecture.output_modalities == ["text"]` — or it is
+a router (`tokenizer == "Router"`; `openrouter/auto` reports `["text",
+"image"]`). An entry without an `endpoints` field is not rejected for it;
+any other missing field rejects. On 2026-12-13 this kept 320 of 466: the 88
+`:batch` ids (`endpoints == ["/api/v1/batches"]`), the tool-less models
+(Perplexity Sonar, Llama Guard, apply/edit and translation models,
+`openrouter/fusion`, …) and the image/audio generators drop out.
+`openrouter/auto` passes on the router clause.
+
+**Models with an `expiration_date` are hidden** (the doc/CLOUD_CATALOG.md D1
+rule): `get_openrouter_catalog` and the wire leave them out,
+`get_openrouter_catalog(include_deprecated=True)` and `get_openrouter_model`
+still return them, so a stored pick keeps running until OpenRouter removes it
+(a retired model disappears from `/models` entirely). Seven drivable models
+were dated on 2026-12-13 (`z-ai/glm-4.5`, `z-ai/glm-4.5v`, `z-ai/glm-4.7`,
+`mistralai/codestral-2508`, `inclusionai/ling-3.0-flash-vl`,
+`inclusionai/lingsante-3.1-air-vl`, `openai/gpt-4o-2024-05-13`).
+
+The listing is the **public** one: it includes models a given key may not be
+allowed to use (on 2026-12-13, 8 drivable ids such as
+`anthropic/claude-mythos-5` were missing from the authenticated
+`/api/v1/models/user` list). The server holds no OpenRouter key to fetch the
+per-account list with (the refresh loop runs without one, and
+`openrouter.models.refresh` carries none), so such a pick fails at request
+time with OpenRouter's own error. `kodo/server/_app.py`'s `_start_background`
 kicks off `run_openrouter_catalog_refresh_loop` at server startup (fetch
 immediately, then re-fetch every 12 hours for as long as the process runs —
 not just on-connect, since a kodo-server process can stay up for days with
@@ -500,11 +544,25 @@ family-carrying cloud vendor alike, and the per-vendor tier tables live in
 `kodo/llms/_cloud_thinking.py`, consulted alongside `local_thinking_tiers`/
 `local_thinking_default_tier` (which stay local-only and untouched) by two
 thin wrapper functions, `_thinking_tiers_for`/`_thinking_default_for`. The
-tier names map 1:1 onto OpenRouter's own unified `reasoning.effort`
-parameter (<https://openrouter.ai/docs/use-cases/reasoning-tokens>, which
-also accepts `"minimal"`/`"xhigh"`/`"none"` — kodo never sends those) — no
-translation table needed, and unsupported models are documented to
-silently ignore the whole `reasoning` field. `OpenRouterPlugin.stream_query`
+session tiers (`low`/`medium`/`high`/`max`) are members of OpenRouter's own
+unified `reasoning.effort` vocabulary
+(<https://openrouter.ai/docs/guides/best-practices/reasoning-tokens>: `none,
+minimal, low, medium, high, xhigh, max`), and `OpenRouterPlugin` fits the tier
+to each request's model from the cached catalog (`__reasoning`):
+
+| Target model | `reasoning` request field |
+|---|---|
+| absent from the catalog, or `reasoning_efforts is None` (routers, `supported_efforts: null`) | `{"effort": <session tier>}`, unclamped |
+| `supports_reasoning` false | omitted |
+| lists efforts | `{"effort": e}` — the tier if listed, else the highest listed effort below it, else the lowest above it (`clamp_thinking_tier` over OpenRouter's whole vocabulary, `"none"` excluded), so a `max` session sends `xhigh` to a model whose top effort is `xhigh` |
+| reasoning, but no effort choice | `{"enabled": true}`; omitted when `reasoning_mandatory` |
+| session tier `None` or not one of the four | omitted (the model's own default) |
+
+`"none"` is never sent, so a mandatory-reasoning model is never asked to turn
+reasoning off. Verified live 2026-12-13: `{"effort": "xhigh"}` on
+`qwen/qwen4-35b-a3b`, `{"enabled": true}` on `google/gemma-4-26b-a4b-it`
+(`default_enabled: false`; it then reasoned) and `{"effort": "max"}` on
+`openrouter/auto` were accepted. `OpenRouterPlugin.stream_query`
 takes `thinking_level` as its parameter name, matching `LlamaPlugin`'s
 exactly — as every cloud plugin now does — so `LoggingLLMPlugin`'s existing
 conditional-forwarding (built for `LlamaPlugin`) needed no changes at all. Reasoning text streams back on
@@ -520,8 +578,9 @@ whenever OpenRouter is the active cloud vendor — **not** gated on the selected
 model's `supports_reasoning` catalog flag. The tier is a session-level setting
 that is deliberately independent of which model an effort tier resolves to (and
 under Auto mode the routed model isn't known until the request is made), so the
-control is vendor-scoped; models that don't support reasoning ignore the
-parameter, which the group's note says outright (one line under the Thinking
+control is vendor-scoped; models that don't support reasoning are sent no
+reasoning field and models with a narrower effort list get the nearest one
+(table above), which the group's note says outright (one line under the Thinking
 heading, rather than repeated on every tier as it was when each tier was a
 tooltip).
 
@@ -542,8 +601,14 @@ unaffected. `OpenRouterPlugin` also reads the *actual served model* off
 each chunk's own `model` field (present on every OpenAI-compatible
 response) into `Usage.model`, so `"openrouter/auto"` calls are priced and
 logged against whichever real upstream model actually answered, not the
-router pseudo-id. OpenRouter's own model ids (`"<upstream provider>/<model>"`,
-e.g. `"anthropic/claude-sonnet-4"`) also don't share one common prefix, so
+router pseudo-id. `Usage.input_tokens` is the uncached part of the prompt
+(doc/CLOUD_CATALOG.md D5): `prompt_tokens` minus
+`prompt_tokens_details.cached_tokens` and `.cache_write_tokens`, which
+OpenRouter counts inside it (prompt-caching guide: "`cache_write_tokens`
+counts prompt tokens written to the cache"); `cache_write_tokens` is recorded
+too. The cost is unaffected — it is `usage.cost` either way. OpenRouter's own
+model ids (`"<upstream provider>/<model>"`,
+e.g. `"anthropic/claude-sonnet-5"`) also don't share one common prefix, so
 OpenRouter has no `MODEL_PREFIX` — the prefix-based fallback `_pricing.py`
 uses for model ids in no catalog never applies to OpenRouter, since every
 OpenRouter `Usage` always carries `provider_reported_cost`.
@@ -2190,7 +2255,7 @@ payload unconditionally rather than derived from an installed-model registry.
 | `alibaba` | `alibaba_reasoning_effort` | low, medium, xhigh | `xhigh` | `extra_body.reasoning_effort`, alongside the always-on `enable_thinking` |
 | `deepseek` | `deepseek_reasoning_effort` | low, high, max | `high` | top-level `reasoning_effort`, alongside `extra_body.thinking.type` |
 | `kimi` | `kimi_reasoning_effort` | low, high, max | `max` | top-level `reasoning_effort` (K3 only) |
-| `openrouter` | `openrouter_reasoning_effort` | low, medium, high, max | `medium` | `reasoning.effort` — see §3a |
+| `openrouter` | `openrouter_reasoning_effort` | low, medium, high, max | `medium` | `reasoning.effort`, clamped per model to its `supported_efforts` — see §3a |
 | `bedrock` | `bedrock_effort` | low, medium, high, xhigh, max | `high` | `additionalModelRequestFields.output_config.effort` + `thinking.type: "adaptive"`, **Claude models only** — see §3b |
 
 Four rules explain every entry in that table:
