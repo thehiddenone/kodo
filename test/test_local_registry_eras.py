@@ -37,7 +37,9 @@ _MODERN_DATED_FAMILIES: tuple[str, ...] = tuple(
     )
 )
 
-#: The maintainer's classification of the catalog as of 2026-12-13.
+#: The maintainer's classification of the catalog as of 2026-12-13 (Qwen38-27B
+#: moved back to modern the same day: it supersedes Qwen36-27B, and
+#: Qwen4-35B-A3B is a size class away from it).
 _HISTORICAL_TODAY: frozenset[str] = frozenset(
     {
         # superseded
@@ -46,7 +48,6 @@ _HISTORICAL_TODAY: frozenset[str] = frozenset(
         "Ornith10-35B-A3B",
         "Qwen36-27B",
         "Qwen36-35B-A3B",
-        "Qwen38-27B",
         "Qwen38-35B-A3B-Distill",
         # released before 2026-02-01
         "GPT-OSS-120B",
@@ -92,7 +93,7 @@ def test_the_catalog_has_exactly_the_expected_historical_families_today() -> Non
     historical = {name for name in _SHIPPED_FAMILIES if is_historical_family(name)}
 
     assert historical == _HISTORICAL_TODAY, (
-        "this test pins the maintainer's 2026-12-13 classification (10 historical "
+        "this test pins the maintainer's 2026-12-13 classification (9 historical "
         "families); a family added, renamed, superseded or re-dated in _eras.py "
         "must update _HISTORICAL_TODAY here on purpose"
     )

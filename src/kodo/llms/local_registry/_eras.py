@@ -109,8 +109,8 @@ FAMILY_RELEASE_DATES: dict[str, date] = {
 #: Families a newer model of the same lab line replaces in the same size
 #: segment. Kept by hand: whether a newer release really covers a segment is a
 #: judgement, not something a date can say. A newer model one size class away
-#: does not count — Qwen4-35B-A3B supersedes the 27B and 35B Qwen 3.x builds
-#: but not the 9B ones, and Qwen3.8-Flash-Next is far bigger than any of them.
+#: does not count — Qwen4-35B-A3B supersedes the 35B Qwen 3.x builds but not
+#: the 27B or 9B ones, and Qwen3.8-Flash-Next is far bigger than any of them.
 SUPERSEDED_FAMILIES: frozenset[str] = frozenset(
     {
         # by Nanbeige4.3-3B
@@ -119,10 +119,10 @@ SUPERSEDED_FAMILIES: frozenset[str] = frozenset(
         "Ornith10-9B",
         # by Ornith15-35B-A3B
         "Ornith10-35B-A3B",
-        # by Qwen4-35B-A3B
+        # by Qwen38-27B
         "Qwen36-27B",
+        # by Qwen4-35B-A3B
         "Qwen36-35B-A3B",
-        "Qwen38-27B",
         "Qwen38-35B-A3B-Distill",
     }
 )

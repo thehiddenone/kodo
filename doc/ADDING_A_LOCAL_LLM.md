@@ -388,8 +388,8 @@ entries in `src/kodo/llms/local_registry/_eras.py`:
 - **A superseded decision.** If the new family covers the same size segment
   as an older family of the same lab line, add the *older* slug to
   `SUPERSEDED_FAMILIES` (§3: ask the maintainer). A newer model one size
-  class away does not supersede: Qwen4-35B-A3B replaced the 27B and 35B Qwen
-  3.x families but not the 9B ones.
+  class away does not supersede: Qwen4-35B-A3B replaced the 35B Qwen 3.x
+  families but not the 27B or 9B ones (Qwen38-27B supersedes Qwen36-27B).
 
 Then update the pinned list in
 `test_the_catalog_has_exactly_the_expected_historical_families_today`

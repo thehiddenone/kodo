@@ -1552,6 +1552,12 @@ released 2026-11-17, is modern). The cutoff is a fixed date, so nothing turns
 historical on its own as time passes; only an edit to `_eras.py` (the cutoff,
 a date, or the superseded set) moves a family.
 
+**Update 2026-12-13 (Qwen38-27B is modern):** the maintainer moved
+`Qwen38-27B` out of `SUPERSEDED_FAMILIES`. Qwen4-35B-A3B supersedes the 35B
+Qwen 3.x families (`Qwen36-35B-A3B`, `Qwen38-35B-A3B-Distill`) but is a size
+class away from the 27B dense ones; `Qwen36-27B` stays historical, now as
+superseded by `Qwen38-27B`. That leaves 9 historical families of 30.
+
 **The release date table.** `FAMILY_RELEASE_DATES` maps every shipped family
 to the creation date of its *base model's* Hugging Face repo (`createdAt`
 from `https://huggingface.co/api/models/<repo>`), not the GGUF repo's, since
