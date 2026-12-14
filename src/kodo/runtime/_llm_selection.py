@@ -60,7 +60,11 @@ def _str_map(value: object) -> dict[str, str]:
 
 
 def resolve_cloud_tier_model(
-    vendor: str, tiers: Mapping[str, object], tier: str, kodo_dir: Path
+    vendor: str,
+    tiers: Mapping[str, object],
+    tier: str,
+    kodo_dir: Path,
+    settings: Mapping[str, object] | None = None,
 ) -> str:
     """The model one effort tier of a cloud-catalog vendor runs on (doc/CLOUD_CATALOG.md §10).
 
@@ -77,6 +81,9 @@ def resolve_cloud_tier_model(
             partial or empty.
         tier: ``'max'``, ``'high'``, ``'medium'``, or ``'low'``.
         kodo_dir: User-level ``~/.kodo`` (for the cloud catalogs).
+        settings: The effective settings, for a vendor whose tier defaults
+            depend on one (Meta's ``meta_contributor_tier``); ``None`` means
+            a fresh install's.
 
     Returns:
         str: The model id; ``""`` only when nothing is stored and the
@@ -86,7 +93,7 @@ def resolve_cloud_tier_model(
     stored = str(raw) if raw else ""
     if stored and get_cloud_entry(vendor, stored, kodo_dir) is not None:
         return stored
-    default = get_cloud_tier_default(vendor, tier, kodo_dir)
+    default = get_cloud_tier_default(vendor, tier, kodo_dir, settings)
     if stored and (vendor, tier, stored) not in _warned_missing_picks:
         _warned_missing_picks.add((vendor, tier, stored))
         _log.warning(
@@ -164,7 +171,10 @@ def resolve_model_key(settings: Mapping[str, object], capability: str, kodo_dir:
             return str(uniform_model_id)
     vendor_map = _dict(_dict(models_map.get("cloud", {})).get(vendor, {}))
     if vendor in CATALOG_VENDORS:
-        return resolve_cloud_tier_model(vendor, vendor_map, capability, kodo_dir) or capability
+        return (
+            resolve_cloud_tier_model(vendor, vendor_map, capability, kodo_dir, settings)
+            or capability
+        )
     for key in (capability, "medium", "high", "max", "low"):
         model_id = vendor_map.get(key)
         if model_id:

@@ -26,6 +26,7 @@ from kodo.llms import (
 )
 from kodo.llms.cloud_catalog import CloudCatalogStore, CloudPricing, table_price
 from kodo.llms.meta import CATALOG_SOURCE, MusePlugin
+from kodo.runtime import resolve_model_key
 
 # Recorded 2026-12-13: GET https://api.meta.ai/v1/models (HTTP 200).
 _RECORDED_MODEL_LIST: dict[str, object] = {
@@ -368,11 +369,56 @@ def test_table_pricing_knows_the_ids_old_session_logs_use() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_every_tier_preference_is_a_recorded_drivable_model() -> None:
+_CONTRIBUTOR_ON: dict[str, object] = {"meta_contributor_tier": True}
+
+
+@pytest.mark.parametrize("settings", [{}, _CONTRIBUTOR_ON])
+async def test_every_tier_preference_is_a_recorded_drivable_model(
+    settings: dict[str, object],
+) -> None:
     drivable = _expected_drivable(_listed_ids())
-    for tier, preferences in CATALOG_SOURCE.tier_preferences.items():
+    for tier, preferences in CATALOG_SOURCE.tier_preferences_for(settings).items():
         assert preferences, tier
         assert set(preferences) <= drivable, tier
+
+
+@pytest.mark.parametrize("tier", ["low", "medium", "high", "max"])
+async def test_contributor_mode_defaults_every_tier_to_a_discounted_model(
+    tier: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _write_recorded_catalog(tmp_path)
+    default = get_cloud_tier_default("meta", tier, tmp_path, _CONTRIBUTOR_ON)
+    info = CloudCatalogView("meta", tmp_path).get(default)
+    assert info is not None
+    variant = info.hints.get("contributor_model_id")
+    assert isinstance(variant, str) and variant, default
+    sent, usage = await _run(tmp_path, default, None, monkeypatch, contributor=True)
+    assert sent["model"] == usage.model == variant
+
+
+@pytest.mark.parametrize("tier", ["low", "medium", "high", "max"])
+async def test_contributor_mode_keeps_an_explicit_pick(tier: str, tmp_path: Path) -> None:
+    models = await _write_recorded_catalog(tmp_path)
+    for model in models:
+        settings: dict[str, object] = {
+            **_CONTRIBUTOR_ON,
+            "mode": "cloud",
+            "active_cloud_vendor": "meta",
+            "models": {"cloud": {"meta": {tier: model.model_id}}},
+        }
+        assert resolve_model_key(settings, tier, tmp_path) == model.model_id
+
+
+@pytest.mark.parametrize("tier", ["low", "medium", "high", "max"])
+async def test_an_unpicked_tier_runs_the_contributor_default_only_when_the_toggle_is_on(
+    tier: str, tmp_path: Path
+) -> None:
+    await _write_recorded_catalog(tmp_path)
+    base: dict[str, object] = {"mode": "cloud", "active_cloud_vendor": "meta"}
+    on = resolve_model_key({**base, **_CONTRIBUTOR_ON}, tier, tmp_path)
+    off = resolve_model_key({**base, "meta_contributor_tier": False}, tier, tmp_path)
+    assert on == get_cloud_tier_default("meta", tier, tmp_path, _CONTRIBUTOR_ON)
+    assert off == get_cloud_tier_default("meta", tier, tmp_path)
 
 
 @pytest.mark.parametrize("tier", ["low", "medium", "high", "max"])

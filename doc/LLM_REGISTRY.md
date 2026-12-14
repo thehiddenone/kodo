@@ -338,7 +338,13 @@ the effort clamped again to the `contributor_max_tier` hint where the
 variant accepts fewer tiers (`muse-spark-1.3-contributor` has no `max`). A
 model without a variant (Muse Wonder, Muse Ember, Muse Spark 1.1) is called
 by its own id at standard rates, with one warning per process; a model absent
-from the catalog gets `-contributor` appended, as before the catalog.
+from the catalog gets `-contributor` appended, as before the catalog. The
+toggle also swaps the tier preferences
+(`MetaCatalogSource.tier_preferences_for`, `CONTRIBUTOR_TIER_PREFERENCES`):
+every tier then defaults to Muse Spark 1.3, then 1.2, ahead of its usual
+order, so a tier the user never picked runs the discounted variant instead
+of Muse Wonder (max) or Muse Ember (low) at standard rates. An explicit pick
+still runs as picked.
 
 Today's Google entry (`kodo/llms/google/`, plugin class `GeminiPlugin`) —
 `gemini-3.6-flash` and `gemini-3.5-flash-lite` (source: web research —

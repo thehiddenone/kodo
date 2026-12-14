@@ -391,6 +391,18 @@ behavior unless the design said otherwise.
   is logged once per (vendor, id) and each tier resolves as if the shortcut
   were off — its stored pick, else its default — so the per-tier picks the
   user kept are honoured before the defaults.
+* `CloudCatalogSource.tier_preferences_for(settings)` (added by
+  `dev/cloud-catalog-meta`) returns the preferences that apply under the
+  effective settings; the default ignores them and returns
+  `tier_preferences`. `get_cloud_tier_default` and `resolve_cloud_tier_model`
+  take an optional `settings` (`None` = a fresh install's), and every caller
+  that has settings passes them: `resolve_model_key`, the change element
+  (which compares the tier it resolves this way with
+  `Config.default_settings()`'s fresh-install defaults, so a setting that
+  moves a default lists the tier), and the `tier_defaults` of `hello.ack` and
+  `cloud.models.refresh.ack` (built from the settings read for that frame).
+  Meta's override puts the contributor-capable models first while
+  `meta_contributor_tier` is on.
 * `resolve_model_key(settings, capability, kodo_dir)` gained the directory; the
   catalog-vendor half is public as `resolve_cloud_tier_model`, which the
   change element also uses: a cloud card's tier row shows the model the tier

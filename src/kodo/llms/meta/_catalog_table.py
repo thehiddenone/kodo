@@ -27,6 +27,8 @@ from kodo.llms.cloud_catalog import (
 __all__ = [
     "CONTEXT_WINDOWS",
     "CONTRIBUTOR_MAX_TIER",
+    "CONTRIBUTOR_SETTING",
+    "CONTRIBUTOR_TIER_PREFERENCES",
     "DEPRECATED",
     "DESCRIPTIONS",
     "DISPLAY_NAME",
@@ -249,6 +251,28 @@ TIER_PREFERENCES: dict[str, tuple[str, ...]] = {
     "medium": ("muse-spark-1.3", "muse-spark-1.2", "muse-spark-1.1"),
     "high": ("muse-spark-1.3", "muse-spark-1.2", "muse-spark-1.1"),
     "max": ("muse-wonder-1.0", "muse-spark-1.3", "muse-spark-1.2", "muse-spark-1.1"),
+}
+
+
+#: The ``settings.json`` key of the account-wide contributor-mode toggle.
+CONTRIBUTOR_SETTING = "meta_contributor_tier"
+
+#: The models with a discounted contributor variant, preferred first: "use
+#: Contributor mode with Muse Spark 1.3 or 1.2 by calling its
+#: Contributor-mode variant ... Contributor mode isn't available for Muse
+#: Wonder or Muse Ember on Model API."
+# source: https://dev.meta.ai/docs/pricing-rate-limits, 2026-12-13
+_CONTRIBUTOR_MODELS: tuple[str, ...] = ("muse-spark-1.3", "muse-spark-1.2")
+
+#: :data:`TIER_PREFERENCES` while :data:`CONTRIBUTOR_SETTING` is on: the
+#: discounted models first on every tier, so a user who opted into
+#: contributor pricing never has an unpicked tier run at standard rates
+#: (Muse Wonder costs 40x the contributor input rate); then the tier's own
+#: order. A model picked explicitly still runs as picked.
+# source: Kōdo's own choice, from the Meta pricing page cited above, 2026-12-13
+CONTRIBUTOR_TIER_PREFERENCES: dict[str, tuple[str, ...]] = {
+    tier: (*_CONTRIBUTOR_MODELS, *(m for m in prefs if m not in _CONTRIBUTOR_MODELS))
+    for tier, prefs in TIER_PREFERENCES.items()
 }
 
 

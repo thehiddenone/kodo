@@ -115,7 +115,10 @@ def _local_params(
 
 
 def _cloud_params(
-    selection: LlmSelection, defaults: Mapping[str, object], kodo_dir: Path
+    selection: LlmSelection,
+    defaults: Mapping[str, object],
+    kodo_dir: Path,
+    settings: Mapping[str, object],
 ) -> dict[str, ParamValue]:
     """A cloud card's tier snapshot, against the shipped defaults.
 
@@ -123,7 +126,10 @@ def _cloud_params(
     runs on (:func:`~kodo.runtime._llm_selection.resolve_cloud_tier_model`),
     and *defaults* carries the resolved tier defaults
     (``Config.default_settings``), so an untouched tier — stored or not —
-    is never listed (doc/CLOUD_CATALOG.md §10).
+    is never listed (doc/CLOUD_CATALOG.md §10). *settings* (the effective
+    ones) resolve the tier the way a dispatch does, so a setting that moves
+    a tier's default (Meta's ``meta_contributor_tier``) lists the tier with
+    the model it really runs.
     """
     models = _dict(defaults.get("models"))
     vendor_defaults = _dict(_dict(models.get("cloud")).get(selection.vendor))
@@ -132,7 +138,8 @@ def _cloud_params(
     for tier in CLOUD_TIERS:
         default = vendor_defaults.get(tier)
         value = (
-            resolve_cloud_tier_model(selection.vendor, selection.tiers, tier, kodo_dir) or None
+            resolve_cloud_tier_model(selection.vendor, selection.tiers, tier, kodo_dir, settings)
+            or None
             if selection.vendor in CATALOG_VENDORS
             else selection.tiers.get(tier)
         )
@@ -353,8 +360,9 @@ class BindingMixin:
             params.update(_local_params(binding, kodo_dir, self._session.sampling))
             identity = f"local:{binding.entry}"
         else:
-            params.update(_cloud_params(binding, self._get_default_settings(), kodo_dir))
-            model = resolve_model_key(self._effective_settings(), capability, kodo_dir)
+            settings = self._effective_settings()
+            params.update(_cloud_params(binding, self._get_default_settings(), kodo_dir, settings))
+            model = resolve_model_key(settings, capability, kodo_dir)
             identity = f"cloud:{binding.vendor}:{model}"
         return ParamsSnapshot(
             llm_identity=identity,

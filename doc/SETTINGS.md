@@ -141,7 +141,15 @@ literal API request and in the `Usage.model` reported back for pricing
 (`kodo/llms/meta/_muse.py`, `_catalog_table.py`'s `PRICES`); its reasoning
 effort is capped at the variant's own highest tier (`xhigh` on
 `muse-spark-1.3-contributor`). Muse Wonder, Muse Ember and Muse Spark 1.1 have
-no contributor mode and keep running at standard rates.
+no contributor mode and keep running at standard rates when picked.
+
+It also moves Meta's tier defaults: while it is `true`, an effort tier with
+no usable stored pick defaults to Muse Spark 1.3 (then 1.2) on every tier —
+`_catalog_table.py`'s `CONTRIBUTOR_TIER_PREFERENCES`, through
+`MetaCatalogSource.tier_preferences_for` — instead of Muse Ember (low) and
+Muse Wonder (max), so turning it on never leaves an unpicked tier at standard
+rates. `hello.ack`'s and `cloud.models.refresh.ack`'s `tier_defaults`
+reflect the setting as it stood when the frame was built.
 
 ```json
 { "meta_contributor_tier": false }

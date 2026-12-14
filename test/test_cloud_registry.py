@@ -106,6 +106,23 @@ def test_tier_default_is_the_first_preference_present(
     assert get_cloud_tier_default(vendor, tier, tmp_path) == expected
 
 
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+@pytest.mark.parametrize("tier", _TIERS)
+def test_tier_default_follows_the_preferences_the_settings_select(
+    vendor: str, tier: str, tmp_path: Path
+) -> None:
+    source = catalog_source(vendor)
+    assert source is not None
+    visible = [m.model_id for m in get_cloud_registry(tmp_path)[vendor]]
+    for settings in ({}, {"some_setting": True}):
+        preferences = source.tier_preferences_for(settings)[tier]
+        expected = next((m for m in preferences if m in visible), visible[0])
+        assert get_cloud_tier_default(vendor, tier, tmp_path, settings) == expected
+    assert get_cloud_tier_default(vendor, tier, tmp_path, {}) == get_cloud_tier_default(
+        vendor, tier, tmp_path
+    )
+
+
 def test_tier_default_skips_absent_preferences(tmp_path: Path) -> None:
     vendor = CATALOG_VENDORS[0]
     source = catalog_source(vendor)

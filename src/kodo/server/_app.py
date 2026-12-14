@@ -17,7 +17,7 @@ import re
 import shutil
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from pathlib import Path
 from typing import cast
 
@@ -621,12 +621,15 @@ def _cloud_model_payload(model: CloudModelInfo) -> dict[str, object]:
     }
 
 
-def _cloud_vendor_payload(vendor: str, kodo_dir: Path) -> dict[str, object]:
+def _cloud_vendor_payload(
+    vendor: str, kodo_dir: Path, settings: Mapping[str, object]
+) -> dict[str, object]:
     """One catalog vendor's ``cloud_registry`` object (and ``cloud.models.refresh.ack`` registry).
 
     Visible models only; ``fetched_at`` is ``None`` while the shipped snapshot
     is in use, ``refresh_error`` the last refresh failure in this process, and
-    ``tier_defaults`` each effort tier's default model (doc/CLOUD_CATALOG.md D2).
+    ``tier_defaults`` each effort tier's default model (doc/CLOUD_CATALOG.md D2)
+    under the current *settings* (Meta's ``meta_contributor_tier`` moves them).
     """
     status = get_cloud_catalog_status(vendor, kodo_dir)
     return {
@@ -634,15 +637,15 @@ def _cloud_vendor_payload(vendor: str, kodo_dir: Path) -> dict[str, object]:
         "fetched_at": status.fetched_at,
         "refresh_error": status.refresh_error,
         "tier_defaults": {
-            tier: get_cloud_tier_default(vendor, tier, kodo_dir) for tier in CLOUD_TIERS
+            tier: get_cloud_tier_default(vendor, tier, kodo_dir, settings) for tier in CLOUD_TIERS
         },
         "models": [_cloud_model_payload(m) for m in get_cloud_registry(kodo_dir).get(vendor, ())],
     }
 
 
-def _cloud_registry_payload(kodo_dir: Path) -> dict[str, object]:
+def _cloud_registry_payload(kodo_dir: Path, settings: Mapping[str, object]) -> dict[str, object]:
     """``hello.ack``'s ``cloud_registry``: every catalog vendor's object."""
-    return {vendor: _cloud_vendor_payload(vendor, kodo_dir) for vendor in CATALOG_VENDORS}
+    return {vendor: _cloud_vendor_payload(vendor, kodo_dir, settings) for vendor in CATALOG_VENDORS}
 
 
 def _openrouter_catalog_payload(kodo_dir: Path) -> list[dict[str, object]]:
@@ -708,7 +711,7 @@ def _llama_payload(settings: dict[str, object] | None = None) -> dict[str, objec
     llama_is_running = active is not None and active.is_running
     active_vendor = str((settings or {}).get("active_cloud_vendor", "anthropic"))
     return {
-        "cloud_registry": _cloud_registry_payload(kodo_dir),
+        "cloud_registry": _cloud_registry_payload(kodo_dir, settings or {}),
         "active_cloud_vendor": active_vendor,
         # OpenRouter's own fetched/cached catalog -- see
         # kodo.llms._openrouter_catalog's module docstring.
@@ -2786,7 +2789,16 @@ async def _handle_bedrock_models_refresh(req: Request) -> None:
     )
 
 
-async def _handle_cloud_models_refresh(req: Request) -> None:
+def _make_cloud_models_refresh_handler(config: Config) -> HandlerFn:
+    """Bind :func:`_handle_cloud_models_refresh` to *config*, whose settings its reply reads."""
+
+    async def _handle(req: Request) -> None:
+        await _handle_cloud_models_refresh(req, config)
+
+    return _handle
+
+
+async def _handle_cloud_models_refresh(req: Request, config: Config) -> None:
     """Re-fetch one direct vendor's model catalog — see MSG_CLOUD_MODELS_REFRESH.
 
     Shaped like ``_handle_bedrock_models_refresh`` above: the key comes in
@@ -2820,7 +2832,9 @@ async def _handle_cloud_models_refresh(req: Request) -> None:
                 "ok": error is None,
                 "error": error,
                 "registry": (
-                    _cloud_vendor_payload(vendor, kodo_dir) if vendor in CATALOG_VENDORS else None
+                    _cloud_vendor_payload(vendor, kodo_dir, config.reload_settings())
+                    if vendor in CATALOG_VENDORS
+                    else None
                 ),
             }
         )
@@ -3510,7 +3524,9 @@ def create_app(config: Config) -> web.Application:
     conn_registry.register_handler(MSG_LOCAL_LLM_HF_SEARCH, _handle_local_llm_hf_search)
     conn_registry.register_handler(MSG_OPENROUTER_MODELS_REFRESH, _handle_openrouter_models_refresh)
     conn_registry.register_handler(MSG_BEDROCK_MODELS_REFRESH, _handle_bedrock_models_refresh)
-    conn_registry.register_handler(MSG_CLOUD_MODELS_REFRESH, _handle_cloud_models_refresh)
+    conn_registry.register_handler(
+        MSG_CLOUD_MODELS_REFRESH, _make_cloud_models_refresh_handler(config)
+    )
     conn_registry.register_handler(MSG_BEDROCK_PROFILES_LIST, _handle_bedrock_profiles_list)
     conn_registry.register_handler(MSG_BEDROCK_TOKEN_GENERATE, _handle_bedrock_token_generate)
     conn_registry.register_handler(MSG_LOCAL_LLM_UNINSTALL, _handle_local_llm_uninstall)

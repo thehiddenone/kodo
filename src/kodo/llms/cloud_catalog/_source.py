@@ -56,6 +56,24 @@ class CloudCatalogSource(ABC):
         the catalog is the tier's default model.
         """
 
+    def tier_preferences_for(self, settings: Mapping[str, object]) -> Mapping[str, tuple[str, ...]]:
+        """The :attr:`tier_preferences` that apply under *settings*.
+
+        A vendor overrides this when a setting changes which model a tier
+        should default to (Meta's ``meta_contributor_tier``: a discount only
+        some models have). The default ignores *settings*.
+
+        Args:
+            settings (Mapping[str, object]): The effective ``settings.json``
+                values (machine-wide, or a session's overlay).
+
+        Returns:
+            Mapping[str, tuple[str, ...]]: Ordered model-id preferences per
+            effort tier, keyed like :attr:`tier_preferences`.
+        """
+        del settings
+        return self.tier_preferences
+
     @property
     def live(self) -> bool:
         """Whether :meth:`fetch` calls the vendor's API.

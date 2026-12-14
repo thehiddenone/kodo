@@ -17,6 +17,7 @@ registry's arbitrary names. Every function that reads a catalog takes the
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from .cloud_catalog import CATALOG_VENDORS, CloudCatalogStore, CloudModelInfo, catalog_source
@@ -93,7 +94,9 @@ def find_cloud_vendor(model_id: str, kodo_dir: Path) -> str | None:
     return None
 
 
-def get_cloud_tier_default(vendor: str, tier: str, kodo_dir: Path) -> str:
+def get_cloud_tier_default(
+    vendor: str, tier: str, kodo_dir: Path, settings: Mapping[str, object] | None = None
+) -> str:
     """The default model of one effort tier (doc/CLOUD_CATALOG.md D2).
 
     The first id of the vendor's preference list for *tier* that is a visible
@@ -103,6 +106,10 @@ def get_cloud_tier_default(vendor: str, tier: str, kodo_dir: Path) -> str:
         vendor (str): Vendor key.
         tier (str): ``low``/``medium``/``high``/``max``.
         kodo_dir (Path): The user-level ``~/.kodo`` directory.
+        settings (Mapping[str, object] | None): The effective settings, for a
+            vendor whose preferences depend on one
+            (:meth:`~kodo.llms.cloud_catalog.CloudCatalogSource.tier_preferences_for`);
+            ``None`` means a fresh install's.
 
     Returns:
         str: The model id; ``""`` when the vendor has no visible models (or is
@@ -113,7 +120,8 @@ def get_cloud_tier_default(vendor: str, tier: str, kodo_dir: Path) -> str:
         return ""
     visible = CloudCatalogStore(kodo_dir).read(vendor).visible
     ids = {m.model_id for m in visible}
-    for model_id in source.tier_preferences.get(tier, ()):
+    preferences = source.tier_preferences_for(settings or {})
+    for model_id in preferences.get(tier, ()):
         if model_id in ids:
             return model_id
     return visible[0].model_id if visible else ""

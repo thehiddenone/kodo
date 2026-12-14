@@ -799,6 +799,40 @@ async def test_cloud_models_refresh_writes_the_catalog_and_replies_with_it(
     assert isinstance(registry, dict) and registry["fetched_at"] is not None
 
 
+async def test_tier_defaults_follow_the_settings_that_move_them(
+    _temp_home: Path, ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """hello.ack's and cloud.models.refresh.ack's tier defaults are the ones a dispatch runs."""
+    vendor, settings = "meta", {"meta_contributor_tier": True}
+    kodo_dir = kodo_user_dir()
+    tiers = ("low", "medium", "high", "max")
+    moved = {t: get_cloud_tier_default(vendor, t, kodo_dir, settings) for t in tiers}
+    assert moved != {t: get_cloud_tier_default(vendor, t, kodo_dir) for t in tiers}, (
+        "premise: meta_contributor_tier moves at least one Meta tier default"
+    )
+    settings_path = _temp_home / ".kodo" / "etc" / "settings.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+
+    ack = await _request(ws, "hello", client="test", window_id="w1")
+    registry = ack["cloud_registry"]
+    assert isinstance(registry, dict)
+    assert registry[vendor]["tier_defaults"] == moved
+
+    source = catalog_source(vendor)
+    assert source is not None
+    shipped = CloudCatalogStore(Path("/nonexistent-kodo-dir")).read(vendor).models
+
+    async def replay(api_key: str, session: object) -> list[CloudModelInfo]:
+        return list(shipped)
+
+    monkeypatch.setattr(source, "fetch", replay)
+    reply = await _request(ws, "cloud.models.refresh", vendor=vendor, api_key="sk-x")
+    refreshed = reply["registry"]
+    assert isinstance(refreshed, dict)
+    assert refreshed["tier_defaults"] == moved
+
+
 async def test_cloud_models_refresh_failure_reports_the_error_without_the_key(
     ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
 ) -> None:

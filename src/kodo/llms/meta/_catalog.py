@@ -64,6 +64,8 @@ from kodo.llms.cloud_catalog import (
 
 from ._catalog_table import (
     CONTEXT_WINDOWS,
+    CONTRIBUTOR_SETTING,
+    CONTRIBUTOR_TIER_PREFERENCES,
     DEPRECATED,
     DESCRIPTIONS,
     DISPLAY_NAME,
@@ -115,6 +117,21 @@ class MetaCatalogSource(CloudCatalogSource):
 
     @property
     def tier_preferences(self) -> Mapping[str, tuple[str, ...]]:
+        return TIER_PREFERENCES
+
+    def tier_preferences_for(self, settings: Mapping[str, object]) -> Mapping[str, tuple[str, ...]]:
+        """:data:`~._catalog_table.CONTRIBUTOR_TIER_PREFERENCES` while contributor mode is on.
+
+        Args:
+            settings (Mapping[str, object]): The effective settings; only
+                ``meta_contributor_tier`` is read.
+
+        Returns:
+            Mapping[str, tuple[str, ...]]: The contributor-first preferences
+            when the toggle is on, else :attr:`tier_preferences`.
+        """
+        if settings.get(CONTRIBUTOR_SETTING) is True:
+            return CONTRIBUTOR_TIER_PREFERENCES
         return TIER_PREFERENCES
 
     async def fetch(self, api_key: str, session: aiohttp.ClientSession) -> list[CloudModelInfo]:
