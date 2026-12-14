@@ -50,7 +50,7 @@ def _source(vendor: str) -> CloudCatalogSource:
 
 
 async def _fetch(vendor: str) -> list[CloudModelInfo]:
-    """What the vendor's source reports (table-backed sources make no call)."""
+    """What the vendor's source reports (a live source serves its snapshot: test/conftest.py)."""
     async with aiohttp.ClientSession() as session:
         return await _source(vendor).fetch("", session)
 

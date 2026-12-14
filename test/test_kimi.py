@@ -75,9 +75,8 @@ def test_kimi_plugin_name() -> None:
 def test_kimi_plugin_supported_models() -> None:
     plugin = KimiPlugin(api_key="test-key-123", catalog=_CATALOG)
     models = plugin.supported_models
-    assert isinstance(models, list)
-    assert "kimi-k3" in models
-    assert "kimi-k2.7-code" in models
+    assert models == [m.model_id for m in _CATALOG.models()]
+    assert models
 
 
 # ---------------------------------------------------------------------------

@@ -1,11 +1,12 @@
-"""Kimi (Moonshot AI) LLM plugin — K3/K2.7 Code via Kimi's OpenAI-compatible endpoint."""
+"""Kimi (Moonshot AI) LLM plugin and model catalog — Kimi's OpenAI-compatible endpoint."""
 
-from ._catalog import CATALOG_SOURCE
+from ._catalog import CATALOG_SOURCE, KimiCatalogSource
 from ._kimi import KimiPlugin
 from ._retry import RetryExhaustedError, UnrecoverableError
 
 __all__ = [
     "CATALOG_SOURCE",
+    "KimiCatalogSource",
     "KimiPlugin",
     "UnrecoverableError",
     "RetryExhaustedError",
