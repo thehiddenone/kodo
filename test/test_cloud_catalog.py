@@ -13,14 +13,12 @@ import json
 import logging
 import os
 import time
-from collections.abc import Iterator
 from importlib import resources
 from pathlib import Path
 
 import aiohttp
 import pytest
 
-from kodo.common import vendor_credential_env_names
 from kodo.llms import Usage
 from kodo.llms.cloud_catalog import (
     CATALOG_RETRY_COOLDOWN_SECONDS,
@@ -49,31 +47,6 @@ def _source(vendor: str) -> CloudCatalogSource:
     source = catalog_source(vendor)
     assert source is not None, vendor
     return source
-
-
-@pytest.fixture(autouse=True)
-def _vendor_apis_offline() -> Iterator[None]:
-    """A live source's fetch would call its vendor's API: serve the shipped snapshot instead.
-
-    Uses its own patcher, so a test's ``monkeypatch.undo()`` keeps it, and
-    gives each live vendor an environment key for the CLI, which skips a live
-    vendor without one.
-    """
-    with pytest.MonkeyPatch.context() as patch:
-        for vendor in CATALOG_VENDORS:
-            source = _source(vendor)
-            if not source.live:
-                continue
-            models = list(CloudCatalogStore(Path("/nonexistent-kodo-dir")).read(vendor).models)
-
-            async def fetch(
-                api_key: str, session: aiohttp.ClientSession, _models: list[CloudModelInfo] = models
-            ) -> list[CloudModelInfo]:
-                return _models
-
-            patch.setattr(source, "fetch", fetch)
-            patch.setenv(vendor_credential_env_names(vendor)[0], "offline-test-key")
-        yield
 
 
 async def _fetch(vendor: str) -> list[CloudModelInfo]:

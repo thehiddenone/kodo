@@ -35,6 +35,7 @@ from kodo.llms.google import (
     DISPLAY_ORDER,
     REROUTED_MODELS,
     GeminiPlugin,
+    GoogleCatalogSource,
     prices_on,
 )
 
@@ -122,8 +123,9 @@ def _paged(entries: list[dict[str, object]], pages: int) -> dict[str, object]:
 
 
 async def _fetch(pages: Mapping[str, object], status: int = 200) -> list[CloudModelInfo]:
+    # A fresh source: the suite-wide conftest replays the shared CATALOG_SOURCE's fetch.
     session = _FakeSession(pages, status)
-    return await CATALOG_SOURCE.fetch(_KEY, cast(aiohttp.ClientSession, session))
+    return await GoogleCatalogSource().fetch(_KEY, cast(aiohttp.ClientSession, session))
 
 
 async def _fetched() -> list[CloudModelInfo]:
@@ -210,7 +212,7 @@ async def test_fetch_puts_the_flagship_order_first_then_the_api_order() -> None:
 async def test_fetch_reads_every_page_with_the_key_in_a_header() -> None:
     single = await _fetched()
     session = _FakeSession(_paged(_recorded_entries(), 3))
-    paged = await CATALOG_SOURCE.fetch(_KEY, cast(aiohttp.ClientSession, session))
+    paged = await GoogleCatalogSource().fetch(_KEY, cast(aiohttp.ClientSession, session))
     assert paged == single
     assert [params.get("pageToken", "") for _, params, _ in session.requests] == [
         "",
