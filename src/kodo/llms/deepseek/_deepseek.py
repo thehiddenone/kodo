@@ -121,10 +121,11 @@ class DeepSeekPlugin(LLMPlugin):
     :mod:`kodo.llms.google._gemini`. DeepSeek reports reasoning text on its
     own ``delta.reasoning_content`` field, the same field name/shape Gemini
     and Qwen use, so the streaming loop is nearly identical -- the one real
-    difference is DeepSeek's request body (see the request-shape notes above) and
-    the absence of Gemini's mandatory per-tool-call ``thought_signature``
-    replay requirement (see kodo/llms/deepseek/_convert.py's module
-    docstring).
+    difference is DeepSeek's request body (see the request-shape notes above).
+    Instead of Gemini's per-tool-call ``thought_signature``, DeepSeek requires
+    every assistant turn's thinking text back as ``reasoning_content`` once
+    tools are sent, or it answers HTTP 400 (see
+    kodo/llms/deepseek/_convert.py's module docstring).
     """
 
     __client: openai.AsyncOpenAI

@@ -769,7 +769,8 @@ Gemini's thinking models reject a replayed tool call missing its exact
 per-call signature (HTTP 400, see above); no equivalent hard requirement was
 found in Moonshot's docs. `kodo/llms/kimi/_convert.py` therefore drops a
 persisted `thinking` block outright on replay, same as OpenAI/Meta/Google/
-Alibaba/DeepSeek all do for their own shapes, flagged in that module's
+Alibaba all do for their own shapes (DeepSeek, by contrast, needs it back as
+`reasoning_content`, see above), flagged in that module's
 docstring as an assumption to revisit if a stricter requirement turns up
 later.
 
