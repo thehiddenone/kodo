@@ -17,8 +17,16 @@ from pathlib import Path
 import pytest
 
 from kodo.agents import AgentRegistry
-from kodo.llms import cloud_thinking_default_tier, cloud_thinking_tiers, get_local_registry
+from kodo.llms import (
+    cloud_thinking_default_tier,
+    cloud_thinking_tiers,
+    get_cloud_registry,
+    get_cloud_tier_default,
+    get_local_registry,
+)
+from kodo.project import kodo_user_dir
 from kodo.runtime import SessionState, WorkflowEngine
+from kodo.server import Config
 from kodo.state import TransientStore
 
 _REGISTRY = AgentRegistry(Path(__file__).resolve().parents[1] / "src" / "kodo" / "agents")
@@ -169,6 +177,33 @@ async def test_an_unchanged_second_prompt_shows_no_change_element(h: _Harness) -
     await h.engine._bind_for_prompt()
 
     assert len(h.emitters.params) == 1
+
+
+async def test_fresh_settings_without_tier_picks_list_no_tier_rows(h: _Harness) -> None:
+    """A fresh settings.json pins no catalog tier ids; the tier defaults are not changes."""
+    h.engine._get_default_settings = Config.default_settings
+    h.settings["models"]["cloud"] = {}  # type: ignore[index]
+
+    await h.engine._bind_for_prompt()
+
+    [(_first, rows)] = h.emitters.params
+    assert not [p for p in _params(rows) if str(p).startswith("tier:")]
+
+
+async def test_a_non_default_tier_pick_is_listed(h: _Harness) -> None:
+    h.engine._get_default_settings = Config.default_settings
+    kodo_dir = kodo_user_dir()
+    default = get_cloud_tier_default("anthropic", "low", kodo_dir)
+    other = next(
+        m.model_id for m in get_cloud_registry(kodo_dir)["anthropic"] if m.model_id != default
+    )
+    h.settings["models"]["cloud"] = {"anthropic": {"low": other}}  # type: ignore[index]
+
+    await h.engine._bind_for_prompt()
+
+    [(_first, rows)] = h.emitters.params
+    [row] = [r for r in rows if r["param"] == "tier:low"]
+    assert row["to"] == other
 
 
 async def test_nothing_selected_refuses_the_prompt(h: _Harness) -> None:

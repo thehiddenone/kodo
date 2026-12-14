@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from kodo.llms import (
+    CATALOG_VENDORS,
     LLAMA_ARG_CATALOG,
     MTP_DRAFT_MODEL_FLAG,
     LaunchChoice,
@@ -32,7 +33,12 @@ from kodo.llms import (
 from kodo.llms.llamacpp import RemoteLlamaEndpoint, plan_llama_command, resolve_llama_launch
 from kodo.project import kodo_user_dir
 
-from .._llm_selection import CLOUD_TIERS, LlmSelection, resolve_model_key
+from .._llm_selection import (
+    CLOUD_TIERS,
+    LlmSelection,
+    resolve_cloud_tier_model,
+    resolve_model_key,
+)
 from .._session_params import ParamsSnapshot, ParamValue, diff_params
 from ._llm import _thinking_default_for
 from ._proto import EngineHost
@@ -108,17 +114,31 @@ def _local_params(
     return rows
 
 
-def _cloud_params(selection: LlmSelection, defaults: Mapping[str, object]) -> dict[str, ParamValue]:
-    """A cloud card's tier snapshot, against ``settings.json``'s shipped defaults."""
+def _cloud_params(
+    selection: LlmSelection, defaults: Mapping[str, object], kodo_dir: Path
+) -> dict[str, ParamValue]:
+    """A cloud card's tier snapshot, against the shipped defaults.
+
+    For a cloud-catalog vendor each tier's value is the model it actually
+    runs on (:func:`~kodo.runtime._llm_selection.resolve_cloud_tier_model`),
+    and *defaults* carries the resolved tier defaults
+    (``Config.default_settings``), so an untouched tier — stored or not —
+    is never listed (doc/CLOUD_CATALOG.md §10).
+    """
     models = _dict(defaults.get("models"))
     vendor_defaults = _dict(_dict(models.get("cloud")).get(selection.vendor))
     uniform_default = _dict(_dict(models.get("cloud_uniform")).get(selection.vendor))
     rows: dict[str, ParamValue] = {}
     for tier in CLOUD_TIERS:
         default = vendor_defaults.get(tier)
+        value = (
+            resolve_cloud_tier_model(selection.vendor, selection.tiers, tier, kodo_dir) or None
+            if selection.vendor in CATALOG_VENDORS
+            else selection.tiers.get(tier)
+        )
         rows[f"tier:{tier}"] = ParamValue(
             f"{tier.capitalize()} effort model",
-            selection.tiers.get(tier),
+            value,
             None if default is None else str(default),
         )
     default_uniform = uniform_default.get("model_id") if uniform_default.get("enabled") else None
@@ -333,7 +353,7 @@ class BindingMixin:
             params.update(_local_params(binding, kodo_dir, self._session.sampling))
             identity = f"local:{binding.entry}"
         else:
-            params.update(_cloud_params(binding, self._get_default_settings()))
+            params.update(_cloud_params(binding, self._get_default_settings(), kodo_dir))
             model = resolve_model_key(self._effective_settings(), capability, kodo_dir)
             identity = f"cloud:{binding.vendor}:{model}"
         return ParamsSnapshot(

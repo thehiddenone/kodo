@@ -14,8 +14,11 @@ import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
 
-from kodo.project import WorkspaceLayout
+from kodo.llms import CATALOG_VENDORS, get_cloud_tier_default
+from kodo.project import WorkspaceLayout, kodo_user_dir
+from kodo.runtime import CLOUD_TIERS
 from kodo.titling import DEFAULT_HOUSEKEEPER_LLM_ID
 
 __all__ = ["Config"]
@@ -32,78 +35,22 @@ _DEFAULT_USER_SETTINGS: dict[str, object] = {
     "active_cloud_vendor": "anthropic",
     # NOTE: the main-context token budget is no longer a global setting. It is
     # the *current model's* context window (the per-model `context_window` in
-    # kodo/llms/_cloud_registry.py or kodo/llms/local_registry/), so
+    # the cloud model catalog or kodo/llms/local_registry/), so
     # switching models changes the limit and the auto-compaction threshold.
     # See ContextCompactor.context_limit (runtime/_engine/_compaction.py) and
     # doc/STATE_AND_LIFECYCLE.md §4.5.
     "models": {
         "local": "unsloth-qwen38-27b-ud-q4-k-xl",
         "cloud": {
-            "anthropic": {
-                "low": "claude-haiku-4-5-20251001",
-                "medium": "claude-sonnet-5",
-                "high": "claude-opus-5",
-                "max": "claude-fable-5",
-            },
-            # Only 3 GPT-5.6 SKUs exist (kodo/llms/_cloud_registry.py) for 4
-            # effort tiers — Terra covers both "medium" and "high", Sol is
-            # reserved for "max" only.
-            "openai": {
-                "low": "gpt-5.6-luna",
-                "medium": "gpt-5.6-terra",
-                "high": "gpt-5.6-terra",
-                "max": "gpt-5.6-sol",
-            },
-            # Meta has no effort-tiered lineup (kodo/llms/_cloud_registry.py's
-            # _META_MODELS) -- Muse Spark 1.2 is the one model on offer, so it
-            # is assigned to all four tiers.
-            "meta": {
-                "low": "muse-spark-1.2",
-                "medium": "muse-spark-1.2",
-                "high": "muse-spark-1.2",
-                "max": "muse-spark-1.2",
-            },
-            # Two Gemini SKUs exist (kodo/llms/_cloud_registry.py's
-            # _GOOGLE_MODELS) for 4 effort tiers -- gemini-3.6-flash covers
-            # medium/high/max, gemini-3.5-flash-lite is reserved for low.
-            "google": {
-                "low": "gemini-3.5-flash-lite",
-                "medium": "gemini-3.6-flash",
-                "high": "gemini-3.6-flash",
-                "max": "gemini-3.6-flash",
-            },
-            # Three Qwen3.8 SKUs exist (kodo/llms/_cloud_registry.py's
-            # _ALIBABA_MODELS) for 4 effort tiers -- qwen3.8-plus covers both
-            # "medium" and "high", same shape as the openai row above,
-            # qwen3.8-flash is reserved for low, qwen3.8-max for max.
-            "alibaba": {
-                "low": "qwen3.8-flash",
-                "medium": "qwen3.8-plus",
-                "high": "qwen3.8-plus",
-                "max": "qwen3.8-max",
-            },
-            # Two DeepSeek SKUs exist (kodo/llms/_cloud_registry.py's
-            # _DEEPSEEK_MODELS) for 4 effort tiers -- a plain 2-2 split
-            # (unlike the openai/alibaba "middle SKU covers two tiers" shape
-            # above, since DeepSeek only has two SKUs total): V4 Flash
-            # covers low/medium, V4 Pro covers high/max.
-            "deepseek": {
-                "low": "deepseek-v4-flash",
-                "medium": "deepseek-v4-flash",
-                "high": "deepseek-v4-pro",
-                "max": "deepseek-v4-pro",
-            },
-            # Two Kimi SKUs are registered (kodo/llms/_cloud_registry.py's
-            # _KIMI_MODELS) for 4 effort tiers -- a plain 2-2 split, same
-            # shape as the deepseek row above: kimi-k2.7-code covers
-            # low/medium, kimi-k3 covers high/max.
-            "kimi": {
-                "low": "kimi-k2.7-code",
-                "medium": "kimi-k2.7-code",
-                "high": "kimi-k3",
-                "max": "kimi-k3",
-            },
-            # Unlike every other vendor above, OpenRouter has no fixed
+            # The seven cloud-catalog vendors (anthropic, openai, meta, google,
+            # alibaba, deepseek, kimi) have no entry here: a tier with no stored
+            # pick runs the tier's default model from the vendor's catalog
+            # (kodo.llms.get_cloud_tier_default, doc/CLOUD_CATALOG.md §10), so
+            # a fresh settings.json never pins a model id the vendor may
+            # retire. A pick the user makes lands here as
+            # models.cloud.<vendor>.<tier>.
+            #
+            # Unlike the catalog vendors, OpenRouter has no fixed
             # per-tier lineup (kodo/llms/_openrouter_catalog.py -- its
             # catalog is fetched, not compiled in) -- every tier defaults to
             # the special router pseudo-model, which picks a concrete
@@ -355,12 +302,24 @@ class Config:
         """The settings a fresh install starts with — what the change element measures against.
 
         A session's change element lists a cloud card's tier models only when
-        they differ from these (doc/SESSION_LLM_BINDING.md §4).
+        they differ from these (doc/SESSION_LLM_BINDING.md §4). The shipped
+        defaults hold no tier ids for the cloud-catalog vendors, so each of
+        their tiers is filled with the tier's resolved default model
+        (:func:`kodo.llms.get_cloud_tier_default`, doc/CLOUD_CATALOG.md §10).
 
         Returns:
-            dict[str, object]: A deep copy of the shipped defaults.
+            dict[str, object]: A deep copy of the shipped defaults with the
+            catalog vendors' resolved tier defaults filled in.
         """
-        return copy.deepcopy(_DEFAULT_USER_SETTINGS)
+        settings = copy.deepcopy(_DEFAULT_USER_SETTINGS)
+        kodo_dir = kodo_user_dir()
+        models = cast(dict[str, object], settings["models"])
+        cloud = cast(dict[str, object], models["cloud"])
+        for vendor in CATALOG_VENDORS:
+            cloud[vendor] = {
+                tier: get_cloud_tier_default(vendor, tier, kodo_dir) for tier in CLOUD_TIERS
+            }
+        return settings
 
 
 def _ensure_user_settings() -> None:

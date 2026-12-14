@@ -15,21 +15,34 @@ settings lookup (:func:`resolve_model_key`) do the rest.
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
 from kodo.llms import (
+    CATALOG_VENDORS,
     LaunchChoice,
     get_cloud_entry,
-    get_cloud_registry,
+    get_cloud_tier_default,
     get_cloud_vendor_display_name,
     get_launch_choice,
     get_local_registry,
 )
 
-__all__ = ["CLOUD_TIERS", "DEFAULT_LOCAL_MODEL", "LlmSelection", "resolve_model_key"]
+__all__ = [
+    "CLOUD_TIERS",
+    "DEFAULT_LOCAL_MODEL",
+    "LlmSelection",
+    "resolve_cloud_tier_model",
+    "resolve_model_key",
+]
+
+_log = logging.getLogger(__name__)
+
+#: (vendor, tier, model id) of every missing stored pick already warned about.
+_warned_missing_picks: set[tuple[str, str, str]] = set()
 
 #: The four cloud effort tiers, in display order.
 CLOUD_TIERS: tuple[str, ...] = ("low", "medium", "high", "max")
@@ -46,16 +59,57 @@ def _str_map(value: object) -> dict[str, str]:
     return {str(k): str(v) for k, v in _dict(value).items() if v is not None}
 
 
+def resolve_cloud_tier_model(
+    vendor: str, tiers: Mapping[str, object], tier: str, kodo_dir: Path
+) -> str:
+    """The model one effort tier of a cloud-catalog vendor runs on (doc/CLOUD_CATALOG.md §10).
+
+    The stored pick for *tier* when the vendor's catalog holds it (a merely
+    deprecated model keeps working); otherwise the tier's default
+    (:func:`kodo.llms.get_cloud_tier_default`). A stored pick the catalog no
+    longer holds is logged once per process as a ``WARNING`` naming the
+    vendor, tier and missing id. With no default either (an empty catalog)
+    the stored pick is returned as-is.
+
+    Args:
+        vendor: A cloud-catalog vendor key (:data:`kodo.llms.CATALOG_VENDORS`).
+        tiers: ``models.cloud.<vendor>`` — ``{tier: model_id}``, possibly
+            partial or empty.
+        tier: ``'max'``, ``'high'``, ``'medium'``, or ``'low'``.
+        kodo_dir: User-level ``~/.kodo`` (for the cloud catalogs).
+
+    Returns:
+        str: The model id; ``""`` only when nothing is stored and the
+        catalog is empty.
+    """
+    raw = tiers.get(tier)
+    stored = str(raw) if raw else ""
+    if stored and get_cloud_entry(vendor, stored, kodo_dir) is not None:
+        return stored
+    default = get_cloud_tier_default(vendor, tier, kodo_dir)
+    if stored and (vendor, tier, stored) not in _warned_missing_picks:
+        _warned_missing_picks.add((vendor, tier, stored))
+        _log.warning(
+            "The %s %s-effort model %r is not in the %s catalog; using %r instead",
+            vendor,
+            tier,
+            stored,
+            vendor,
+            default or stored,
+        )
+    return default or stored
+
+
 def resolve_model_key(settings: Mapping[str, object], capability: str, kodo_dir: Path) -> str:
     """The registry model key *settings* select for *capability*.
 
     In ``local`` mode every capability maps to the single selected local
     model. Otherwise OpenRouter's Auto mode wins, then the vendor's "use one
-    model for all effort levels" shortcut, then the per-capability model,
-    falling back through the other tiers (``medium`` first) and finally to the
-    vendor's first hardcoded registry model. A bare capability name is never
-    returned for a known vendor — an incomplete ``models.cloud.<vendor>`` map
-    would otherwise 404 against the provider.
+    model for all effort levels" shortcut. A cloud-catalog vendor then runs
+    the stored pick for the capability when its catalog holds it, else the
+    tier's default (:func:`resolve_cloud_tier_model`). OpenRouter and Bedrock
+    fall back through the other tiers (``medium`` first). A bare capability
+    name is returned only for a vendor kodo does not know.
 
     Args:
         settings: A settings dict — the machine-wide one, or a session's
@@ -83,13 +137,12 @@ def resolve_model_key(settings: Mapping[str, object], capability: str, kodo_dir:
         if uniform_model_id:
             return str(uniform_model_id)
     vendor_map = _dict(_dict(models_map.get("cloud", {})).get(vendor, {}))
+    if vendor in CATALOG_VENDORS:
+        return resolve_cloud_tier_model(vendor, vendor_map, capability, kodo_dir) or capability
     for key in (capability, "medium", "high", "max", "low"):
         model_id = vendor_map.get(key)
         if model_id:
             return str(model_id)
-    registry_models = get_cloud_registry(kodo_dir).get(vendor, ())
-    if registry_models:
-        return registry_models[0].model_id
     return capability
 
 

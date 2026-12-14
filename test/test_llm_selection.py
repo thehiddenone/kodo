@@ -7,20 +7,25 @@ settings so every existing lookup follows the session
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pytest
 
 from kodo.llms import (
+    CATALOG_VENDORS,
+    CloudModelInfo,
     get_cloud_registry,
+    get_cloud_tier_default,
     get_cloud_vendor_display_name,
     get_launch_choice,
     get_local_registry,
     set_active_profile,
     set_knobs,
 )
+from kodo.llms.cloud_catalog import CloudCatalogStore
 from kodo.project import kodo_user_dir
-from kodo.runtime import LlmSelection, resolve_model_key
+from kodo.runtime import CLOUD_TIERS, LlmSelection, resolve_model_key
 
 _ANTHROPIC = {
     "low": "claude-haiku-4-5-20251001",
@@ -81,14 +86,59 @@ def test_openrouter_auto_wins_over_everything() -> None:
     assert resolve_model_key(settings, "low", kodo_user_dir()) == "openrouter/auto"
 
 
-def test_missing_tier_falls_back_to_medium_then_registry() -> None:
-    settings = _cloud_settings(active_cloud_vendor="openai")
-    assert resolve_model_key(settings, "low", kodo_user_dir()) == "gpt-5.6-terra"
-    settings["models"]["cloud"]["openai"] = {}  # type: ignore[index]
-    assert (
-        resolve_model_key(settings, "low", kodo_user_dir())
-        == get_cloud_registry(kodo_user_dir())["openai"][0].model_id
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+@pytest.mark.parametrize("tier", CLOUD_TIERS)
+def test_a_tier_without_a_stored_pick_runs_the_tier_default(
+    vendor: str, tier: str, tmp_path: Path
+) -> None:
+    settings = _cloud_settings(active_cloud_vendor=vendor)
+    settings["models"]["cloud"][vendor] = {}  # type: ignore[index]
+    assert resolve_model_key(settings, tier, tmp_path) == get_cloud_tier_default(
+        vendor, tier, tmp_path
     )
+
+
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+def test_a_stored_pick_in_the_catalog_wins(vendor: str, tmp_path: Path) -> None:
+    models = get_cloud_registry(tmp_path)[vendor]
+    pick = models[-1].model_id
+    settings = _cloud_settings(active_cloud_vendor=vendor)
+    settings["models"]["cloud"][vendor] = {"low": pick}  # type: ignore[index]
+    assert resolve_model_key(settings, "low", tmp_path) == pick
+
+
+def test_a_stored_pick_missing_from_the_catalog_falls_back_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    vendor = CATALOG_VENDORS[0]
+    missing = f"retired-model-{tmp_path.name}"
+    settings = _cloud_settings(active_cloud_vendor=vendor)
+    settings["models"]["cloud"][vendor] = {"high": missing}  # type: ignore[index]
+    with caplog.at_level(logging.WARNING):
+        resolved = resolve_model_key(settings, "high", tmp_path)
+    assert resolved == get_cloud_tier_default(vendor, "high", tmp_path)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert vendor in message and "high" in message and missing in message
+
+
+def test_a_deprecated_stored_pick_keeps_working(tmp_path: Path) -> None:
+    vendor = CATALOG_VENDORS[0]
+    models = [
+        CloudModelInfo(vendor=vendor, model_id="old-but-alive", name="o", deprecated=True),
+        CloudModelInfo(vendor=vendor, model_id="current", name="c"),
+    ]
+    CloudCatalogStore(tmp_path).write(vendor, models, 1.0)
+    settings = _cloud_settings(active_cloud_vendor=vendor)
+    settings["models"]["cloud"][vendor] = {"max": "old-but-alive"}  # type: ignore[index]
+    assert resolve_model_key(settings, "max", tmp_path) == "old-but-alive"
+
+
+def test_non_catalog_vendors_still_fall_back_through_the_other_tiers(tmp_path: Path) -> None:
+    settings = _cloud_settings(active_cloud_vendor="bedrock")
+    settings["models"]["cloud"]["bedrock"] = {"medium": "us.some-model"}  # type: ignore[index]
+    assert resolve_model_key(settings, "low", tmp_path) == "us.some-model"
 
 
 # ---------------------------------------------------------------------------

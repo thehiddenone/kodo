@@ -31,10 +31,10 @@ from kodo.llms import (
     Usage,
     catalog_source,
     get_cloud_catalog_status,
+    get_cloud_tier_default,
     is_cloud_catalog_stale,
 )
 from kodo.llms.cloud_catalog import CloudCatalogStore
-from kodo.project import kodo_user_dir
 from kodo.runtime import WorkflowEngine
 from kodo.runtime._engine import _llm
 from kodo.runtime._session import SessionState
@@ -155,7 +155,7 @@ def test_resolve_model_key_cloud_mode_exact_capability_hit() -> None:
     assert engine._resolve_model_key("high") == "claude-opus-4-8"
 
 
-def test_resolve_model_key_cloud_mode_falls_back_through_tiers() -> None:
+def test_resolve_model_key_cloud_mode_does_not_borrow_another_tiers_pick() -> None:
     engine = _make_engine(
         settings={
             "mode": "cloud",
@@ -163,16 +163,18 @@ def test_resolve_model_key_cloud_mode_falls_back_through_tiers() -> None:
             "models": {"cloud": {"anthropic": {"low": "claude-fable-5"}}},
         }
     )
-    # "high" is missing, falls through medium/high/max/low in that priority order.
-    assert engine._resolve_model_key("high") == "claude-fable-5"
+    # "high" has no stored pick: it runs the tier's catalog default, not another tier's pick.
+    assert engine._resolve_model_key("high") == get_cloud_tier_default(
+        "anthropic", "high", _llm.kodo_user_dir()
+    )
 
 
-def test_resolve_model_key_cloud_mode_falls_back_to_registry_first_model() -> None:
+def test_resolve_model_key_cloud_mode_without_picks_uses_the_tier_default() -> None:
     engine = _make_engine(settings={"mode": "cloud", "active_cloud_vendor": "anthropic"})
-    key = engine._resolve_model_key("high")
-    from kodo.llms import get_cloud_registry
-
-    assert key == get_cloud_registry(kodo_user_dir())["anthropic"][0].model_id
+    for tier in ("low", "medium", "high", "max"):
+        assert engine._resolve_model_key(tier) == get_cloud_tier_default(
+            "anthropic", tier, _llm.kodo_user_dir()
+        )
 
 
 def test_resolve_model_key_unknown_vendor_falls_back_to_capability_name() -> None:
@@ -188,11 +190,8 @@ def test_resolve_model_key_malformed_vendor_map_is_tolerated() -> None:
             "models": {"cloud": {"anthropic": "not-a-dict"}},
         }
     )
-    from kodo.llms import get_cloud_registry
-
-    assert (
-        engine._resolve_model_key("high")
-        == get_cloud_registry(kodo_user_dir())["anthropic"][0].model_id
+    assert engine._resolve_model_key("high") == get_cloud_tier_default(
+        "anthropic", "high", _llm.kodo_user_dir()
     )
 
 
@@ -200,11 +199,8 @@ def test_resolve_model_key_malformed_models_map_is_tolerated() -> None:
     engine = _make_engine(
         settings={"mode": "cloud", "active_cloud_vendor": "anthropic", "models": "not-a-dict"}
     )
-    from kodo.llms import get_cloud_registry
-
-    assert (
-        engine._resolve_model_key("high")
-        == get_cloud_registry(kodo_user_dir())["anthropic"][0].model_id
+    assert engine._resolve_model_key("high") == get_cloud_tier_default(
+        "anthropic", "high", _llm.kodo_user_dir()
     )
 
 

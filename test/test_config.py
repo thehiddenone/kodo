@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from kodo.llms import CATALOG_VENDORS, get_cloud_tier_default
+from kodo.runtime import CLOUD_TIERS
 from kodo.server import Config
 
 
@@ -80,3 +82,29 @@ def test_extra_contains_custom_keys(_temp_home: Path) -> None:
 def test_cloud_concurrency_default_present() -> None:
     # The compiled defaults expose cloud_concurrency so the gateway can read it.
     assert Config.from_args([]).extra.get("cloud_concurrency") == 2
+
+
+# ---------------------------------------------------------------------------
+# cloud tier defaults (doc/CLOUD_CATALOG.md §10)
+# ---------------------------------------------------------------------------
+
+
+def test_fresh_settings_hold_no_tier_ids_for_catalog_vendors(_temp_home: Path) -> None:
+    Config.from_args([])
+    written = json.loads((_temp_home / ".kodo" / "etc" / "settings.json").read_text("utf-8"))
+    cloud = written["models"]["cloud"]
+    for vendor in CATALOG_VENDORS:
+        assert not cloud.get(vendor), vendor
+    assert cloud["openrouter"]["high"] == "openrouter/auto"
+    assert cloud["bedrock"]["high"]
+
+
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+def test_default_settings_carry_each_catalog_vendors_resolved_tier_defaults(
+    vendor: str, _temp_home: Path
+) -> None:
+    models = Config.default_settings()["models"]
+    assert isinstance(models, dict)
+    assert models["cloud"][vendor] == {
+        tier: get_cloud_tier_default(vendor, tier, _temp_home / ".kodo") for tier in CLOUD_TIERS
+    }
