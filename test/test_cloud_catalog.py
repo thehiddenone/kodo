@@ -563,7 +563,8 @@ def test_cli_never_prints_a_key_and_skips_failed_vendors(
 
     monkeypatch.setattr(_source(vendor), "fetch", failing_fetch)
     keys = tmp_path / "keys.json"
-    keys.write_text(json.dumps({vendor: _SECRET}), encoding="utf-8")
+    # Both get a key, so a live second vendor is fetched rather than skipped for lack of one.
+    keys.write_text(json.dumps({vendor: _SECRET, other: _SECRET}), encoding="utf-8")
     out_dir = tmp_path / "out"
     rc = run_snapshot_cli(
         ["--keys-file", str(keys), "--vendor", vendor, "--vendor", other, "--out-dir", str(out_dir)]
