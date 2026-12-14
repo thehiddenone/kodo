@@ -298,7 +298,7 @@ through `harbor.options` ([AGENT_BUILDER.md](AGENT_BUILDER.md) §8).
 $ kodo-harbor list-models
 bartowski-ornith15-35b-a3b-bf16  installed  Ornith 1.5 35B A3B BF16 by bartowski
 anthropic/claude-sonnet-5        key set    Claude Sonnet 5
-openai/gpt-5.6-sol               no key     GPT-5.6 Sol
+openai/gpt-6.3-astra             no key     GPT-6.3 Astra
 openrouter/<MODEL_ID>            no key     any model id it serves
 ```
 

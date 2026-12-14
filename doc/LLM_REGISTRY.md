@@ -175,28 +175,89 @@ effort panel. `enrich` never overrides an API value; the description (no API
 field) is "Anthropic " + the display name. `Usage.input_tokens` is Anthropic's
 own `input_tokens`, which already excludes cache reads and writes (D5).
 
-Today's OpenAI entries (`kodo/llms/openai/`, plugin class `GPTPlugin`) —
-`gpt-5.6-sol`/`gpt-5.6-terra`/`gpt-5.6-luna` (source:
-<https://developers.openai.com/api/docs/models>, as of 2026-08-12), listed
-flagship-first same as Fable. Only three SKUs this generation against four
-effort tiers, so the tier preferences (`TIER_PREFERENCES`) reuses
-Terra for both `medium` and `high`, reserving Sol for `max` — all three
-remain selectable in any panel regardless. Built against the Responses API
-(`client.responses.stream`, not Chat Completions) via `kodo/llms/openai/
-_convert.py` (message/tool-shape conversion — Responses API `input` is a flat
-item list, unlike Anthropic's nested content blocks) and `_gpt.py` (streaming
-and reasoning-summary handling). Prompt caching is fully automatic on
-OpenAI's side, so `_convert.py` has no cache-breakpoint logic and
-`GPTPlugin.stream_query`'s `cache_breakpoints` argument is accepted and
-ignored. Each
-model gets one fixed Responses API `reasoning.effort` value matched to its
-own positioning (`_REASONING_EFFORT` in `_gpt.py`: luna→minimal,
-terra→medium, sol→high) — not kodo's own capability tier, since that would
-require threading capability all the way through the silent-turn helpers and
-the main turn loop for a single vendor's benefit; out of scope for now.
-Pricing (`kodo/llms/openai/_catalog_table.py`'s `PRICES`) mirrors Anthropic's table shape;
-cached-input pricing isn't published by the source above, so `cache_read` is
-a placeholder ~50%-off-input estimate, clearly commented as such.
+**OpenAI** (`kodo/llms/openai/`, plugin class `GPTPlugin`) — a **fetched**
+catalog. `OpenAICatalogSource.fetch` (`_catalog.py`) lists
+`GET https://api.openai.com/v1/models` with the user's key, following
+`has_more`/`last_id` cursors should OpenAI ever page the list (today it
+returns every model in one page and ignores `limit`). Each model object holds
+only `id`, `object`, `created`, `owned_by` and `shutdown_date` — no
+capability, modality or endpoint field, and `owned_by` is `"system"` for
+nearly everything — so the drivable set is an id pattern plus one API field:
+
+1. keep `gpt-<major>[.<minor>][-<variant>][-YYYY-MM-DD]` with `major >= 5`
+   (GPT-5 is the first generation that accepts the `reasoning` field the
+   plugin always sends) and `variant` one of `astra`, `sol`, `terra`, `luna`,
+   `codex`, `mini`, `nano` or none. That leaves out `-pro` (the docs warn
+   such requests "may take several minutes" and recommend background mode;
+   Kōdo only streams), the `-healthcare` variants (on neither the models nor
+   the pricing page), `-search-api`, every audio/realtime/live/transcribe/
+   tts/image model, embeddings, moderation and the rolling `chat-latest`
+   alias. A new variant name stays out until it is added to the pattern;
+2. previews are excluded (a `-preview` suffix does not match);
+3. dated snapshots are kept, listed right after their alias, and share its
+   table facts (name `"GPT-5.5 (2026-04-23)"`);
+4. a non-null `shutdown_date` marks the model `deprecated` (hidden from the
+   pickers, still resolvable — D1).
+
+On 2026-12-13 that keeps 24 of the 94 listed ids, 19 visible: `gpt-6.3-astra`,
+`gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`,
+`gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`/`-terra`/`-luna`, `gpt-5.5`, `gpt-5.4`,
+`gpt-5.4-mini`, `gpt-5.2` (plus the dated snapshots of the last four);
+deprecated are `gpt-5.4-nano` (and its snapshot), `gpt-5.3-codex` and
+`gpt-5.1` (and its snapshot). Display order is flagship first: version
+descending, then variant (astra, sol, terra, luna, base, codex, mini, nano),
+alias before snapshots.
+
+The API reports no name, limit, effort set or price (there is no pricing
+endpoint: `GET /v1/pricing` answers 404), so `_catalog_table.py` supplies
+them per alias id, each row citing the OpenAI page it came from:
+`MODEL_FACTS` (name; the model page's tagline as `description`; its
+"Maximum input tokens" as `context_window` — 922,000 for GPT-6.x/5.6,
+272,000 for GPT-5.4 mini/nano and GPT-5.3-Codex, `0` = unknown for GPT-5.5,
+5.4, 5.2 and 5.1, whose pages give only the total window; 128,000
+`max_output_tokens`; `thinking_tiers` — the page's `reasoning.effort` values
+minus `none`/`minimal`; `thinking_default` — the page's default, `""` where
+none is stated or it is `none`), `RECOMMENDATIONS` (the current four),
+`PRICES` and `TIER_PREFERENCES`. `enrich` fills only fields the API left
+unknown; nothing it reported is overridden. GPT-6.2 Sol and GPT-6.2 Astra
+document no effort list (only that `none` is rejected); `low` and `max` were
+accepted live on 2026-12-13, so both carry low…max.
+
+`PRICES` (<https://developers.openai.com/api/docs/pricing>): Standard rates,
+`(input, output, cache_write, cache_read)` per 1M tokens, with a second
+`CloudPriceTier` above 272,000 prompt tokens where the page has long-context
+columns. `cache_write` is the default 30-minute write rate (1.25× input on
+GPT-5.6 and later; Kōdo never sets `prompt_cache_options.ttl`); models before
+GPT-5.6 show no write rate, so a write is billed as ordinary input. Prices
+are keyed by exact alias id (a dated snapshot uses its alias's row), so an id
+the table does not know is "price unknown", never a neighbour's rate. The
+GPT-5.6 rows keep pricing the ids older session logs reference.
+
+`TIER_PREFERENCES` follows the models page ("If you're not sure where to
+start, use GPT-6.3 Astra …"; "Choose GPT-6.2 Sol to balance intelligence and
+cost, or GPT-6 Luna for cost-sensitive, high-volume workloads"): `low` →
+`gpt-6-luna`, `gpt-5.6-luna`, `gpt-5.4-mini`; `medium` → `gpt-6.1-terra`,
+`gpt-5.6-terra`, `gpt-5.4`; `high` → `gpt-6.2-sol`, `gpt-6.1-sol`,
+`gpt-6-sol`, `gpt-5.6-terra`; `max` → `gpt-6.3-astra`, `gpt-6.2-astra`,
+`gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.5`.
+
+Built against the Responses API (`client.responses.stream`, not Chat
+Completions) via `_convert.py` (message/tool-shape conversion — Responses API
+`input` is a flat item list, unlike Anthropic's nested content blocks) and
+`_gpt.py` (streaming and reasoning-summary handling). Prompt caching is
+automatic on OpenAI's side, so `cache_breakpoints` is accepted and ignored.
+Per request the plugin sends `reasoning={"effort": <tier>, "summary":
+"auto"}`, the session tier clamped to the model's catalog `thinking_tiers`
+(`CloudCatalogView.request_tier`); a catalogued model with no tiers (a new id
+the tables do not know yet) gets `{"summary": "auto"}` only. No hints are
+needed, and `max_output_tokens` is not sent, so each model keeps its full
+ceiling. Usage (D5): `input_tokens` is OpenAI's `input_tokens` minus
+`input_tokens_details.cached_tokens` and `cache_write_tokens` (the three do
+not overlap, per the prompt-caching guide), and both cache counts are
+recorded, so a cached token is billed once at the cache rate. A stream that
+stops at the output limit ends with `response.incomplete` (no
+`response.completed`); the plugin finishes the turn from that event with
+stop reason `max_tokens`.
 
 Today's Meta entry (`kodo/llms/meta/`, plugin class `MusePlugin`) —
 `muse-spark-1.2` (source: <https://dev.meta.ai/docs/>, as of 2026-08-12), the
