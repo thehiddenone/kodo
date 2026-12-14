@@ -10,6 +10,7 @@ and is scrubbed from any error text before it is logged or returned.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from ._store import CloudCatalogStore
 from ._types import CloudModelInfo
 
 __all__ = [
+    "CATALOG_RETRY_COOLDOWN_SECONDS",
     "CATALOG_TTL_SECONDS",
     "CloudCatalogRefresh",
     "CloudCatalogStatus",
@@ -36,11 +38,23 @@ _log = logging.getLogger(__name__)
 #: How long a fetched catalog is trusted before a refresh is due.
 CATALOG_TTL_SECONDS = 12 * 3600
 
+#: How long after a failed refresh no background refresh of the same vendor
+#: starts — a key that may chat but not list models, or a network outage,
+#: must not turn every LLM dispatch into a vendor request and a warning.
+CATALOG_RETRY_COOLDOWN_SECONDS = 15 * 60
+
 _FETCH_TIMEOUT_SECONDS = 30.0
 _REDACTED = "***"
 
 #: (kodo_dir, vendor) → the last refresh failure's text; cleared on success.
 _last_errors: dict[tuple[Path, str], str] = {}
+#: (kodo_dir, vendor) → ``time.monotonic()`` of the last failure; cleared on success.
+_last_failed_at: dict[tuple[Path, str], float] = {}
+#: (kodo_dir, vendor) → the start number of the newest refresh that finished,
+#: so a slower, older one (a background refresh overtaken by an explicit one)
+#: never overwrites its cache or status.
+_last_reported: dict[tuple[Path, str], int] = {}
+_attempt_numbers = itertools.count()
 #: (kodo_dir, vendor) → the background refresh in flight.
 _in_flight: dict[tuple[Path, str], asyncio.Task[CloudCatalogRefresh]] = {}
 
@@ -138,19 +152,33 @@ async def refresh_cloud_catalog(
     if source.live and not api_key:
         return CloudCatalogRefresh(models=store.read(vendor).visible, error="No API key")
     key = (kodo_dir, vendor)
+    attempt = next(_attempt_numbers)
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
             models = await asyncio.wait_for(source.fetch(api_key, session), timeout)
+        if _overtaken(key, attempt):
+            return CloudCatalogRefresh(models=store.read(vendor).visible, error=None)
         store.write(vendor, models, time.time())
     except Exception as exc:  # noqa: BLE001 — every failure keeps the last-known-good catalog
         error = _scrub(f"{type(exc).__name__}: {exc}", api_key)
         _log.warning("Refreshing the %s model catalog failed: %s", vendor, error)
-        _last_errors[key] = error
+        if not _overtaken(key, attempt):
+            _last_errors[key] = error
+            _last_failed_at[key] = time.monotonic()
         return CloudCatalogRefresh(models=store.read(vendor).visible, error=error)
     _last_errors.pop(key, None)
+    _last_failed_at.pop(key, None)
     catalog = store.read(vendor)
     _log.info("Refreshed the %s model catalog: %d models", vendor, len(catalog.models))
     return CloudCatalogRefresh(models=catalog.visible, error=None)
+
+
+def _overtaken(key: tuple[Path, str], attempt: int) -> bool:
+    """Record *attempt* as finished unless a later-started refresh already did."""
+    if _last_reported.get(key, -1) > attempt:
+        return True
+    _last_reported[key] = attempt
+    return False
 
 
 def refresh_cloud_catalog_in_background(vendor: str, api_key: str, kodo_dir: Path) -> bool:
@@ -158,6 +186,9 @@ def refresh_cloud_catalog_in_background(vendor: str, api_key: str, kodo_dir: Pat
 
     Must be called from a running event loop. The caller never awaits the
     refresh; its failure is logged by :func:`refresh_cloud_catalog` itself.
+    Within :data:`CATALOG_RETRY_COOLDOWN_SECONDS` of the vendor's last failed
+    refresh none is started; an explicit :func:`refresh_cloud_catalog` still
+    runs, and its success lifts the cooldown.
 
     Args:
         vendor (str): Vendor key.
@@ -166,11 +197,14 @@ def refresh_cloud_catalog_in_background(vendor: str, api_key: str, kodo_dir: Pat
 
     Returns:
         bool: ``True`` when a refresh was started, ``False`` when one for the
-        same vendor and directory was already running.
+        same vendor and directory was already running or failed too recently.
     """
     key = (kodo_dir, vendor)
     running = _in_flight.get(key)
     if running is not None and not running.done():
+        return False
+    failed_at = _last_failed_at.get(key)
+    if failed_at is not None and time.monotonic() - failed_at < CATALOG_RETRY_COOLDOWN_SECONDS:
         return False
     task = asyncio.get_running_loop().create_task(
         refresh_cloud_catalog(vendor, api_key, kodo_dir), name=f"cloud-catalog-refresh-{vendor}"

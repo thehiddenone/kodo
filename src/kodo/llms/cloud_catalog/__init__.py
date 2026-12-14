@@ -9,6 +9,7 @@ statically (:func:`catalog_source` loads them lazily).
 
 from ._cli import run_snapshot_cli
 from ._refresh import (
+    CATALOG_RETRY_COOLDOWN_SECONDS,
     CATALOG_TTL_SECONDS,
     CloudCatalogRefresh,
     CloudCatalogStatus,
@@ -32,6 +33,7 @@ from ._types import (
 from ._view import CloudCatalogView, clamp_thinking_tier
 
 __all__ = [
+    "CATALOG_RETRY_COOLDOWN_SECONDS",
     "CATALOG_SCHEMA",
     "CATALOG_TTL_SECONDS",
     "CATALOG_VENDORS",

@@ -20,6 +20,7 @@ import pytest
 
 from kodo.llms import Usage
 from kodo.llms.cloud_catalog import (
+    CATALOG_RETRY_COOLDOWN_SECONDS,
     CATALOG_SCHEMA,
     CATALOG_TTL_SECONDS,
     CATALOG_VENDORS,
@@ -428,6 +429,62 @@ async def test_only_one_background_refresh_runs_per_vendor(
         await asyncio.sleep(0.01)
     await asyncio.sleep(0)
     assert get_cloud_catalog_status(vendor, tmp_path).fetched_at is not None
+    assert refresh_cloud_catalog_in_background(vendor, _SECRET, tmp_path)
+
+
+async def test_no_background_refresh_starts_soon_after_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vendor = CATALOG_VENDORS[0]
+    source = _source(vendor)
+    calls = 0
+
+    async def failing_fetch(api_key: str, session: aiohttp.ClientSession) -> list[CloudModelInfo]:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("401")
+
+    monkeypatch.setattr(source, "fetch", failing_fetch)
+    assert refresh_cloud_catalog_in_background(vendor, _SECRET, tmp_path)
+    for _ in range(200):
+        if get_cloud_catalog_status(vendor, tmp_path).refresh_error is not None:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0)
+    assert calls == 1
+    assert not refresh_cloud_catalog_in_background(vendor, _SECRET, tmp_path)
+    assert CATALOG_RETRY_COOLDOWN_SECONDS > 0
+
+    # An explicit refresh still runs, and its success lifts the cooldown.
+    monkeypatch.undo()
+    assert (await refresh_cloud_catalog(vendor, _SECRET, tmp_path)).error is None
+    assert refresh_cloud_catalog_in_background(vendor, _SECRET, tmp_path)
+
+
+async def test_an_overtaken_background_refresh_does_not_report_its_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vendor = CATALOG_VENDORS[0]
+    source = _source(vendor)
+    models = await _fetch(vendor)
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def fetch(api_key: str, session: aiohttp.ClientSession) -> list[CloudModelInfo]:
+        if api_key == "stale-key":
+            started.set()
+            await release.wait()
+            raise RuntimeError("401 for the stale key")
+        return models
+
+    monkeypatch.setattr(source, "fetch", fetch)
+    background = asyncio.ensure_future(refresh_cloud_catalog(vendor, "stale-key", tmp_path))
+    await started.wait()
+    assert (await refresh_cloud_catalog(vendor, _SECRET, tmp_path)).error is None
+    release.set()
+    assert (await background).error is not None
+    status = get_cloud_catalog_status(vendor, tmp_path)
+    assert status.refresh_error is None and status.fetched_at is not None
     assert refresh_cloud_catalog_in_background(vendor, _SECRET, tmp_path)
 
 

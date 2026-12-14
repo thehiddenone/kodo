@@ -350,7 +350,14 @@ behavior unless the design said otherwise.
   for an unknown vendor and for a live source given an empty key.
 * `refresh_cloud_catalog_in_background(vendor, api_key, kodo_dir)` holds one
   task per (directory, vendor); it is public so the engine's trigger stays a
-  one-line call.
+  one-line call. It starts nothing within `CATALOG_RETRY_COOLDOWN_SECONDS`
+  (15 min) of that vendor's last failed refresh, so a key that can chat but
+  not list models, or a network outage, does not turn every dispatch into a
+  vendor request and a warning. Explicit refreshes ignore the cooldown; a
+  successful one lifts it.
+* Refreshes are numbered as they start. One that finishes after a
+  later-started one already finished (a slow background refresh overtaken
+  by an explicit one) writes neither the cache nor `refresh_error`.
 
 **Resolution and settings**
 
