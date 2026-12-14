@@ -1,7 +1,11 @@
 """Kōdo tables for Google models — the facts its API does not provide.
 
-Every row carries a ``# source:`` comment. Until the google catalog branch lands
-a live fetch, :data:`MODELS` also stands in for the API's model list (the
+Every table carries a ``# source: <URL>, <YYYY-MM-DD>`` comment covering all of
+its rows (a row from another source carries its own). Where no vendor page
+exists — Kōdo's own blurbs and tier preferences, or a fact whose page was
+never recorded — the comment names that origin instead of a URL.
+Until the google catalog branch lands a live fetch, :data:`MODELS` also
+stands in for the API's model list (the
 table-backed :meth:`~._catalog.GoogleCatalogSource.fetch` returns it unchanged).
 """
 
@@ -81,7 +85,7 @@ THINKING_FAMILY = CloudThinkingFamily(
 # pricing page for this generation when researched; these figures are
 # hand-picked from aipricecompare.org, apidog.com, eesel.ai and benchlm.ai.
 # cache_write is always 0.0 (no separate cache-write charge).
-# source: https://ai.google.dev/gemini-api/docs/pricing, 2026-08-12
+# source: aipricecompare.org, apidog.com, eesel.ai, benchlm.ai (no Google page), 2026-08-12
 PRICES: tuple[tuple[str, CloudPricing], ...] = (
     ("gemini-3.6-flash", table_price(1.5, 7.5, 0.0, 0.15)),
     ("gemini-3.5-flash-lite", table_price(0.3, 2.5, 0.0, 0.03)),

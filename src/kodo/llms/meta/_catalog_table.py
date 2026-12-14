@@ -1,7 +1,11 @@
 """Kōdo tables for Meta models — the facts its API does not provide.
 
-Every row carries a ``# source:`` comment. Until the meta catalog branch lands
-a live fetch, :data:`MODELS` also stands in for the API's model list (the
+Every table carries a ``# source: <URL>, <YYYY-MM-DD>`` comment covering all of
+its rows (a row from another source carries its own). Where no vendor page
+exists — Kōdo's own blurbs and tier preferences, or a fact whose page was
+never recorded — the comment names that origin instead of a URL.
+Until the meta catalog branch lands a live fetch, :data:`MODELS` also
+stands in for the API's model list (the
 table-backed :meth:`~._catalog.MetaCatalogSource.fetch` returns it unchanged).
 """
 

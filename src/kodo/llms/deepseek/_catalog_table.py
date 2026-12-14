@@ -1,7 +1,11 @@
 """Kōdo tables for DeepSeek models — the facts its API does not provide.
 
-Every row carries a ``# source:`` comment. Until the deepseek catalog branch lands
-a live fetch, :data:`MODELS` also stands in for the API's model list (the
+Every table carries a ``# source: <URL>, <YYYY-MM-DD>`` comment covering all of
+its rows (a row from another source carries its own). Where no vendor page
+exists — Kōdo's own blurbs and tier preferences, or a fact whose page was
+never recorded — the comment names that origin instead of a URL.
+Until the deepseek catalog branch lands a live fetch, :data:`MODELS` also
+stands in for the API's model list (the
 table-backed :meth:`~._catalog.DeepSeekCatalogSource.fetch` returns it unchanged).
 """
 
@@ -83,7 +87,7 @@ THINKING_FAMILY = CloudThinkingFamily(
 # cloudzero.com, flowith.io, benchlm.ai and openrouter.ai, which disagreed on
 # the exact cache-hit ratio. cache_write is always 0.0 (disk-backed context
 # caching has no write charge).
-# source: https://api-docs.deepseek.com/quick_start/pricing, 2026-08-16
+# source: https://api-docs.deepseek.com/quick_start/pricing, cross-checked as above, 2026-08-16
 PRICES: tuple[tuple[str, CloudPricing], ...] = (
     ("deepseek-v4-pro", table_price(0.435, 0.87, 0.0, 0.003625)),
     ("deepseek-v4-flash", table_price(0.14, 0.28, 0.0, 0.0028)),

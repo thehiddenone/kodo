@@ -333,6 +333,13 @@ behavior unless the design said otherwise.
   import.
 * `CLOUD_THINKING_FAMILIES` is a lazy `Mapping`, built from the sources on
   first access, so importing `kodo.llms` imports no vendor package.
+* `# source:` comments in the table-backed `_catalog_table.py` files are one
+  per table, covering every row of it (a row from another source carries
+  its own), since every row of a table came from the same place. Where no
+  vendor page exists — Kōdo's own blurbs and tier preferences, prices
+  hand-picked from aggregators, or Anthropic's model list and prices, whose
+  page was never recorded — the comment names that origin instead of a URL.
+  Each vendor branch replaces its table with per-row vendor citations (§11).
 * The CLI writes to the package's `snapshots/` by default; `--out-dir`
   overrides it. Exit status `1` when any selected vendor was not written,
   `2` for an unreadable keys file.

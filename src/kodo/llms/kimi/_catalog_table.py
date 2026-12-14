@@ -1,7 +1,11 @@
 """Kōdo tables for Kimi models — the facts its API does not provide.
 
-Every row carries a ``# source:`` comment. Until the kimi catalog branch lands
-a live fetch, :data:`MODELS` also stands in for the API's model list (the
+Every table carries a ``# source: <URL>, <YYYY-MM-DD>`` comment covering all of
+its rows (a row from another source carries its own). Where no vendor page
+exists — Kōdo's own blurbs and tier preferences, or a fact whose page was
+never recorded — the comment names that origin instead of a URL.
+Until the kimi catalog branch lands a live fetch, :data:`MODELS` also
+stands in for the API's model list (the
 table-backed :meth:`~._catalog.KimiCatalogSource.fetch` returns it unchanged).
 """
 
@@ -86,7 +90,7 @@ THINKING_FAMILY = CloudThinkingFamily(
 # against morphllm.com, benchlm.ai, requesty.ai, costgoat.com and
 # openrouter.ai. cache_write is always 0.0 (prefix-based context caching has
 # no write charge).
-# source: https://platform.kimi.ai/docs/pricing/chat, 2026-08-16
+# source: https://platform.kimi.ai/docs/pricing/chat, cross-checked as above, 2026-08-16
 PRICES: tuple[tuple[str, CloudPricing], ...] = (
     ("kimi-k3", table_price(3.0, 15.0, 0.0, 0.3)),
     ("kimi-k2.7-code", table_price(0.95, 4.0, 0.0, 0.19)),

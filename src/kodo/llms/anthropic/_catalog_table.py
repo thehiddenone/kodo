@@ -1,7 +1,11 @@
 """Kōdo tables for Anthropic models — the facts its API does not provide.
 
-Every row carries a ``# source:`` comment. Until the anthropic catalog branch lands
-a live fetch, :data:`MODELS` also stands in for the API's model list (the
+Every table carries a ``# source: <URL>, <YYYY-MM-DD>`` comment covering all of
+its rows (a row from another source carries its own). Where no vendor page
+exists — Kōdo's own blurbs and tier preferences, or a fact whose page was
+never recorded — the comment names that origin instead of a URL.
+Until the anthropic catalog branch lands a live fetch, :data:`MODELS` also
+stands in for the API's model list (the
 table-backed :meth:`~._catalog.AnthropicCatalogSource.fetch` returns it unchanged).
 """
 
@@ -39,7 +43,7 @@ MODEL_PREFIX = "claude"
 # window. Fable is listed first (ahead of the Opus/Sonnet/Haiku lines) so it is the
 # first option every effort panel renders -- it is the flagship max-effort
 # recommendation, not because of API vintage.
-# source: kodo.llms._cloud_registry's _ANTHROPIC_MODELS (Kōdo table), 2026-07-05
+# source: no vendor page recorded (Kōdo table since commit 70b5df5), 2026-07-05
 MODELS: tuple[CloudModelInfo, ...] = (
     CloudModelInfo(
         vendor=VENDOR,
@@ -134,7 +138,7 @@ THINKING_FAMILY = CloudThinkingFamily(
 # model-id prefix; first match wins. Prefixes are version-agnostic (family
 # only) so a new version of an existing family is priced without a table
 # update.
-# source: kodo.llms.anthropic._usage (Kōdo table), 2026-07-05
+# source: no vendor page recorded (Kōdo table since commit 70b5df5), 2026-07-05
 PRICES: tuple[tuple[str, CloudPricing], ...] = (
     ("claude-opus", table_price(15.0, 75.0, 18.75, 1.5)),
     ("claude-sonnet", table_price(3.0, 15.0, 3.75, 0.3)),

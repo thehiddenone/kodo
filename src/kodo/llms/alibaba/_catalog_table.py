@@ -1,7 +1,11 @@
 """Kōdo tables for Alibaba models — the facts its API does not provide.
 
-Every row carries a ``# source:`` comment. Until the alibaba catalog branch lands
-a live fetch, :data:`MODELS` also stands in for the API's model list (the
+Every table carries a ``# source: <URL>, <YYYY-MM-DD>`` comment covering all of
+its rows (a row from another source carries its own). Where no vendor page
+exists — Kōdo's own blurbs and tier preferences, or a fact whose page was
+never recorded — the comment names that origin instead of a URL.
+Until the alibaba catalog branch lands a live fetch, :data:`MODELS` also
+stands in for the API's model list (the
 table-backed :meth:`~._catalog.AlibabaCatalogSource.fetch` returns it unchanged).
 """
 
@@ -95,7 +99,8 @@ THINKING_FAMILY = CloudThinkingFamily(
 # was not reachable). cache_write is always 0.0 (context cache has no write
 # charge); qwen3.8-max's cache_read is the one concrete figure found, the
 # other two apply the same ~20% ratio.
-# source: https://www.alibabacloud.com/help/en/model-studio/context-cache, 2026-08-16
+# source: eesel.ai, technode.global, datacamp.com, apidog.com, secondtalent.com, 2026-08-16
+# source (cache_write): https://www.alibabacloud.com/help/en/model-studio/context-cache, 2026-08-16
 PRICES: tuple[tuple[str, CloudPricing], ...] = (
     ("qwen3.8-max", table_price(2.0, 6.0, 0.0, 0.25)),
     ("qwen3.8-plus", table_price(0.4, 1.2, 0.0, 0.08)),
