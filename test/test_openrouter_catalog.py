@@ -391,7 +391,7 @@ def test_rewritten_cache_is_read_again(tmp_path: Path) -> None:
 
 
 class _BrokenApi:
-    """An ``aiohttp.ClientSession`` stand-in whose one response fails or is malformed."""
+    """An ``aiohttp.ClientSession`` stand-in answering every request with one bad response."""
 
     __error: Exception | None
     __body: object
@@ -433,6 +433,11 @@ class _BrokenApi:
         _BrokenApi(error=ConnectionError("network unreachable")),
         _BrokenApi(error=RuntimeError("HTTP 500")),
         _BrokenApi(body={"error": {"message": "Not Found"}}),
+        # A next link that repeats would cache a partial list.
+        _BrokenApi(body={"data": [_entry(id="partial/page")], "links": {"next": "?page=2"}}),
+        # Nothing drivable is an API change, not an empty catalog.
+        _BrokenApi(body={"data": [_entry(supported_parameters=[])], "links": {"next": None}}),
+        _BrokenApi(body={"data": []}),
     ],
 )
 async def test_failed_refresh_keeps_the_cache(

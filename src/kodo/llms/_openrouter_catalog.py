@@ -58,8 +58,9 @@ _CACHE_RELATIVE_PATH = ("etc", "openrouter-models.json")
 _CATALOG_TTL_SECONDS = 12 * 60 * 60
 
 #: Upper bound on ``links.next`` hops in one refresh, so a server that keeps
-#: answering with a next link cannot hold the refresh forever. One page held
-#: all 466 models on 2026-12-13.
+#: answering with a next link cannot hold the refresh forever; reaching it
+#: fails the refresh rather than caching a partial list. One page held all
+#: 466 models on 2026-12-13.
 _MAX_PAGES = 50
 
 #: Version of the cache file layout. ``2`` added the drivable filter and the
@@ -234,9 +235,11 @@ async def refresh_openrouter_catalog(kodo_dir: Path) -> list[OpenRouterModelInfo
 
     Unauthenticated ``GET`` requests (OpenRouter's model list needs no API
     key), following ``links.next`` until it is null. A network or parse
-    failure logs a warning and leaves any existing cache file untouched, so a
-    transient outage never wipes out the last-known-good catalog the UI is
-    showing — same tolerance as the llama.cpp update-checker.
+    failure, a ``links.next`` chain that repeats a URL or runs past
+    :data:`_MAX_PAGES`, or a listing with no drivable model logs a warning and
+    leaves any existing cache file untouched, so a transient outage or an API
+    change never wipes out (or truncates) the last-known-good catalog the UI
+    is showing — same tolerance as the llama.cpp update-checker.
 
     Args:
         kodo_dir: User-level ``~/.kodo`` directory.
@@ -259,6 +262,12 @@ async def refresh_openrouter_catalog(kodo_dir: Path) -> list[OpenRouterModelInfo
         for model in [parse_openrouter_model(raw)]
         if model is not None
     ]
+    if not models:
+        _log.warning(
+            "OpenRouter listed %d models and none is drivable; keeping the cached catalog",
+            len(raw_models),
+        )
+        return get_openrouter_catalog(kodo_dir, include_deprecated=True)
 
     cache_path = _cache_file(kodo_dir)
     payload = {
@@ -363,6 +372,12 @@ async def _fetch_all_pages() -> list[dict[str, object]]:
                 if isinstance(next_link, str) and next_link
                 else None
             )
+    if url is not None:
+        # A partial list would replace the last-known-good cache.
+        raise ValueError(
+            f"OpenRouter /models pagination did not end after {len(seen)} pages"
+            " (repeated or too many next links)"
+        )
     return entries
 
 

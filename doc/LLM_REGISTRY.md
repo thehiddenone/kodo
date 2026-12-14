@@ -449,7 +449,10 @@ catalog vendors (`CATALOG_VENDORS`, doc/CLOUD_CATALOG.md); it still gets
 `kodo/llms/_openrouter_catalog.py` owns an unauthenticated `GET
 https://openrouter.ai/api/v1/models` (no API key required to list models),
 following `links.next` while the API pages (`_MAX_PAGES` hops at most; one
-page held all 466 models on 2026-12-13), and caches the parsed result
+page held all 466 models on 2026-12-13; a chain that repeats a URL or
+passes `_MAX_PAGES` fails the refresh, as does a listing with no drivable
+model, so a truncated or emptied list never replaces the last-known-good
+cache), and caches the parsed result
 (`OpenRouterModelInfo`) to `~/.kodo/etc/openrouter-models.json` — same
 directory `local-llm-registry.json` lives in, though this file has no
 user-editable part; it's purely a fetched cache (`"schema": 2`, written
