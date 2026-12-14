@@ -35,9 +35,12 @@ def get_context_window(model_key: str, kodo_dir: Path, choice: LaunchChoice | No
     :func:`kodo.llms.resolve_effective_llama_config`), since that is the
     context size actually launched. Falls back to
     :data:`_DEFAULT_CONTEXT_WINDOW` for an unknown key or one whose
-    ``context_window``/``context_length`` is unset/non-positive — including
-    ``"openrouter/auto"``, whose real context limit depends on whichever
-    model it routes a request to.
+    ``context_window``/``context_length`` is unset/non-positive. An
+    OpenRouter router (``openrouter/auto``, ``openrouter/free``, …; see
+    :attr:`kodo.llms.OpenRouterModelInfo.router`) gets the smaller of its
+    listed window and that default: the listed window is the largest of any
+    model it may route to, a hard upper bound, while the model that answers
+    may have a smaller one.
 
     Args:
         model_key: A cloud ``model_id``, an OpenRouter/Bedrock catalog id, or
@@ -63,6 +66,8 @@ def get_context_window(model_key: str, kodo_dir: Path, choice: LaunchChoice | No
 
     openrouter_model = get_openrouter_model(kodo_dir, model_key)
     if openrouter_model is not None and openrouter_model.context_length > 0:
+        if openrouter_model.router:
+            return min(openrouter_model.context_length, _DEFAULT_CONTEXT_WINDOW)
         return openrouter_model.context_length
 
     # Bedrock's own APIs report no context window at all, so this is the

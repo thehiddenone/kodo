@@ -70,7 +70,7 @@ def _reasoning(raw: dict[str, object]) -> dict[str, object] | None:
     return reasoning if isinstance(reasoning, dict) else None
 
 
-def _is_router(raw: dict[str, object]) -> bool:
+def _router_tokenizer(raw: dict[str, object]) -> bool:
     architecture = raw.get("architecture")
     return isinstance(architecture, dict) and architecture.get("tokenizer") == "Router"
 
@@ -145,6 +145,17 @@ def _entry(**overrides: object) -> dict[str, object]:
                 }
             },
             True,
+        ),
+        (
+            {
+                "architecture": {
+                    "input_modalities": ["text"],
+                    "output_modalities": ["text", "image"],
+                    "tokenizer": "Router",
+                },
+                "alias_target": {"slug": "x/image-model"},
+            },
+            False,
         ),
         ({"architecture": None}, False),
     ],
@@ -245,16 +256,20 @@ async def test_output_ceiling_alias_and_prices_come_from_the_api(
     assert any(m.alias_target for m in get_openrouter_catalog(openrouter_kodo_dir))
 
 
-async def test_routers_have_no_context_window_of_their_own(
+async def test_context_length_is_the_listed_one_and_aliases_are_not_routers(
     openrouter_kodo_dir: Path, openrouter_raw_models: list[dict[str, object]]
 ) -> None:
+    """A ``~vendor/*-latest`` alias reports tokenizer "Router" but has one target."""
     raw_by_id = _by_id(openrouter_raw_models)
     models = get_openrouter_catalog(openrouter_kodo_dir, include_deprecated=True)
-    routers = [m for m in models if _is_router(raw_by_id[m.id])]
-    assert routers, "the recordings hold no router"
-    assert all(m.context_length == 0 for m in routers)
-    others = [m for m in models if not _is_router(raw_by_id[m.id])]
-    assert all(m.context_length == raw_by_id[m.id]["context_length"] for m in others)
+    for model in models:
+        raw = raw_by_id[model.id]
+        assert model.context_length == raw["context_length"], model.id
+        assert model.router is (_router_tokenizer(raw) and not raw.get("alias_target")), model.id
+    assert any(m.router for m in models), "the recordings hold no router"
+    assert any(m.alias_target and _router_tokenizer(raw_by_id[m.id]) for m in models), (
+        "the recordings hold no alias with the Router tokenizer"
+    )
 
 
 def test_parse_without_id_returns_none() -> None:

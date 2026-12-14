@@ -464,7 +464,8 @@ for OpenRouter models (doc/CLOUD_CATALOG.md D3):
 | `OpenRouterModelInfo` field | API source (`data[]` of `/models`) |
 |---|---|
 | `id`, `name` | `id`, `name` |
-| `context_length` | `context_length`; `0` for routers (`architecture.tokenizer == "Router"`, e.g. `openrouter/auto`), whose listed window is the largest of any model they route to — `get_context_window` then uses its default |
+| `context_length` | `context_length` (`0` = unknown). For a router it is the largest window of any model the router may pick, so `get_context_window` uses the smaller of it and its default (262144): `openrouter/auto` (2000000) gets 262144, `openrouter/free` (200000) gets 200000 |
+| `router` | `architecture.tokenizer == "Router"` and no `alias_target` (`openrouter/auto`, `openrouter/free`, …). The `~vendor/*-latest` aliases also report tokenizer `"Router"`, but each resolves to its one `alias_target` and lists that model's window (`~anthropic/claude-opus-latest` 1000000), so they are not routers |
 | `price_prompt`/`price_completion`/`price_cache_read`/`price_cache_write` | `pricing.prompt`/`completion`/`input_cache_read`/`input_cache_write` (USD per token, base rates; `pricing.overrides` are not kept — cost is billed from `usage.cost`) |
 | `supports_reasoning` | `"reasoning"` in `supported_parameters` |
 | `max_completion_tokens` | `top_provider.max_completion_tokens` (`0` = unknown) |
@@ -477,8 +478,7 @@ for OpenRouter models (doc/CLOUD_CATALOG.md D3):
 only): the model is served on `/api/v1/chat/completions`, its
 `supported_parameters` lists `"tools"`, `architecture.input_modalities`
 contains `"text"`, and `architecture.output_modalities == ["text"]` — or it is
-a router (`tokenizer == "Router"`; `openrouter/auto` reports `["text",
-"image"]`). An entry without an `endpoints` field is not rejected for it;
+a router (`router` above; `openrouter/auto` reports `["text", "image"]`). An entry without an `endpoints` field is not rejected for it;
 any other missing field rejects. On 2026-12-13 this kept 320 of 466: the 88
 `:batch` ids (`endpoints == ["/api/v1/batches"]`), the tool-less models
 (Perplexity Sonar, Llama Guard, apply/edit and translation models,

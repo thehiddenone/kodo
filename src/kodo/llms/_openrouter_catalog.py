@@ -64,7 +64,7 @@ _CATALOG_TTL_SECONDS = 12 * 60 * 60
 _MAX_PAGES = 50
 
 #: Version of the cache file layout. ``2`` added the drivable filter and the
-#: reasoning/output/expiry fields. A file without ``schema`` (written before
+#: reasoning/output/expiry/router fields. A file without ``schema`` (written before
 #: ``2``) is still read, with those fields at their "unknown" values, until
 #: the next refresh rewrites it; a file with any other schema is ignored.
 OPENROUTER_CATALOG_SCHEMA = 2
@@ -96,11 +96,10 @@ class OpenRouterModelInfo:
             ``model`` — e.g. ``"anthropic/claude-sonnet-5"``, or the special
             router pseudo-model ``"openrouter/auto"``.
         name: Human-readable display name.
-        context_length: Maximum input context in tokens; ``0`` if unknown.
-            ``0`` for a router (``architecture.tokenizer == "Router"``, e.g.
-            ``openrouter/auto``): its own ``context_length`` is the largest
-            window of any model it may route to, not the window of the model
-            that answers, and its ``top_provider.context_length`` is null.
+        context_length: Maximum input context in tokens, the API's
+            ``context_length``; ``0`` if unknown. For a :attr:`router` it is
+            the largest window of any model the router may pick, an upper
+            bound rather than the window of the model that answers.
         price_prompt / price_completion / price_cache_read / price_cache_write:
             USD per token, the base rates (``pricing.overrides`` above a
             prompt size are not kept: cost is billed from ``usage.cost``).
@@ -129,6 +128,12 @@ class OpenRouterModelInfo:
             the model; ``""`` when not deprecated.
         alias_target: ``alias_target.slug`` for an alias id such as
             ``"~anthropic/claude-sonnet-latest"``; ``""`` otherwise.
+        router: Whether the entry is a router pseudo-model that picks a
+            different model per request (``architecture.tokenizer ==
+            "Router"`` and no ``alias_target``, e.g. ``openrouter/auto``,
+            ``openrouter/free``). An alias also reports tokenizer
+            ``"Router"`` but always resolves to its one ``alias_target``, so
+            it is not a router.
     """
 
     id: str
@@ -145,6 +150,7 @@ class OpenRouterModelInfo:
     reasoning_mandatory: bool = False
     expiration_date: str = ""
     alias_target: str = ""
+    router: bool = False
 
     @property
     def deprecated(self) -> bool:
@@ -159,7 +165,7 @@ def is_drivable_openrouter_model(raw: dict[str, object]) -> bool:
     ``/api/v1/chat/completions`` (``:batch`` ids list only
     ``/api/v1/batches``); its ``supported_parameters`` lists ``"tools"``; it
     takes text input; and it outputs text only — or it is a router
-    (``architecture.tokenizer == "Router"``, e.g. ``openrouter/auto``, which
+    (:attr:`OpenRouterModelInfo.router`, e.g. ``openrouter/auto``, which
     reports ``["text", "image"]`` because it may route to an image model). An
     entry with no ``endpoints`` field at all is not rejected for it (the
     field is newer than the others); every other missing field rejects.
@@ -184,7 +190,7 @@ def is_drivable_openrouter_model(raw: dict[str, object]) -> bool:
     inputs = architecture.get("input_modalities")
     if not isinstance(inputs, list) or "text" not in inputs:
         return False
-    return architecture.get("output_modalities") == ["text"] or _is_router(architecture)
+    return architecture.get("output_modalities") == ["text"] or _is_router(raw)
 
 
 def parse_openrouter_model(raw: dict[str, object]) -> OpenRouterModelInfo | None:
@@ -204,7 +210,6 @@ def parse_openrouter_model(raw: dict[str, object]) -> OpenRouterModelInfo | None
     pricing = _as_dict(raw.get("pricing"))
     supported = raw.get("supported_parameters")
     supports_reasoning = isinstance(supported, list) and "reasoning" in supported
-    architecture = _as_dict(raw.get("architecture"))
     top_provider = _as_dict(raw.get("top_provider"))
     reasoning = raw.get("reasoning")
     reasoning_dict = reasoning if supports_reasoning and isinstance(reasoning, dict) else None
@@ -213,7 +218,7 @@ def parse_openrouter_model(raw: dict[str, object]) -> OpenRouterModelInfo | None
     return OpenRouterModelInfo(
         id=model_id,
         name=str(raw.get("name") or model_id),
-        context_length=0 if _is_router(architecture) else _as_int(raw.get("context_length")),
+        context_length=_as_int(raw.get("context_length")),
         price_prompt=_parse_price(pricing, "prompt"),
         price_completion=_parse_price(pricing, "completion"),
         price_cache_read=_parse_price(pricing, "input_cache_read"),
@@ -227,6 +232,7 @@ def parse_openrouter_model(raw: dict[str, object]) -> OpenRouterModelInfo | None
         reasoning_mandatory=reasoning_dict is not None and reasoning_dict.get("mandatory") is True,
         expiration_date=expiration if isinstance(expiration, str) else "",
         alias_target=str(alias.get("slug") or ""),
+        router=_is_router(raw),
     )
 
 
@@ -381,8 +387,12 @@ async def _fetch_all_pages() -> list[dict[str, object]]:
     return entries
 
 
-def _is_router(architecture: dict[str, object]) -> bool:
-    return architecture.get("tokenizer") == "Router"
+def _is_router(raw: dict[str, object]) -> bool:
+    """See :attr:`OpenRouterModelInfo.router`."""
+    alias = raw.get("alias_target")
+    return _as_dict(raw.get("architecture")).get("tokenizer") == "Router" and not (
+        isinstance(alias, dict) and alias.get("slug")
+    )
 
 
 def _as_dict(value: object) -> dict[str, object]:
@@ -451,6 +461,7 @@ def _model_to_cache_json(model: OpenRouterModelInfo) -> dict[str, object]:
         "reasoning_mandatory": model.reasoning_mandatory,
         "expiration_date": model.expiration_date,
         "alias_target": model.alias_target,
+        "router": model.router,
     }
 
 
@@ -497,6 +508,7 @@ def _model_from_cache_json(raw: dict[str, object], legacy: bool) -> OpenRouterMo
             reasoning_mandatory=raw.get("reasoning_mandatory") is True,
             expiration_date=str(raw.get("expiration_date") or ""),
             alias_target=str(raw.get("alias_target") or ""),
+            router=raw.get("router") is True,
         )
     except TypeError:
         return None

@@ -207,7 +207,7 @@ The server replies with the current world plus local-model status:
     },
     "active_cloud_vendor": "anthropic",
     "openrouter_catalog": [
-      { "id": "openrouter/auto", "name": "Auto Router", "context_length": 0,
+      { "id": "openrouter/auto", "name": "Auto Router", "context_length": 2000000,
         "price_prompt": -1.0, "price_completion": -1.0, "price_cache_read": 0.0,
         "price_cache_write": 0.0, "supports_reasoning": true,
         "max_completion_tokens": 128000, "reasoning_efforts": null,
@@ -290,9 +290,13 @@ reasoning_mandatory, alias_target}`, every value taken from OpenRouter's own
 * `price_*` are USD per token, the base rates (`openrouter/auto`'s own entry
   reports `-1` for `price_prompt`/`price_completion`, a sentinel meaning
   "depends on whichever model this routes a request to", never `0`).
-* `context_length` `0` means unknown; routers (`openrouter/auto` and the other
-  `tokenizer: "Router"` entries) always report `0`, since their listed window
-  is the largest of any model they may route to.
+* `context_length` is OpenRouter's listed window; `0` means unknown. For a
+  router (`openrouter/auto`, `openrouter/free` and the other `tokenizer:
+  "Router"` entries without an `alias_target`) it is the largest window of
+  any model the router may pick, an upper bound: the server budgets such a
+  session at the smaller of it and its default context window (262144). An
+  alias (`~vendor/*-latest`) also has tokenizer `"Router"` but always
+  resolves to its `alias_target`, and its window is that model's.
 * `max_completion_tokens` is the top provider's longest response; `0` =
   unknown.
 * `reasoning_efforts` lists the `reasoning.effort` values the model accepts,
