@@ -706,73 +706,111 @@ or `""` when it had none (without tools the field is ignored). Verified live
 on 2026-12-13: a replayed tool-call turn without the field was rejected with
 HTTP 400; with it (and `""` on a text-only turn) the request was accepted.
 
-Today's Kimi entry (`kodo/llms/kimi/`, plugin class `KimiPlugin`) — Moonshot
-AI's current (source: web research — morphllm.com, benchlm.ai, requesty.ai,
-costgoat.com, openrouter.ai, as of 2026-08-16) lineup has three non-deprecated
-SKUs (`kimi-k3`, `kimi-k2.6`, `kimi-k2.7-code`); `kimi-k2.5` and the `kimi-k2`
-series are deliberately not registered — `kimi-k2.5` is no longer offered to
-new signups ahead of a 2026-08-31 platform sunset, and `kimi-k2` was
-discontinued outright on 2026-05-25, same "don't register a model already on
-its way out" posture as DeepSeek's dropped legacy aliases. Of the two current
-non-flagship SKUs, `kimi-k2.7-code` is registered and `kimi-k2.6` is not — a
-judgment call, not a documented Moonshot recommendation: the two are
-identically priced ($0.95/$4.00 input/output) and comparably capable, but
-kodo is a coding agent with no use for K2.6's vision input, and K2.7 Code's
-own docs claim higher success rates on coding tasks specifically, so it reads
-as the more relevant "everyday" model for this product. This makes for a
-plain 2-2 split, same shape as DeepSeek's — `kimi-k2.7-code` covers
-`low`/`medium`, `kimi-k3` covers `high`/`max` (`kodo/llms/kimi/_catalog_table.py`'s `TIER_PREFERENCES`) — since Kimi's real price-tier count today is
-two, not three. **Like Google/Alibaba/DeepSeek (and unlike
-Anthropic/OpenAI/Meta), Kimi is built against Chat Completions**
-(`client.chat.completions.create`), via Moonshot's own OpenAI-compatible
-endpoint (<https://platform.moonshot.ai/docs/guide/migrating-from-openai-to-kimi>,
-`https://api.moonshot.ai/v1`) — so `kodo/llms/kimi/_convert.py`/`_kimi.py` are
-adapted from `kodo/llms/deepseek/_convert.py`/`_deepseek.py` rather than
-copied from OpenAI's/Meta's Responses-API converters. Streamed reasoning text
-arrives on `delta.reasoning_content`, the same field name/shape
-Gemini/Qwen/DeepSeek use. Prompt caching is automatic on Kimi's side (a
-prefix-based context cache hitting on unchanged prefixes aligned to 256-token
-chunks — <https://platform.kimi.ai/docs/guide/use-context-caching-feature-of-kimi-api>),
-so `cache_breakpoints` is accepted and ignored, same as OpenAI/Meta/Google/
-Alibaba/DeepSeek. Pricing (`kodo/llms/kimi/_catalog_table.py`'s `PRICES`) is
-$3.00/$15.00/$0.30 and $0.95/$4.00/$0.19 per-million input/output/cached-input
-for K3 and K2.7 Code respectively; `cache_write` is `0.0` (no separate
-cache-write charge on this endpoint). Since Kimi is reached through the
-`openai` Python SDK pointed at a custom `base_url` (same pattern as
-Meta/Google/Alibaba/DeepSeek), `kimi/_retry.py` wires the shared
-`_provider_retry` core with the identical `openai.*` exception classes the
-other five vendors' `_retry.py` use.
+**Kimi** (`kodo/llms/kimi/`, plugin class `KimiPlugin`, catalog source
+`KimiCatalogSource`) — Moonshot AI's models, reached through Moonshot's own
+OpenAI-compatible endpoint `https://api.moonshot.ai/v1`
+(`_catalog_table.BASE_URL`).
 
-**Kimi's two model families use two genuinely different reasoning-config
-mechanisms — unlike every other vendor here, which uses one shape per
-vendor.** `kimi-k3` (thinking permanently on) takes a graded
-`reasoning_effort` as a **top-level** keyword argument on
-`chat.completions.create` — the same direct-kwarg placement Gemini uses in
-this codebase, *not* nested in `extra_body` like DeepSeek's/Qwen's own
-thinking toggles (confirmed against Moonshot's own K3 quickstart docs:
-"configure reasoning effort with the top-level `reasoning_effort` request
-field...; do not reuse the K2.x thinking parameter" —
-<https://platform.kimi.ai/docs/guide/kimi-k3-quickstart>). `kimi-k2.7-code`
-instead takes a boolean `thinking.type` switch (`"enabled"`/`"disabled"`)
-nested inside `extra_body` — the same field name/shape DeepSeek's own
-`thinking.type` toggle uses — since it is not a standard Chat Completions
-parameter (confirmed against
-<https://platform.kimi.ai/docs/guide/use-kimi-k2-thinking-model>); fixed at
-`"enabled"` (always-on), same "one fixed reasoning setting per model, not per
-kodo tier" posture as every other vendor's table here.
-`kodo/llms/kimi/_kimi.py`'s `_reasoning_kwargs_for` dispatches on the exact
-model id between the two shapes, falling back to the boolean-toggle shape for
-any unregistered/future model id.
+*The catalog is fetched.* `KimiCatalogSource.fetch` reads `GET /v1/models`
+(doc/CLOUD_CATALOG.md §3). The endpoint returns every model in one page
+today — it has no `has_more` and ignores `limit`/`after` — but the fetch
+follows `has_more` with `after=<last id>` so paging cannot truncate it. The
+filter is mechanical: a listed model is kept exactly when its
+`modalities.output` contains `"text"` and `supports_reasoning` is `true`
+(Kōdo always runs Kimi with thinking on). Kimi lists no previews, dated
+snapshots or aliases, so no id pattern is involved. The API facts kept are
+the id, `context_length` (else `limit.context`) as the context window, and —
+when `reasoning_efforts.support` is `true` — `reasoning_efforts.valid_efforts`
+and `.default_effort` as the model's thinking tiers and default. `created`
+is dropped: the endpoint stamps every model with the time of the call. On
+2026-12-13 the list held five models, all passing the filter: `kimi-k3.1-pro`
+and `kimi-k3` (tiers `low`/`high`/`max`, default `max`, 1,048,576-token
+context) and `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k2.6` (no
+effort tiers, 262,144-token context). `kimi-k3.1-pro-highspeed` is documented
+and priced but was absent from that key's list; it appears when the list
+returns it.
 
-**Kimi has no `thought_signature`-style tool-call replay requirement.**
-Gemini's thinking models reject a replayed tool call missing its exact
-per-call signature (HTTP 400, see above); no equivalent hard requirement was
-found in Moonshot's docs. `kodo/llms/kimi/_convert.py` therefore drops a
-persisted `thinking` block outright on replay, same as OpenAI/Meta/Google/
-Alibaba all do for their own shapes (DeepSeek, by contrast, needs it back as
-`reasoning_content`, see above), flagged in that module's
-docstring as an assumption to revisit if a stricter requirement turns up
-later.
+*Deprecation comes from a table.* The API has no deprecation field — a
+deprecated model looks exactly like a current one until it disappears (a
+retired id's `GET /v1/models/<id>` is a 404). `_catalog_table.DEPRECATED_MODELS`
+copies the vendor's "Deprecated Models" table
+(<https://platform.kimi.ai/docs/models>): the three K2 models ("No longer
+available to newly registered users … Deprecation expected in late December
+2026") and every already-retired id (`kimi-k2.5`, `moonshot-v1-*`,
+`kimi-k2-*-preview`, `kimi-k2-thinking*`, `kimi-latest`,
+`kimi-thinking-preview`). A listed model in it is returned with
+`deprecated=True`, and `enrich` applies it to a cached model too, so a
+retirement takes effect without a re-fetch. Pickers therefore show K3.1 Pro
+and K3 (D1); a stored K2 pick keeps working.
+
+*Kōdo tables hold only what the API lacks* (`_catalog_table.py`, each table
+cited to the vendor page it came from, 2026-12-13): display names and
+descriptions (`NAMES`, `DESCRIPTIONS`; `kimi-k2.7-code-highspeed` has no
+documented name and keeps its id), Kōdo's blurbs (`RECOMMENDATIONS`), the
+K3-series output ceiling of 1,048,576 (`MAX_OUTPUT_TOKENS`, from the
+quickstarts; shown, never sent), display order (`DISPLAY_ORDER`, the price
+list's order; unranked ids follow, deprecated ones last), and prices.
+`enrich` fills only empty fields — no table value overrides an API value.
+
+Prices (`PRICES`, <https://platform.kimi.ai/docs/pricing/chat>, USD per
+million tokens, input / output / cache write / cache read): `kimi-k3.1-pro`
+2.00 / 10.00 / 2.00 / 0.20; `kimi-k3.1-pro-highspeed` 4.00 / 20.00 / 4.00 /
+0.20; `kimi-k3` 3.00 / 15.00 / 3.00 / 0.30; `kimi-k2.7-code` 0.95 / 4.00 / 0 /
+0.19; `kimi-k2.7-code-highspeed` 1.90 / 8.00 / 0 / 0.38; `kimi-k2.6` 0.95 /
+4.00 / 0 / 0.16. The cache-write price is the "5m writes" column — Kōdo sends
+no `prompt_cache_options`, so every write gets the default 5-minute TTL; the
+K2 models bill no writes. There are no long-context tiers. `table_pricing`
+matches the **exact** id: Kimi's ids extend one another (`kimi-k3` →
+`kimi-k3.1-pro` → `kimi-k3.1-pro-highspeed`), so a prefix rule would bill an
+unknown successor at an older model's rate. The K2 rows also price those ids
+in old session logs once they retire.
+
+*Tier defaults* (`TIER_PREFERENCES`, D2): `kimi-k3.1-pro` first for every
+tier — it is the most capable model and the cheapest current one — then
+`kimi-k3` before `kimi-k3.1-pro-highspeed` on `low`/`medium` (cheaper) and the
+other way round on `high`/`max` (more capable). The K2 models are not
+listed: they are deprecated, and closed to keys registered after 2026-11-01.
+
+*Request shape* comes from each model's catalog entry (doc/CLOUD_CATALOG.md
+§7). A model with thinking tiers gets the session tier, clamped to them, as
+the **top-level** `reasoning_effort` keyword on `chat.completions.create`
+(<https://platform.kimi.ai/docs/api/models-overview>: "Configure its
+reasoning effort with the top-level reasoning_effort request field"). A
+model without tiers (the K2 models) takes no effort parameter; it gets
+`extra_body={"thinking": {"type": "enabled"}}`. A model absent from the
+catalog gets `reasoning_effort` with the tier unclamped. No
+`max_completion_tokens` is sent (the documented default, 131072, applies),
+nor temperature/top_p/n/penalties (fixed by the K3 series). Verified live on
+2026-12-13 with 16-token streamed calls: `kimi-k3.1-pro` with
+`reasoning_effort: "low"` and `kimi-k3` with `"high"` were accepted, as was
+`kimi-k2.7-code` with the `thinking` switch.
+
+*Usage* (D5): Chat Completions `usage.prompt_tokens` is the whole prompt;
+`prompt_tokens_details.cached_tokens` and
+`prompt_tokens_details.cache_write_tokens` are parts of it ("cache reads,
+cache writes, and the uncached remainder are mutually exclusive and sum to
+total input tokens" — <https://platform.kimi.ai/docs/guide/context-caching>).
+`Usage.input_tokens` is the remainder (never below 0), `cache_write_tokens`
+the written part. The live calls showed the K3 series reporting
+`cache_write_tokens` (omitting `cached_tokens` when 0) and the K2 models
+reporting `cached_tokens` both in the details and as a top-level
+`usage.cached_tokens`, which the plugin reads when the details lack it.
+
+Like Google/Alibaba/DeepSeek, Kimi is built against Chat Completions, so
+`kimi/_convert.py`/`_kimi.py` are adapted from DeepSeek's; streamed
+reasoning arrives on `delta.reasoning_content`, `cache_breakpoints` is
+ignored (the context cache is automatic and prefix-based), and
+`kimi/_retry.py` wires the shared `_provider_retry` core with the `openai.*`
+exception classes.
+
+**Open: reasoning replay.** `kodo/llms/kimi/_convert.py` drops a persisted
+`thinking` block on replay. Moonshot's docs now require the opposite for the
+K3 series: "Return the complete assistant message unchanged in multi-turn
+conversations and tool calls"
+(<https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart>) and "pass
+the complete assistant message returned by the API back in messages ,
+including reasoning_content"
+(<https://platform.kimi.ai/docs/api/models-overview>). Not yet changed.
 
 ### 3a. OpenRouter — a fetched catalog, not a compiled-in tuple
 
@@ -2598,7 +2636,7 @@ payload unconditionally rather than derived from an installed-model registry.
 | `google` | `google_thinking_level` | minimal, low, medium, high, xhigh | `medium` | Chat Completions `reasoning_effort` (Google maps it onto Gemini's thinking levels; `xhigh` on Gemini 4 Neon/Hydrogen only, `minimal` not on Gemini 4 or 3.8 Flash) |
 | `alibaba` | `alibaba_reasoning_effort` | low, medium, high, xhigh | `high` | `extra_body.reasoning_effort`, alongside the always-on `enable_thinking`; models without documented values get none |
 | `deepseek` | `deepseek_reasoning_effort` | low, high, max | `high` | top-level `reasoning_effort`, alongside `extra_body.thinking.type`, clamped to each model's API-listed `effort.supported_levels`; omitted for a model that lists none |
-| `kimi` | `kimi_reasoning_effort` | low, high, max | `max` | top-level `reasoning_effort` (K3 only) |
+| `kimi` | `kimi_reasoning_effort` | low, high, max | `max` | top-level `reasoning_effort` for models whose API entry reports `reasoning_efforts` (the K3 series); `extra_body.thinking.type: "enabled"` for the rest — see §3 |
 | `openrouter` | `openrouter_reasoning_effort` | low, medium, high, max | `medium` | `reasoning.effort`, clamped per model to its `supported_efforts` — see §3a |
 | `bedrock` | `bedrock_effort` | low, medium, high, xhigh, max | `high` | `additionalModelRequestFields.output_config.effort` + `thinking.type: "adaptive"`, **Claude models only** — see §3b |
 
@@ -2638,13 +2676,13 @@ Four rules explain every entry in that table:
    into whichever of the two Claude request shapes the model's
    `thinking_mode` hint names (and sizes `max_tokens` to match, since
    `budget_tokens` must stay below it and a truncated turn trips the
-   watchdog), `KimiPlugin` sends no tier to `kimi-k2.7-code`, whose catalog
-   `thinking_tiers` are empty, `MusePlugin` clamps `max` to `xhigh` on Muse
-   Spark 1.2/1.1 and on `muse-spark-1.3-contributor`, `QwenPlugin` sends no
-   tier to the Qwen models whose `reasoning_effort` values Alibaba does not
-   document (and sends the rest every tier as is, leaving it to Alibaba's
-   documented mapping: Qwen4 runs `medium` as `high`, Qwen3.8 runs `high` as
-   `xhigh`), and `BedrockPlugin` sends the effort
+   watchdog), `KimiPlugin` sends no tier to a model whose catalog
+   `thinking_tiers` are empty (the deprecated K2 models), `MusePlugin` clamps
+   `max` to `xhigh` on Muse Spark 1.2/1.1 and on `muse-spark-1.3-contributor`,
+   `QwenPlugin` sends no tier to the Qwen models whose `reasoning_effort`
+   values Alibaba does not document (and sends the rest every tier as is,
+   leaving it to Alibaba's documented mapping: Qwen4 runs `medium` as `high`,
+   Qwen3.8 runs `high` as `xhigh`), and `BedrockPlugin` sends the effort
    only to the Claude families documented to accept one (Bedrock's
    per-model parameters are passthrough-validated, so a guess is a 400 rather
    than an ignored field — §3b). Where the difference is user-visible, the
