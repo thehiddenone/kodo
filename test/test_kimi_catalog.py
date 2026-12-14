@@ -388,9 +388,21 @@ async def test_the_vocabulary_is_the_union_of_the_models_tiers(
 class _Captured(Exception):
     """Raised in place of the SDK call, carrying its keyword arguments."""
 
+    __kwargs: dict[str, object]
+
     def __init__(self, kwargs: dict[str, object]) -> None:
+        """Carry *kwargs*, the keyword arguments the SDK call was made with.
+
+        Args:
+            kwargs (dict[str, object]): The captured keyword arguments.
+        """
         super().__init__("captured")
-        self.kwargs = kwargs
+        self.__kwargs = kwargs
+
+    @property
+    def kwargs(self) -> dict[str, object]:
+        """The keyword arguments the SDK call was made with."""
+        return self.__kwargs
 
 
 def _recorder(*args: object, **kwargs: object) -> object:
@@ -557,6 +569,22 @@ async def test_cached_and_written_tokens_are_billed_once(
         + 600_000 * rate.cache_read
     ) / 1_000_000
     assert info.pricing.cost(usage) == pytest.approx(expected)
+
+
+async def test_a_top_level_cache_read_count_is_used_when_the_details_lack_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The K2 models repeat the cache-read count as a top-level
+    # usage.cached_tokens; a usage carrying it only there must not bill those
+    # tokens again as uncached input.
+    fixture = "chat_stream_kimi-k2.7-code.json"
+    recorded = _recorded_usage(fixture)
+    read = cast(int, recorded["cached_tokens"])  # the recording's premise
+    assert read > 0
+    raw = {k: v for k, v in recorded.items() if k != "prompt_tokens_details"}
+    usage = await _turn_usage(tmp_path, monkeypatch, _recorded_model(fixture), raw)
+    assert usage.cache_read_tokens == read
+    assert usage.input_tokens == cast(int, raw["prompt_tokens"]) - read
 
 
 async def test_a_fully_cached_recorded_prompt_bills_no_uncached_input(

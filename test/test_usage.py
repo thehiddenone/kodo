@@ -433,7 +433,8 @@ def test_deepseek_cache_read_is_cheaper_than_input() -> None:
 
 # ---------------------------------------------------------------------------
 # Kimi vendor dispatch (kodo.llms._pricing routes by model-id prefix) --
-# kimi-k3 (high/max) vs. kimi-k2.7-code (low/medium).
+# priced by model id, whatever tier picks it (every tier's default lives in
+# kodo/llms/kimi/_catalog_table.py's TIER_PREFERENCES).
 # ---------------------------------------------------------------------------
 
 

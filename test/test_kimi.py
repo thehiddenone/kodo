@@ -4,14 +4,12 @@ Mirrors test_deepseek.py's shape (properties/cancel/stream_query-delegation
 sections, Chat-Completions-shaped ``__raw_stream`` fixtures) since Kimi is
 reached the same way Qwen/Gemini/DeepSeek are: ``client.chat.completions.create``,
 not ``client.responses.stream`` -- see kodo/llms/kimi/_kimi.py's module
-docstring. The one real difference from the DeepSeek tests: Kimi's models use
-two different reasoning-config mechanisms (a model with catalog thinking
-tiers, e.g. kimi-k3, takes a top-level ``reasoning_effort`` kwarg; one
-without, e.g. kimi-k2.7-code, takes an
-``extra_body={"thinking": {"type": "enabled"}}`` toggle), covered explicitly
-below; there is no per-tool-call signature capture/replay to test. The
-catalog-driven request shape and the D5 usage split against recorded
-responses are in test_kimi_catalog.py.
+docstring. There is no per-tool-call signature capture/replay to test. Kimi's
+two reasoning-config mechanisms (a model with catalog thinking tiers takes a
+top-level ``reasoning_effort`` kwarg; one without takes an
+``extra_body={"thinking": {"type": "enabled"}}`` toggle) are covered for every
+catalogued model in test_kimi_catalog.py, as is the D5 usage split against
+recorded responses.
 """
 
 from __future__ import annotations
@@ -242,58 +240,6 @@ def _usage(prompt_tokens: int, completion_tokens: int, cached_tokens: int | None
     else:
         usage.prompt_tokens_details = MagicMock(cached_tokens=cached_tokens)
     return usage
-
-
-@pytest.mark.asyncio
-async def test_kimi_raw_stream_k3_sends_top_level_reasoning_effort() -> None:
-    plugin = _make_plugin()
-    captured: dict[str, Any] = {}
-    _patch_client(
-        plugin,
-        [_make_chunk(content="hi", finish_reason="stop", usage=_usage(1, 1))],
-        captured_kwargs=captured,
-    )
-
-    async for _ in plugin._KimiPlugin__raw_stream(
-        cancel_event=_not_cancelled(),
-        model="kimi-k3",
-        system="sys",
-        messages=[],
-        tools=[],
-        cache_breakpoints=[],
-        thinking_level=None,
-    ):
-        pass
-
-    assert captured["reasoning_effort"] == "max"
-    assert "extra_body" not in captured
-    assert captured["model"] == "kimi-k3"
-
-
-@pytest.mark.asyncio
-async def test_kimi_raw_stream_code_model_sends_extra_body_thinking_toggle() -> None:
-    plugin = _make_plugin()
-    captured: dict[str, Any] = {}
-    _patch_client(
-        plugin,
-        [_make_chunk(content="hi", finish_reason="stop", usage=_usage(1, 1))],
-        captured_kwargs=captured,
-    )
-
-    async for _ in plugin._KimiPlugin__raw_stream(
-        cancel_event=_not_cancelled(),
-        model="kimi-k2.7-code",
-        system="sys",
-        messages=[],
-        tools=[],
-        cache_breakpoints=[],
-        thinking_level=None,
-    ):
-        pass
-
-    assert captured["extra_body"] == {"thinking": {"type": "enabled"}}
-    assert "reasoning_effort" not in captured
-    assert captured["model"] == "kimi-k2.7-code"
 
 
 @pytest.mark.asyncio
