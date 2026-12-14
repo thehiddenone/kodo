@@ -490,3 +490,17 @@ def test_clock_is_used_when_now_is_omitted(tmp_path: Path) -> None:
     vendor = CATALOG_VENDORS[0]
     CloudCatalogStore(tmp_path).write(vendor, _fetched(vendor), time.time())
     assert not is_cloud_catalog_stale(vendor, tmp_path)
+
+
+def test_an_unusable_cache_is_reported_once_per_rewrite(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    vendor = CATALOG_VENDORS[0]
+    path = CloudCatalogStore(tmp_path).path(vendor)
+    path.parent.mkdir(parents=True)
+    path.write_text("{broken", encoding="utf-8")
+    store = CloudCatalogStore(tmp_path)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            store.read(vendor)
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1

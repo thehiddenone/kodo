@@ -407,4 +407,9 @@ behavior unless the design said otherwise.
   `cloud.models.refresh` it sends right after `hello`, only when `hello.ack`'s
   `cloud_registry` lists the run's vendor; it validates no model id (as
   before). kodo-harbor refreshes inside `BenchModel.resolve` on the host's
-  `~/.kodo` before checking the id; `list-models` does not refresh.
+  `~/.kodo` before checking the id; `list-models` does not refresh, and the
+  server's benchmark sessions (`harbor.run`) pass `refresh_catalog=False`,
+  since their environment may hold a placeholder instead of the key (the key
+  is still in VS Code) and the server keeps its catalogs fresh itself.
+* An unusable cache file (corrupt, wrong schema or vendor) is logged once per
+  rewrite, not on every lookup.

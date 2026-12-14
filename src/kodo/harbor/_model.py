@@ -122,7 +122,14 @@ class BenchModel:
         self.__default_thinking_tier = default_thinking_tier
 
     @classmethod
-    def resolve(cls, text: str, env: Mapping[str, str], kodo_dir: Path) -> BenchModel:
+    def resolve(
+        cls,
+        text: str,
+        env: Mapping[str, str],
+        kodo_dir: Path,
+        *,
+        refresh_catalog: bool = True,
+    ) -> BenchModel:
         """Parse and check ``--model``.
 
         Args:
@@ -130,6 +137,10 @@ class BenchModel:
             env (Mapping[str, str]): The host environment (credentials).
             kodo_dir (Path): The host's ``~/.kodo`` (the local registry and
                 the cloud catalogs).
+            refresh_catalog (bool): Refresh a cloud-catalog vendor's catalog
+                with *env*'s key before checking the id. ``False`` when *env*
+                may hold a placeholder instead of a real key (the server's
+                benchmark sessions, whose catalogs the server keeps fresh).
 
         Returns:
             BenchModel: The model.
@@ -155,7 +166,8 @@ class BenchModel:
                 local_thinking_tiers(base_llm),
                 local_thinking_default_tier(base_llm) if base_llm else "",
             )
-        _refresh_catalog(vendor, env, kodo_dir)
+        if refresh_catalog:
+            _refresh_catalog(vendor, env, kodo_dir)
         catalog = get_cloud_registry(kodo_dir)
         known = sorted({*catalog, *_RUNTIME_CATALOG_VENDORS})
         if vendor not in known:

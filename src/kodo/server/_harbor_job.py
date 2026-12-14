@@ -237,7 +237,9 @@ class HarborRequest:
             names = vendor_credential_env_names(spec.vendor)
             if names and not any(checked_env.get(name, "").strip() for name in names):
                 checked_env[names[0]] = _KEY_PLACEHOLDER
-        model = BenchModel.resolve(self.__model, checked_env, kodo_dir)
+        # The key may be a placeholder (it is still in VS Code), so no refresh:
+        # the server keeps its catalogs fresh itself (doc/CLOUD_CATALOG.md §8).
+        model = BenchModel.resolve(self.__model, checked_env, kodo_dir, refresh_catalog=False)
         if self.__thinking_level is not None:
             model.check_thinking_level(self.__thinking_level)
         SuiteCatalog.for_user().find(self.__suite)

@@ -82,7 +82,7 @@ class CloudCatalogStore:
     """The per-vendor catalog files under one ``~/.kodo`` directory."""
 
     __kodo_dir: Path
-    __cache_memo: ClassVar[dict[Path, tuple[_FileStamp, CloudCatalog]]] = {}
+    __cache_memo: ClassVar[dict[Path, tuple[_FileStamp, CloudCatalog | None]]] = {}
     __snapshot_memo: ClassVar[dict[str, CloudCatalog]] = {}
 
     def __init__(self, kodo_dir: Path) -> None:
@@ -119,10 +119,13 @@ class CloudCatalogStore:
         if stamp is not None:
             memo = self.__cache_memo.get(path)
             if memo is not None and memo[0] == stamp:
-                return memo[1]
-            cached = self.__parse_file(path, vendor)
-            if cached is not None:
+                cached = memo[1]
+            else:
+                # An unusable file is remembered too, so it is reported once
+                # per rewrite rather than on every lookup.
+                cached = self.__parse_file(path, vendor)
                 self.__cache_memo[path] = (stamp, cached)
+            if cached is not None:
                 return cached
         return self.__snapshot(vendor)
 

@@ -72,3 +72,12 @@ def test_a_table_backed_vendor_is_not_refreshed(tmp_path: Path) -> None:
     known = CloudCatalogStore(tmp_path).read(vendor).visible[0].model_id
     BenchModel.resolve(f"{vendor}/{known}", _env(vendor), tmp_path)
     assert CloudCatalogStore(tmp_path).read(vendor).fetched_at is None
+
+
+def test_resolve_can_skip_the_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server's benchmark check passes a placeholder key and must not fetch with it."""
+    vendor = CATALOG_VENDORS[0]
+    keys = _live(vendor, monkeypatch)
+    known = CloudCatalogStore(tmp_path).read(vendor).visible[0].model_id
+    BenchModel.resolve(f"{vendor}/{known}", _env(vendor), tmp_path, refresh_catalog=False)
+    assert keys == []
