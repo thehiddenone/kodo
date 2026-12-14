@@ -1,0 +1,901 @@
+{
+ "code": null,
+ "message": null,
+ "success": true,
+ "output": {
+  "total": 11,
+  "page_no": 1,
+  "page_size": 11,
+  "models": [
+   {
+    "model": "qwen4-max",
+    "name": "Qwen4-Max",
+    "description": "Qwen4-Max is the next-generation flagship multimodal model in the Qwen family, combining text generation, image and video understanding, and deep reasoning. It is designed for coding, office productivity, frontend design, and complex agentic tasks. With support for web search, tool calling, and structured outputs, along with compatibility with the OpenAI and Anthropic APIs, it enables developers to build intelligent applications capable of multimodal understanding and task execution.",
+    "features": [
+     "cache",
+     "function-calling",
+     "prefix-completion",
+     "structured-outputs",
+     "web-search"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "input_token",
+        "price": "1.413",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input",
+        "time_band": "standard"
+       },
+       {
+        "type": "output_token",
+        "price": "4.24",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Output",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache",
+        "price": "0.071",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input(Implicit Cache)",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_creation_5m",
+        "price": "1.767",
+        "price_unit": "Per 1M tokens",
+        "price_name": "5-Minute Explicit Cache Creation",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_creation_1h",
+        "price": "2.827",
+        "price_unit": "Per 1M tokens",
+        "price_name": "1-Hour Explicit Cache Creation",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_read",
+        "price": "0.071",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Explicit Cache Read",
+        "time_band": "standard"
+       }
+      ],
+      "range_name": "Default"
+     }
+    ],
+    "provider": "qwen",
+    "capabilities": [
+     "TG",
+     "Reasoning",
+     "VU"
+    ],
+    "published_time": "2026-12-07 19:31:14",
+    "inference_metadata": {
+     "response_modality": [
+      "Text"
+     ],
+     "request_modality": [
+      "Text",
+      "Image",
+      "Video"
+     ]
+    },
+    "model_info": {
+     "context_window": 1000000,
+     "max_input_tokens": 991808,
+     "max_output_tokens": 131072,
+     "max_reasoning_tokens": 262144,
+     "reasoning_max_input_tokens": 983616,
+     "reasoning_max_output_tokens": 262144
+    },
+    "equivalent_snapshot": "",
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   },
+   {
+    "model": "qwen3.8-flash",
+    "name": "Qwen3.8-Flash",
+    "description": "Qwen3.8-Flash is the latest multimodal model from the Qwen family, combining powerful reasoning and generation with remarkable speed. It natively supports a million-token context window, allowing it to process lengthy documents, entire codebases, and complex conversations in a single pass. It shines in coding assistance, agentic workflows, and visual understanding — whether it's fixing code autonomously, operating desktop applications, or analyzing charts and long videos. Fully compatible with both OpenAI and Anthropic API protocols, it integrates seamlessly with popular developer tools like Claude Code and Codex, making it easy to build high-concurrency applications and intelligent workflows. With strong performance and highly competitive inference costs, Qwen3.8-Flash is an ideal choice for developers and businesses seeking the best of both worlds in AI applications.",
+    "features": [
+     "cache",
+     "function-calling",
+     "prefix-completion",
+     "structured-outputs"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "input_token",
+        "price": "0.113",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input",
+        "time_band": "standard"
+       },
+       {
+        "type": "output_token",
+        "price": "0.382",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Output",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache",
+        "price": "0.014",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input(Implicit Cache)",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_creation_5m",
+        "price": "0.177",
+        "price_unit": "Per 1M tokens",
+        "price_name": "5-Minute Explicit Cache Creation",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_read",
+        "price": "0.014",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Explicit Cache Read",
+        "time_band": "standard"
+       }
+      ],
+      "range_name": "Default"
+     }
+    ],
+    "provider": "qwen",
+    "capabilities": [
+     "TG",
+     "VU",
+     "Reasoning"
+    ],
+    "published_time": "2026-12-08 18:22:10",
+    "inference_metadata": {
+     "response_modality": [
+      "Text"
+     ],
+     "request_modality": [
+      "Image",
+      "Text",
+      "Video"
+     ]
+    },
+    "model_info": {
+     "context_window": 1000000,
+     "max_input_tokens": 991808,
+     "max_output_tokens": 131072,
+     "max_reasoning_tokens": 262144,
+     "reasoning_max_input_tokens": 983616,
+     "reasoning_max_output_tokens": 131072
+    },
+    "equivalent_snapshot": null,
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   },
+   {
+    "model": "qwen3.8-omni-flash",
+    "name": "Qwen3.8-Omni-Flash",
+    "description": "Qwen’s next-generation native omni-modal model supports context lengths of up to 1M tokens and natively accepts text, image, audio, and video inputs. Built on the Qwen3.8-Flash-Next architecture, it is designed for agentic capabilities in real-world productivity scenarios. In addition to coding, knowledge work, GUI interaction, and other agentic tasks, it delivers significant performance gains in workflows that require integrated processing of text, images, audio, and video, including video editing, music video creation, film and video production and narration, multimedia summarization, and audio-video dialogue. It supports two-channel and four-channel spatial audio understanding and is compatible with both the DashScope and OpenAI protocols. We recommend installing the companion Qwen-MM-Plugins to help agent frameworks access its native multimodal capabilities.",
+    "features": [
+     "cache",
+     "deep-thinking",
+     "function-calling",
+     "streaming-output",
+     "structured-outputs",
+     "web-search"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "omni_input_token",
+        "price": "0.113",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input",
+        "time_band": "standard"
+       },
+       {
+        "type": "omni_output_token",
+        "price": "0.382",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Output",
+        "time_band": "standard"
+       },
+       {
+        "type": "omni_input_token_cache",
+        "price": "0.014",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input(Implicit Cache)",
+        "time_band": "standard"
+       }
+      ],
+      "range_name": "Default"
+     }
+    ],
+    "provider": "qwen",
+    "capabilities": [
+     "Multimodal-Omni"
+    ],
+    "published_time": "2026-12-07 19:35:05",
+    "inference_metadata": {
+     "response_modality": [
+      "Text"
+     ],
+     "request_modality": [
+      "Text",
+      "Image",
+      "Audio",
+      "Video"
+     ]
+    },
+    "model_info": {
+     "context_window": 1000000,
+     "max_input_tokens": 991808,
+     "max_output_tokens": 131072,
+     "max_reasoning_tokens": 262144,
+     "reasoning_max_input_tokens": 983616,
+     "reasoning_max_output_tokens": 131072
+    },
+    "equivalent_snapshot": null,
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   },
+   {
+    "model": "qwen3.7-plus",
+    "name": "Qwen3.7-Plus",
+    "description": "Among the Qwen3.7 series, the cost-effective Plus model builds on its robust text capabilities while delivering a comprehensive upgrade to its vision‑language abilities, all while preserving its full‑stack agent‑level intelligence for coding, tool use, and productivity workflows. Its key distinguishing feature is multi‑modal interactive hybrid agent capabilities, enabling it to perceive real‑world scenes, read screens and interact with GUIs, generate code based on visual references, and perform end‑to‑end navigation within mobile apps.",
+    "features": [
+     "cache",
+     "function-calling",
+     "prefix-completion",
+     "web-search",
+     "structured-outputs"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "input_token",
+        "price": "0.276",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input",
+        "time_band": "standard"
+       },
+       {
+        "type": "output_token",
+        "price": "1.101",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Output",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache",
+        "price": "0.056",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input(Implicit Cache)",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_creation_5m",
+        "price": "0.344",
+        "price_unit": "Per 1M tokens",
+        "price_name": "5-Minute Explicit Cache Creation",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_read",
+        "price": "0.028",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Explicit Cache Read",
+        "time_band": "standard"
+       }
+      ],
+      "range_name": "Input<=256k"
+     },
+     {
+      "prices": [
+       {
+        "type": "input_token",
+        "price": "0.826",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input",
+        "time_band": "standard"
+       },
+       {
+        "type": "output_token",
+        "price": "3.301",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Output",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache",
+        "price": "0.166",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input(Implicit Cache)",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_creation_5m",
+        "price": "1.032",
+        "price_unit": "Per 1M tokens",
+        "price_name": "5-Minute Explicit Cache Creation",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_read",
+        "price": "0.083",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Explicit Cache Read",
+        "time_band": "standard"
+       }
+      ],
+      "range_name": "256k<Input<=1m"
+     }
+    ],
+    "provider": "qwen",
+    "capabilities": [
+     "TG",
+     "Reasoning",
+     "VU"
+    ],
+    "published_time": "2026-12-08 18:22:12",
+    "inference_metadata": {
+     "response_modality": [
+      "Text"
+     ],
+     "request_modality": [
+      "Image",
+      "Text",
+      "Video"
+     ]
+    },
+    "model_info": {
+     "context_window": 1000000,
+     "max_input_tokens": 991808,
+     "max_output_tokens": 131072,
+     "max_reasoning_tokens": 262144,
+     "reasoning_max_input_tokens": 983616,
+     "reasoning_max_output_tokens": 131072
+    },
+    "equivalent_snapshot": "qwen3.7-plus-2026-05-26",
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   },
+   {
+    "model": "qwen-image-3.0-pro",
+    "name": "Qwen-Image-3.0-Pro",
+    "description": "Rich content: Supports input of up to 4.5k tokens and dense information layout with images-within-images, enabling complex layouts like newspapers, storyboards, menus, and exam papers to be generated in a single pass.\n\nAuthentic detail: Supports precise rendering of text as small as 10px, and vividly reproduces fine details such as micro-expressions, pores, and individual strands of hair—approaching the quality of real photography.\n\nDeep knowledge: Supports native rendering of 12 languages and various fonts, realistic simulation of mainstream interfaces such as web pages, games, and live streams, fully incorporating external knowledge.\n\nQwen-Image-3.0-Pro isn't just pursuing \"good looks\"—it's pursuing \"usefulness\", making image generation a truly deployable productivity tool.",
+    "features": [
+     "negative-prompt",
+     "prompt-extend"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "qima_input_1k",
+        "price": "0.00275",
+        "price_unit": "Per image",
+        "price_name": "1K Image Input",
+        "time_band": "standard"
+       },
+       {
+        "type": "qima_input_2k",
+        "price": "0.00275",
+        "price_unit": "Per image",
+        "price_name": "2K Image Input",
+        "time_band": "standard"
+       },
+       {
+        "type": "qima_output_1k",
+        "price": "0.03438",
+        "price_unit": "Per image",
+        "price_name": "1K Image Output",
+        "time_band": "standard"
+       },
+       {
+        "type": "qima_output_2k",
+        "price": "0.068761",
+        "price_unit": "Per image",
+        "price_name": "2K Image Output",
+        "time_band": "standard"
+       }
+      ],
+      "range_name": "Default"
+     }
+    ],
+    "provider": "qwen",
+    "capabilities": [
+     "IG"
+    ],
+    "published_time": "2026-12-08 18:22:06",
+    "inference_metadata": {
+     "response_modality": [
+      "Image"
+     ],
+     "request_modality": [
+      "Image",
+      "Text"
+     ]
+    },
+    "model_info": {
+     "context_window": null,
+     "max_input_tokens": null,
+     "max_output_tokens": null,
+     "max_reasoning_tokens": null,
+     "reasoning_max_input_tokens": null,
+     "reasoning_max_output_tokens": null
+    },
+    "equivalent_snapshot": null,
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   },
+   {
+    "model": "qwen-image-3.0",
+    "name": "Qwen-Image-3.0",
+    "description": "Accurate Prompt Understanding: Supports up to 4.5k token inputs, accurately interpreting complex text-and-image prompts and generating dense layouts in one pass. Reliable Text Rendering: Delivers crisp 10px text across 12 languages and 20+ fonts, making infographics and interfaces ready to use. Efficient Batch Production: Scales everyday tasks like posters, web pages, and UI screens with better cost efficiency, keeping creative output sustainable. Qwen-Image-3.0 Standard is built not just for visual quality, but for smooth, reliable daily creation—turning image generation into sustainable content productivity.",
+    "features": [
+     "negative-prompt",
+     "prompt-extend"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "qima_input_1k",
+        "price": "0.00275",
+        "price_unit": "Per image",
+        "price_name": "1K Image Input",
+        "time_band": "standard"
+       },
+       {
+        "type": "qima_input_2k",
+        "price": "0.00275",
+        "price_unit": "Per image",
+        "price_name": "2K Image Input",
+        "time_band": "standard"
+       },
+       {
+        "type": "qima_output_1k",
+        "price": "0.024754",
+        "price_unit": "Per image",
+        "price_name": "1K Image Output",
+        "time_band": "standard"
+       },
+       {
+        "type": "qima_output_2k",
+        "price": "0.024754",
+        "price_unit": "Per image",
+        "price_name": "2K Image Output",
+        "time_band": "standard"
+       }
+      ],
+      "range_name": "Default"
+     }
+    ],
+    "provider": "qwen",
+    "capabilities": [
+     "IG"
+    ],
+    "published_time": "2026-12-07 18:17:08",
+    "inference_metadata": {
+     "response_modality": [
+      "Image"
+     ],
+     "request_modality": [
+      "Text",
+      "Image"
+     ]
+    },
+    "model_info": {
+     "context_window": null,
+     "max_input_tokens": null,
+     "max_output_tokens": null,
+     "max_reasoning_tokens": null,
+     "reasoning_max_input_tokens": null,
+     "reasoning_max_output_tokens": null
+    },
+    "equivalent_snapshot": null,
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   },
+   {
+    "model": "deepseek-v4.1-flash-1017",
+    "name": "DeepSeek-V4.1-Flash-1017",
+    "description": "DeepSeek-V4.1-Flash-1017 is the latest iteration of V4.1-Flash, trained with self-feedback-based reinforcement learning to deliver substantial gains over its predecessor across benchmarks such as Terminal-Bench 4.0, DeepSWE v1.1, and ProgramBench, while shortening task runtime and output length to reach a new performance–cost Pareto optimum across multiple harnesses. Its ability to build complete projects from scratch is further strengthened, enabling \"wish-based\" programming tasks such as game development and 3D modeling, while retaining the same 552B-parameter MoE, native multimodal visual understanding, 1M-token context window, and 384K-token maximum output.",
+    "features": [
+     "cache",
+     "function-calling",
+     "structured-outputs",
+     "web-search"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "input_token",
+        "price": "0.141",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input",
+        "time_band": "offpeak"
+       },
+       {
+        "type": "input_token",
+        "price": "0.283",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input",
+        "time_band": "peak"
+       },
+       {
+        "type": "output_token",
+        "price": "0.565",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Output",
+        "time_band": "offpeak"
+       },
+       {
+        "type": "output_token",
+        "price": "1.131",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Output",
+        "time_band": "peak"
+       },
+       {
+        "type": "input_token_cache",
+        "price": "0.003",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input(Implicit Cache)",
+        "time_band": "offpeak"
+       },
+       {
+        "type": "input_token_cache",
+        "price": "0.006",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input(Implicit Cache)",
+        "time_band": "peak"
+       }
+      ],
+      "range_name": "Default"
+     }
+    ],
+    "provider": "deepseek",
+    "capabilities": [
+     "TG",
+     "Reasoning",
+     "VU"
+    ],
+    "published_time": "2026-12-07 19:31:10",
+    "inference_metadata": {
+     "response_modality": [
+      "Text"
+     ],
+     "request_modality": [
+      "Text",
+      "Image"
+     ]
+    },
+    "model_info": {
+     "context_window": 1000000,
+     "max_input_tokens": 1000000,
+     "max_output_tokens": 393216,
+     "max_reasoning_tokens": 393216,
+     "reasoning_max_input_tokens": 1000000,
+     "reasoning_max_output_tokens": 393216
+    },
+    "equivalent_snapshot": null,
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   },
+   {
+    "model": "deepseek-v4-pro-0813",
+    "name": "DeepSeek-V4-Pro-0813",
+    "description": "A flagship Mixture-of-Experts (MoE) large language model with 1.6 trillion total parameters and 49 billion activated parameters. It natively supports context windows of up to 1 million tokens. Trained on extensive high-quality data, the model delivers strong performance in mathematical and logical reasoning, complex reasoning, professional code generation, and in-depth long-document analysis, and is suitable for demanding scenarios such as advanced scientific research, complex enterprise workflows, and sophisticated agentic applications.",
+    "features": [
+     "cache",
+     "function-calling",
+     "structured-outputs",
+     "web-search"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "input_token",
+        "price": "0.636",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input",
+        "time_band": "offpeak"
+       },
+       {
+        "type": "input_token",
+        "price": "1.272",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input",
+        "time_band": "peak"
+       },
+       {
+        "type": "output_token",
+        "price": "1.908",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Output",
+        "time_band": "offpeak"
+       },
+       {
+        "type": "output_token",
+        "price": "3.816",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Output",
+        "time_band": "peak"
+       },
+       {
+        "type": "input_token_cache",
+        "price": "0.064",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input(Implicit Cache)",
+        "time_band": "offpeak"
+       },
+       {
+        "type": "input_token_cache",
+        "price": "0.127",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input(Implicit Cache)",
+        "time_band": "peak"
+       }
+      ],
+      "range_name": "Default"
+     }
+    ],
+    "provider": "deepseek",
+    "capabilities": [
+     "TG",
+     "Reasoning"
+    ],
+    "published_time": "2026-12-08 18:22:08",
+    "inference_metadata": {
+     "response_modality": [
+      "Text"
+     ],
+     "request_modality": [
+      "Text"
+     ]
+    },
+    "model_info": {
+     "context_window": 1000000,
+     "max_input_tokens": 1000000,
+     "max_output_tokens": 393216,
+     "max_reasoning_tokens": 393216,
+     "reasoning_max_input_tokens": 1000000,
+     "reasoning_max_output_tokens": 393216
+    },
+    "equivalent_snapshot": null,
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   },
+   {
+    "model": "kimi-k3.1-pro",
+    "name": "Kimi-K3.1-Pro",
+    "description": "Kimi-K3.1-Pro is the first model in Moonshot AI's new K3.1 series and its most capable 3T-class open-weight model to date. It is a post-trained version of Kimi K3 with substantially larger post-training compute, featuring a 1-million-token context window and native visual understanding (text and image input, text output). Through large-scale joint reinforcement learning across hundreds of downstream domains, it delivers significant gains in coding, 3D creation, financial research, and other long-horizon agentic tasks: scoring 65.7% on Terminal-Bench 4.0, achieving a state-of-the-art 64.4 on OfficeQA Pro v2, and reducing claim-level hallucination rate from 23.4% (K3) to 8.3%. Its overall intelligence approaches leading closed-source frontier models.",
+    "features": [
+     "cache",
+     "function-calling",
+     "structured-outputs",
+     "web-search"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "input_token",
+        "price": "1.837",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input",
+        "time_band": "standard"
+       },
+       {
+        "type": "output_token",
+        "price": "9.611",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Output",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache",
+        "price": "0.184",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Input(Implicit Cache)",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_creation_5m",
+        "price": "1.837",
+        "price_unit": "Per 1M tokens",
+        "price_name": "5-Minute Explicit Cache Creation",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_creation_1h",
+        "price": "3.675",
+        "price_unit": "Per 1M tokens",
+        "price_name": "1-Hour Explicit Cache Creation",
+        "time_band": "standard"
+       },
+       {
+        "type": "input_token_cache_read",
+        "price": "0.184",
+        "price_unit": "Per 1M tokens",
+        "price_name": "Explicit Cache Read",
+        "time_band": "standard"
+       }
+      ],
+      "range_name": "Default"
+     }
+    ],
+    "provider": "moonshot-ai",
+    "capabilities": [
+     "Reasoning",
+     "VU",
+     "TG"
+    ],
+    "published_time": "2026-12-08 18:22:14",
+    "inference_metadata": {
+     "response_modality": [
+      "Text"
+     ],
+     "request_modality": [
+      "Text",
+      "Image"
+     ]
+    },
+    "model_info": {
+     "context_window": 1048576,
+     "max_input_tokens": 1048576,
+     "max_output_tokens": 1048576,
+     "max_reasoning_tokens": 1048576,
+     "reasoning_max_input_tokens": 1048576,
+     "reasoning_max_output_tokens": 1048576
+    },
+    "equivalent_snapshot": "",
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   },
+   {
+    "model": "wan3.0-video-prime",
+    "name": "Wan3.0-Video-Prime",
+    "description": "Wan3.0-Video-Prime is the high-speed video generation model of Wan3.0, with capabilities aligned to the standard version of Wan3.0-Video. It supports four-modal all-in-one reference and generates videos of up to 30 seconds, delivering an immersive audiovisual experience with significantly faster end-to-end generation.",
+    "features": [
+     "first-last-frame2v",
+     "omni-modal-r2v",
+     "prompt-extend",
+     "video-extension"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "video_ratio_480p",
+        "price": "0.0636",
+        "price_unit": "Per second",
+        "price_name": "Video Generation(480P)",
+        "time_band": "standard"
+       },
+       {
+        "type": "video_ratio_720p",
+        "price": "0.127199",
+        "price_unit": "Per second",
+        "price_name": "Video Generation(720P)",
+        "time_band": "standard"
+       },
+       {
+        "type": "video_ratio_1080p",
+        "price": "0.254399",
+        "price_unit": "Per second",
+        "price_name": "Video Generation(1080P)",
+        "time_band": "standard"
+       }
+      ],
+      "range_name": "Default"
+     }
+    ],
+    "provider": "wan",
+    "capabilities": [
+     "VG"
+    ],
+    "published_time": "2026-12-08 21:58:34",
+    "inference_metadata": {
+     "response_modality": [
+      "Video"
+     ],
+     "request_modality": [
+      "Audio",
+      "Image",
+      "Text",
+      "Video"
+     ]
+    },
+    "model_info": {
+     "context_window": null,
+     "max_input_tokens": null,
+     "max_output_tokens": null,
+     "max_reasoning_tokens": null,
+     "reasoning_max_input_tokens": null,
+     "reasoning_max_output_tokens": null
+    },
+    "equivalent_snapshot": null,
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   },
+   {
+    "model": "wan3.0-video",
+    "name": "Wan3.0-Video",
+    "description": "Wan3.0-Video is an all-in-one video generation model unified support for multiple creative capabilities, including reference, editing, replication, and driving. It generates videos up to 30 seconds with omni-modal reference, and can parse files, web pages and complex images. With production-grade character consistency and lifelike visuals and sound, it delivers an immersive audiovisual experience.",
+    "features": [
+     "first-last-frame2v",
+     "omni-modal-r2v",
+     "prompt-extend",
+     "video-extension"
+    ],
+    "prices": [
+     {
+      "prices": [
+       {
+        "type": "video_ratio_480p",
+        "price": "0.041256",
+        "price_unit": "Per second",
+        "price_name": "Video Generation(480P)",
+        "time_band": "standard"
+       },
+       {
+        "type": "video_ratio_720p",
+        "price": "0.082513",
+        "price_unit": "Per second",
+        "price_name": "Video Generation(720P)",
+        "time_band": "standard"
+       },
+       {
+        "type": "video_ratio_1080p",
+        "price": "0.165025",
+        "price_unit": "Per second",
+        "price_name": "Video Generation(1080P)",
+        "time_band": "standard"
+       }
+      ],
+      "range_name": "Default"
+     }
+    ],
+    "provider": "wan",
+    "capabilities": [
+     "VG"
+    ],
+    "published_time": "2026-12-07 18:17:06",
+    "inference_metadata": {
+     "response_modality": [
+      "Video"
+     ],
+     "request_modality": [
+      "Audio",
+      "Image",
+      "Text",
+      "Video"
+     ]
+    },
+    "model_info": {
+     "context_window": null,
+     "max_input_tokens": null,
+     "max_output_tokens": null,
+     "max_reasoning_tokens": null,
+     "reasoning_max_input_tokens": null,
+     "reasoning_max_output_tokens": null
+    },
+    "equivalent_snapshot": null,
+    "inference_provider": "alibaba-cloud-modelstudio",
+    "inference_offline_info": null
+   }
+  ]
+ }
+}

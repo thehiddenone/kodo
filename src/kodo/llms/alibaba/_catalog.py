@@ -1,14 +1,29 @@
 """The Alibaba model catalog source (doc/CLOUD_CATALOG.md §3).
 
 :meth:`AlibabaCatalogSource.fetch` asks Alibaba Cloud Model Studio which models
-exist, with two requests on the international host:
+exist, with these requests on the international (Singapore) host:
 
-* ``GET /api/v1/models`` (Model Studio ListModels), paged by ``page_no`` until
-  ``output.total`` records are read or a page comes back empty. Each record carries the model's id,
-  name, description, provider, ``capabilities``, ``features``, output
-  modality, ``model_info`` limits, ``prices`` and ``inference_offline_info``.
 * ``GET /compatible-mode/v1/models``, the OpenAI-compatible list the plugin's
-  endpoint serves (paged by ``after`` while ``has_more``). It gives ``created``.
+  endpoint serves to this key (paged by the opaque ``last_id`` cursor, sent
+  back as ``after``, while ``has_more``). It gives ``created``.
+* ``GET /api/v1/models`` (Model Studio ListModels) once per Singapore
+  deployment scope, ``service_site=international`` and
+  ``service_site=global``, each paged by ``page_no`` until ``output.total``
+  records are read or a page comes back empty. Each record carries the
+  model's id, name, description, provider, ``capabilities``, ``features``,
+  output modality, ``model_info`` limits, ``prices`` and
+  ``inference_offline_info``.
+
+**Deployment scope.** A Singapore workspace runs in one of two scopes,
+International or Global, and a model offered in both has a different price in
+each (qwen4-max: International 1.5/4.5, Global 1.413/4.24). ListModels without
+``service_site`` mixes them: the Global row for a model the Global scope
+offers, else the International one. So Kōdo asks for each scope and uses one
+list whole: the Global list when every id the key's compatible-mode list
+shares with the International list is also in the Global list (the key's
+workspace offers nothing International-only), else the International list.
+A key from an International workspace is served 93 International-only
+models (2026-12-13), so it gets International prices throughout.
 
 **Filter rule.** A ListModels record is kept when all of these hold:
 
@@ -19,15 +34,19 @@ exist, with two requests on the international host:
 3. ``"function-calling"`` is in ``features``: Kōdo's agents need tools.
 4. ``inference_metadata.response_modality == ["Text"]``: no audio output.
 5. Its id is in the compatible-mode list, so the plugin's endpoint serves it.
-6. It is not a variant of another kept id: an id of the form
-   ``<kept id>-<MMDD>``, ``<kept id>-<YYYY-MM-DD>`` or ``<kept id>-preview`` is
-   dropped, because the alias it pins or previews is listed too. No API field
-   marks a snapshot (``equivalent_snapshot`` points alias -> snapshot for some
-   aliases only), so this one rule reads the id. A snapshot or preview whose
-   alias is gone stays.
 
-A kept record with a non-empty ``inference_offline_info`` (the vendor's
-"estimated deprecation time") is returned with ``deprecated=True`` (doc D1).
+A kept record is returned with ``deprecated=True`` (doc D1: hidden from
+pickers, still resolvable by id and priced) when either holds:
+
+* its ``inference_offline_info`` is non-empty (the vendor's "estimated
+  deprecation time");
+* it is a variant of another kept id: an id of the form ``<kept id>-<MMDD>``,
+  ``<kept id>-<YYYY-MM-DD>`` or ``<kept id>-preview``, which pins or previews
+  an alias that is listed too, so a picker would show it twice. No API field
+  marks a snapshot (``equivalent_snapshot`` points alias -> snapshot for some
+  aliases only), so this one rule reads the id. A snapshot or preview whose
+  alias is gone stays visible.
+
 Kōdo does not filter on ``"Reasoning"`` in ``capabilities``: the thinking-only
 qwen3.8-2.4t-a95b lacks it.
 
@@ -81,6 +100,11 @@ _DEFAULT_HOST = "https://dashscope-intl.aliyuncs.com"
 
 _NATIVE_LIST_PATH = "/api/v1/models"
 _COMPATIBLE_LIST_PATH = "/compatible-mode/v1/models"
+#: ListModels' ``service_site`` values of the two Singapore deployment scopes.
+_INTERNATIONAL = "international"
+_GLOBAL = "global"
+#: ListModels' largest accepted ``page_size`` (500 is rejected with
+#: "page_size exceeds the length limit").
 _PAGE_SIZE = 100
 #: Upper bound on pages per list, so a server that never ends paging fails
 #: the fetch instead of looping.
@@ -95,10 +119,12 @@ _VARIANT_SUFFIX = re.compile(r"-(?:\d{4}|\d{4}-\d{2}-\d{2}|preview)$")
 _TOKEN_UNIT = "Per 1M tokens"
 #: ``time_band`` values of a flat (not time-of-day) price.
 _FLAT_BANDS = (None, "standard")
-#: ``range_name`` lower bound: ``"32k<Input<=256k"`` -> 32k. ``k`` is 1024,
-#: as in the API's own ``model_info`` (a "256K" model has a 262144 window).
+#: ``range_name`` lower bound: ``"32k<Input<=256k"`` -> 32,000. The vendor's
+#: pricing page: "In billing ranges, K indicates 1,000 and M indicates
+#: 1,000,000."
+# source: https://www.alibabacloud.com/help/en/model-studio/model-pricing, 2026-12-13
 _RANGE_LOWER_BOUND = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kKmM]?)\s*<")
-_RANGE_UNITS = {"": 1, "k": 1024, "m": 1024 * 1024}
+_RANGE_UNITS = {"": 1, "k": 1_000, "m": 1_000_000}
 
 
 class AlibabaCatalogSource(CloudCatalogSource):
@@ -151,15 +177,19 @@ class AlibabaCatalogSource(CloudCatalogSource):
         """
         headers = {"Authorization": f"Bearer {api_key}"}
         created = await self.__compatible_models(session, headers)
+        international = await self.__native_models(session, headers, _INTERNATIONAL)
+        global_scope = await self.__native_models(session, headers, _GLOBAL)
+        records = (
+            global_scope
+            if _global_workspace(created, international, global_scope)
+            else international
+        )
         kept = {
-            cast(str, record["model"]): record
-            for record in await self.__native_models(session, headers)
-            if _drivable(record, created)
+            cast(str, record["model"]): record for record in records if _drivable(record, created)
         }
         models = [
-            _model_info(record, created[model_id])
+            _model_info(record, created[model_id], variant=_is_variant(model_id, kept))
             for model_id, record in kept.items()
-            if not _is_variant(model_id, kept)
         ]
         return sorted(models, key=_display_key)
 
@@ -194,7 +224,7 @@ class AlibabaCatalogSource(CloudCatalogSource):
         return price_by_prefix(model_id, PRICES)
 
     async def __native_models(
-        self, session: aiohttp.ClientSession, headers: Mapping[str, str]
+        self, session: aiohttp.ClientSession, headers: Mapping[str, str], service_site: str
     ) -> list[dict[str, object]]:
         records: list[dict[str, object]] = []
         seen = 0
@@ -203,7 +233,11 @@ class AlibabaCatalogSource(CloudCatalogSource):
                 session,
                 self.__host + _NATIVE_LIST_PATH,
                 headers,
-                {"page_no": str(page_no), "page_size": str(_PAGE_SIZE)},
+                {
+                    "page_no": str(page_no),
+                    "page_size": str(_PAGE_SIZE),
+                    "service_site": service_site,
+                },
             )
             output = _object(body.get("output"), "output")
             total = output.get("total")
@@ -268,7 +302,7 @@ def _strings(raw: object) -> list[str]:
 
 
 def _drivable(record: Mapping[str, object], callable_ids: Mapping[str, int]) -> bool:
-    """Rules 1-5 of the module's filter rule."""
+    """The module's filter rule."""
     metadata = record.get("inference_metadata")
     modality = (
         _strings(cast(dict[str, object], metadata).get("response_modality"))
@@ -284,8 +318,19 @@ def _drivable(record: Mapping[str, object], callable_ids: Mapping[str, int]) -> 
     )
 
 
+def _global_workspace(
+    callable_ids: Mapping[str, int],
+    international: list[dict[str, object]],
+    global_scope: list[dict[str, object]],
+) -> bool:
+    """Whether the key's workspace runs in the Global scope (module docstring)."""
+    global_ids = {record["model"] for record in global_scope}
+    served = {record["model"] for record in international} & callable_ids.keys()
+    return bool(served) and served <= global_ids
+
+
 def _is_variant(model_id: str, kept: Mapping[str, object]) -> bool:
-    """Rule 6: a dated snapshot or preview of another kept id."""
+    """A dated snapshot or preview of another kept id."""
     match = _VARIANT_SUFFIX.search(model_id)
     return match is not None and model_id[: match.start()] in kept
 
@@ -294,7 +339,7 @@ def _positive_int(raw: object) -> int:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
 
 
-def _model_info(record: Mapping[str, object], created: int) -> CloudModelInfo:
+def _model_info(record: Mapping[str, object], created: int, *, variant: bool) -> CloudModelInfo:
     model_id = cast(str, record["model"])
     raw_info = record.get("model_info")
     limits = cast(dict[str, object], raw_info) if isinstance(raw_info, dict) else {}
@@ -316,7 +361,7 @@ def _model_info(record: Mapping[str, object], created: int) -> CloudModelInfo:
         ),
         pricing=_pricing(record.get("prices")),
         created=created,
-        deprecated=bool(record.get("inference_offline_info")),
+        deprecated=variant or bool(record.get("inference_offline_info")),
     )
 
 

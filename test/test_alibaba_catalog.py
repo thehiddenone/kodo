@@ -4,9 +4,13 @@ Every test runs against Model Studio responses recorded on 2026-12-13 and
 stored, trimmed to 33 ListModels records and stripped of request ids, under
 ``test/fixtures/alibaba/``:
 
-* ``list_models.json``: ``GET /api/v1/models`` (one document; the local test
-  server pages it by ``page_no``/``page_size``).
-* ``compatible_models.json``: ``GET /compatible-mode/v1/models``.
+* ``list_models.json``: ``GET /api/v1/models?service_site=international``
+  (one document; the local test server pages it by ``page_no``/``page_size``).
+* ``list_models_global.json``: ``GET /api/v1/models?service_site=global``,
+  whole (11 records).
+* ``compatible_models.json``: ``GET /compatible-mode/v1/models`` for a key
+  from an International workspace (one document; the local test server can
+  page it by an opaque cursor, as Model Studio does).
 * ``chat_usage_cache_hit.json``: the ``usage`` of a streamed chat completion
   whose prompt hit the implicit cache.
 
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,7 +51,8 @@ _VENDOR = "alibaba"
 _TIERS = ("low", "medium", "high", "max")
 
 #: What the filter keeps from the recorded lists: visible models in display
-#: order, then the models with a scheduled retirement.
+#: order, then the hidden ones: models with a scheduled retirement, and dated
+#: snapshots and previews of a kept alias.
 _EXPECTED_VISIBLE = (
     "qwen4-max",
     "qwen3.7-plus",
@@ -70,6 +76,11 @@ _EXPECTED_DEPRECATED = frozenset(
         "qwen3.5-122b-a10b",
         "qwen3.5-35b-a3b",
         "qwen3.5-27b",
+        "qwen3.5-plus-2026-02-15",
+        "qwen3.8-max-0902",
+        "qwen3.7-max-2026-05-20",
+        "qwen3.7-max-preview",
+        "qwen3.7-flash-2026-07-15",
     }
 )
 
@@ -92,11 +103,16 @@ class _ModelStudio:
     """What the local Model Studio serves, and what it was asked."""
 
     native: dict[str, object] = field(default_factory=lambda: _load("list_models.json"))
+    global_scope: dict[str, object] = field(
+        default_factory=lambda: _load("list_models_global.json")
+    )
     compatible: dict[str, object] = field(default_factory=lambda: _load("compatible_models.json"))
     max_page_size: int = 100
+    compatible_page_size: int | None = None
     status: int = 200
     verbatim: dict[str, object] | None = None
-    native_pages: list[int] = field(default_factory=list)
+    native_pages: list[tuple[str, int]] = field(default_factory=list)
+    compatible_cursors: list[str] = field(default_factory=list)
     authorizations: list[str] = field(default_factory=list)
 
 
@@ -110,21 +126,41 @@ async def studio() -> AsyncIterator[tuple[_ModelStudio, AlibabaCatalogSource]]:
             return web.json_response({"code": "InvalidApiKey"}, status=served.status)
         if served.verbatim is not None:
             return web.json_response(served.verbatim)
+        site = request.query.get("service_site", "")
+        scopes = {"international": served.native, "global": served.global_scope}
+        if site not in scopes:
+            # Without service_site Model Studio mixes the two scopes' prices.
+            return web.json_response({"code": "test: service_site required"}, status=400)
         page_no = int(request.query["page_no"])
         size = min(int(request.query["page_size"]), served.max_page_size)
-        served.native_pages.append(page_no)
-        records = _records(served.native)
-        output = cast(dict[str, object], served.native["output"])
+        served.native_pages.append((site, page_no))
+        records = _records(scopes[site])
+        output = cast(dict[str, object], scopes[site]["output"])
         page = records[(page_no - 1) * size : page_no * size]
         body = {
-            **served.native,
+            **scopes[site],
             "output": {**output, "page_no": page_no, "page_size": size, "models": page},
         }
         return web.json_response(body)
 
     async def compatible(request: web.Request) -> web.Response:
         served.authorizations.append(request.headers.get("Authorization", ""))
-        return web.json_response(served.compatible)
+        size = served.compatible_page_size
+        if size is None:
+            return web.json_response(served.compatible)
+        # Model Studio's cursor is opaque ("model-id-19"), not a model id.
+        cursor = request.query.get("after", "model-id--1")
+        served.compatible_cursors.append(cursor)
+        start = int(cursor.removeprefix("model-id-")) + 1
+        data = cast(list[object], served.compatible["data"])
+        more = start + size < len(data)
+        body = {
+            **served.compatible,
+            "data": data[start : start + size],
+            "has_more": more,
+            "last_id": f"model-id-{start + size - 1}" if more else None,
+        }
+        return web.json_response(body)
 
     app = web.Application()
     app.router.add_get("/api/v1/models", native)
@@ -162,13 +198,21 @@ async def test_fetch_keeps_the_drivable_qwen_models_flagship_first(
     assert [m.model_id for m in models][: len(visible)] == list(visible)
 
 
-async def test_fetch_marks_exactly_the_models_with_a_retirement_date_deprecated(
+def _variant_of(model_id: str, ids: set[str]) -> bool:
+    match = re.search(r"-(?:\d{4}|\d{4}-\d{2}-\d{2}|preview)$", model_id)
+    return match is not None and model_id[: match.start()] in ids
+
+
+async def test_fetch_hides_retiring_models_and_variants_of_a_kept_alias(
     studio: tuple[_ModelStudio, AlibabaCatalogSource],
 ) -> None:
     served, source = studio
-    for model in await _fetch(source):
+    models = await _fetch(source)
+    ids = {m.model_id for m in models}
+    for model in models:
         record = _record(served.native, model.model_id)
-        assert model.deprecated is bool(record["inference_offline_info"]), model.model_id
+        expected = bool(record["inference_offline_info"]) or _variant_of(model.model_id, ids)
+        assert model.deprecated is expected, model.model_id
 
 
 async def test_every_fetched_model_meets_the_filter_rule(
@@ -188,27 +232,33 @@ async def test_every_fetched_model_meets_the_filter_rule(
         assert model.model_id in compatible_ids
 
 
-async def test_dated_snapshots_and_previews_of_a_listed_alias_are_dropped(
-    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+async def test_dated_snapshots_and_previews_of_a_listed_alias_stay_resolvable(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource], tmp_path: Path
 ) -> None:
     served, source = studio
-    fetched = {m.model_id for m in await _fetch(source)}
+    view = await _fetched_view(source, tmp_path)
+    visible = {m.model_id for m in view.models()}
     variants = {
-        r["model"]
+        cast(str, r["model"])
         for r in _records(served.native)
         if r["provider"] == "qwen"
-        and any(cast(str, r["model"]).startswith(f"{alias}-") for alias in fetched)
+        and _variant_of(cast(str, r["model"]), visible)
         and "function-calling" in cast(list[str], r["features"])
     }
     assert variants, "the fixture must hold at least one snapshot or preview"
-    assert not variants & fetched
+    assert not variants & visible
+    for model_id in variants:
+        model = view.get(model_id)
+        assert model is not None, model_id
+        assert model.deprecated
+        assert model.pricing is not None, model_id
 
 
 async def test_a_snapshot_whose_alias_is_gone_is_kept(
     studio: tuple[_ModelStudio, AlibabaCatalogSource],
 ) -> None:
     served, source = studio
-    fetched = {m.model_id for m in await _fetch(source)}
+    fetched = {m.model_id for m in await _fetch(source) if not m.deprecated}
     alias = next(
         a
         for a in sorted(fetched)
@@ -222,7 +272,7 @@ async def test_a_snapshot_whose_alias_is_gone_is_kept(
     output = cast(dict[str, object], served.native["output"])
     output["models"] = [r for r in _records(served.native) if r["model"] != alias]
     output["total"] = len(_records(served.native))
-    refetched = {m.model_id for m in await _fetch(source)}
+    refetched = {m.model_id for m in await _fetch(source) if not m.deprecated}
     assert alias not in refetched
     assert snapshots & refetched
 
@@ -258,9 +308,23 @@ async def test_fetch_reads_every_page(
     served.max_page_size = 4
     served.native_pages.clear()
     paged = [m.model_id for m in await _fetch(source)]
-    total = len(_records(served.native))
     assert paged == whole
-    assert served.native_pages == list(range(1, -(-total // 4) + 1))
+    for site, document in (("international", served.native), ("global", served.global_scope)):
+        pages = [n for s, n in served.native_pages if s == site]
+        assert pages == list(range(1, -(-len(_records(document)) // 4) + 1)), site
+
+
+async def test_fetch_follows_the_compatible_lists_opaque_cursor(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    whole = [m.model_id for m in await _fetch(source)]
+    served.compatible_page_size = 20
+    paged = [m.model_id for m in await _fetch(source)]
+    ids = {cast(dict[str, object], e)["id"] for e in cast(list[object], served.compatible["data"])}
+    assert paged == whole
+    assert len(served.compatible_cursors) == -(-len(ids) // 20)
+    assert not set(served.compatible_cursors) & ids
 
 
 async def test_fetch_sends_the_key_as_a_bearer_token(
@@ -358,6 +422,64 @@ async def test_a_long_prompt_is_billed_at_its_range_price(
             assert model.pricing.cost(above) == pytest.approx(
                 (above.input_tokens * high.input + 1000 * high.output) / 1e6
             )
+
+
+def _base_input_price(record: Mapping[str, object]) -> float:
+    ranges = cast(list[dict[str, object]], record["prices"])
+    prices = cast(list[dict[str, object]], ranges[0]["prices"])
+    return float(cast(str, next(p["price"] for p in prices if p["type"] == "input_token")))
+
+
+async def test_an_international_workspace_pays_international_prices(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    both = {cast(str, r["model"]) for r in _records(served.global_scope)}
+    models = {m.model_id: m for m in await _fetch(source)}
+    differ = [
+        model_id
+        for model_id in both & models.keys()
+        if _base_input_price(_record(served.native, model_id))
+        != _base_input_price(_record(served.global_scope, model_id))
+    ]
+    assert differ, "the fixture must hold a model the two scopes price differently"
+    for model_id in differ:
+        pricing = models[model_id].pricing
+        assert pricing is not None
+        assert pricing.base.input == _base_input_price(_record(served.native, model_id))
+
+
+async def test_a_global_workspace_pays_global_prices(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    global_ids = {cast(str, r["model"]) for r in _records(served.global_scope)}
+    data = cast(list[dict[str, object]], served.compatible["data"])
+    served.compatible["data"] = [e for e in data if e["id"] in global_ids]
+    models = await _fetch(source)
+    assert models
+    for model in models:
+        assert model.model_id in global_ids
+        assert model.pricing is not None
+        expected = _base_input_price(_record(served.global_scope, model.model_id))
+        assert model.pricing.base.input == expected, model.model_id
+
+
+async def test_price_ranges_count_k_as_a_thousand_tokens(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    units = {"k": 1_000, "m": 1_000_000}
+    checked = 0
+    for model in await _fetch(source):
+        ranges = cast(list[dict[str, object]], _record(served.native, model.model_id)["prices"])
+        assert model.pricing is not None
+        for tier, price_range in zip(model.pricing.tiers[1:], ranges[1:], strict=True):
+            bound = re.match(r"(\d+)([km])<", cast(str, price_range["range_name"]))
+            assert bound is not None, price_range["range_name"]
+            assert tier.above_input_tokens == int(bound.group(1)) * units[bound.group(2)]
+            checked += 1
+    assert checked, "the fixture must hold a model priced by input length"
 
 
 async def test_an_unreadable_price_list_leaves_the_model_unpriced(

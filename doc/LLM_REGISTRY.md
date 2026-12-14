@@ -505,28 +505,42 @@ that would still 400, since no signature can be fabricated after the fact).
 
 Today's Alibaba entry (`kodo/llms/alibaba/`, plugin class `QwenPlugin`) is
 **fetched from Alibaba Cloud Model Studio's own API**
-(`kodo/llms/alibaba/_catalog.py`, doc/CLOUD_CATALOG.md). A refresh makes two
-calls on `https://dashscope-intl.aliyuncs.com` with the user's DashScope key as
-a Bearer token: Model Studio ListModels (`GET /api/v1/models`, paged by
-`page_no` until `output.total` records are read;
-<https://www.alibabacloud.com/help/en/model-studio/list-models>) and the
-OpenAI-compatible list the plugin's endpoint serves
-(`GET /compatible-mode/v1/models`). A ListModels record is kept when its
+(`kodo/llms/alibaba/_catalog.py`, doc/CLOUD_CATALOG.md). A refresh calls
+`https://dashscope-intl.aliyuncs.com` with the user's DashScope key as a
+Bearer token: the OpenAI-compatible list the plugin's endpoint serves to that
+key (`GET /compatible-mode/v1/models`, paged by its opaque `last_id` cursor
+sent back as `after`), and Model Studio ListModels (`GET /api/v1/models`,
+paged by `page_no` until `output.total` records are read;
+<https://www.alibabacloud.com/help/en/model-studio/list-models>) once per
+Singapore deployment scope, `service_site=international` and
+`service_site=global`. A Singapore workspace runs in one of those two scopes,
+and a model offered in both is priced differently in each (qwen4-max:
+International 1.5/4.5, Global 1.413/4.24). ListModels without `service_site`
+mixes them (the Global row where a model has one), so Kōdo uses one scope's
+list whole: the Global list when every id the key's compatible-mode list
+shares with the International list is also in the Global list, else the
+International list. A key from an International workspace is served 93
+International-only models, so it gets International prices throughout. A
+ListModels record is kept when its
 `provider` is `qwen`, `capabilities` has `TG`, `features` has
 `function-calling`, `inference_metadata.response_modality` is exactly
 `["Text"]`, and the compatible-mode list has its id. Third-party models Model
 Studio hosts (DeepSeek, GLM, Kimi, …) are left out: they take other
 `reasoning_effort` scales, and Kōdo drives DeepSeek and Kimi through their
-own vendors. An id of the form `<kept id>-<MMDD>`, `<kept id>-<YYYY-MM-DD>` or
-`<kept id>-preview` is dropped as a snapshot or preview of a listed alias (no
-API field marks snapshots, so this one rule reads the id); one whose alias is
-gone stays. A record with a non-empty `inference_offline_info` (the vendor's
-"estimated deprecation time") is kept with `deprecated: true`, so pickers hide
-it and stored picks of it keep working. On 2026-12-13 that gives 13 visible
+own vendors. A kept record gets `deprecated: true`, so pickers hide it while
+stored picks of it keep working and it stays priced, when its
+`inference_offline_info` (the vendor's "estimated deprecation time") is
+non-empty, or when its id has the form `<kept id>-<MMDD>`,
+`<kept id>-<YYYY-MM-DD>` or `<kept id>-preview`: a snapshot or preview of a
+listed alias, which a picker would otherwise show twice (no API field marks
+snapshots, so this one rule reads the id; one whose alias is gone stays
+visible). On 2026-12-13 that gives 13 visible
 models (`qwen4-max`, `qwen3.7-plus`, `qwen3.8-flash`, `qwen3.8-max`,
 `qwen3.8-2.4t-a95b`, `qwen4-35b-a3b`, `qwen3.8-27b`, `qwen3.7-max`,
 `qwen3.7-flash`, `qwen3.6-plus`, `qwen3.6-flash`, `qwen3.6-35b-a3b`,
-`qwen3.6-27b`) and six deprecated Qwen3.5 models. Kōdo's former
+`qwen3.6-27b`) and 18 hidden ones: six Qwen3.5 models with a retirement
+date and 12 dated snapshots or previews (e.g. `qwen3.8-max-0902`,
+`qwen3.7-max-2026-06-08`, `qwen3.7-max-preview`). Kōdo's former
 `qwen3.8-plus` no longer exists on Model Studio.
 
 From the API come each model's name and description, its context window
@@ -535,8 +549,9 @@ thinking) and output ceiling (`reasoning_max_output_tokens`), its creation
 time (from the compatible-mode list) and its prices. ListModels returns
 prices as strings per input-length range (`range_name` `Default`,
 `Input<=256k`, `32k<Input<=256k`, `256k<Input<=1m`, …); each range becomes a
-`CloudPriceTier` above its lower bound (`k` = 1024, as in the API's own
-`model_info`). Only flat `"Per 1M tokens"` entries count: `input_token`,
+`CloudPriceTier` above its lower bound (`k` = 1,000 and `m` = 1,000,000: "In
+billing ranges, K indicates 1,000 and M indicates 1,000,000",
+<https://www.alibabacloud.com/help/en/model-studio/model-pricing>). Only flat `"Per 1M tokens"` entries count: `input_token`,
 `output_token`, and `input_token_cache` (the implicit-cache hit) as
 cache-read, falling back to the input price where a model lists no
 implicit-cache price. `cache_write` is `0.0`, since Kōdo never creates
