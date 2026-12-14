@@ -1,154 +1,192 @@
-"""Kōdo tables for Alibaba models — the facts its API does not provide.
+"""Kōdo tables for Alibaba models: the facts Model Studio's API does not provide.
 
-Every table carries a ``# source: <URL>, <YYYY-MM-DD>`` comment covering all of
-its rows (a row from another source carries its own). Where no vendor page
-exists — Kōdo's own blurbs and tier preferences, or a fact whose page was
-never recorded — the comment names that origin instead of a URL.
-Until the alibaba catalog branch lands a live fetch, :data:`MODELS` also
-stands in for the API's model list (the
-table-backed :meth:`~._catalog.AlibabaCatalogSource.fetch` returns it unchanged).
+The model list, names, descriptions, context windows, output ceilings,
+deprecation and prices all come from the API (:mod:`._catalog`). What is left
+for these tables, and why:
+
+* :data:`DISPLAY_ORDER`: flagship rank. The API has no ordering field.
+* :data:`RECOMMENDATIONS`: "when to pick this" blurbs. The API has none.
+* :data:`THINKING_FAMILY` and :data:`MODEL_THINKING`: which
+  ``reasoning_effort`` values each model takes and its default. The API's
+  ``capabilities`` says only *whether* a model reasons (``"Reasoning"``).
+* :data:`PRICES`: prices for ids the API no longer lists (retired models in old
+  session logs). An id the API lists is priced from the API.
+* :data:`TIER_PREFERENCES`: the default model per effort tier (doc D2), which is
+  Kōdo policy.
+
+Every table carries a ``# source: <URL>, <YYYY-MM-DD>`` comment. A row from
+another source carries its own comment.
 """
 
 from __future__ import annotations
 
-from kodo.llms.cloud_catalog import (
-    CloudModelInfo,
-    CloudPricing,
-    CloudThinkingFamily,
-    HintValue,
-    table_price,
-)
+from kodo.llms.cloud_catalog import CloudPricing, CloudThinkingFamily, table_price
 
 __all__ = [
     "DISPLAY_NAME",
-    "MODELS",
+    "DISPLAY_ORDER",
     "MODEL_PREFIX",
+    "MODEL_THINKING",
     "PRICES",
     "RECOMMENDATIONS",
     "THINKING_FAMILY",
     "TIER_PREFERENCES",
     "VENDOR",
-    "hints_for",
+    "thinking_default_for",
     "thinking_tiers_for",
 ]
 
 VENDOR = "alibaba"
 DISPLAY_NAME = "Alibaba"
 
-#: The prefix every model id of this vendor starts with — picks :data:`PRICES`
+#: The prefix every model id of this vendor starts with. It picks :data:`PRICES`
 #: for an id that is in no catalog (e.g. a retired model in an old session log).
 MODEL_PREFIX = "qwen"
 
-# Stand-in for the API's model list: id, display name, description, context
-# window. Qwen3.8 generation: three SKUs against Kōdo's four effort tiers --
-# qwen3.8-plus covers medium/high, qwen3.8-flash low, qwen3.8-max max.
-# Listed flagship-first.
-# source: https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope,
-# 2026-08-16
-MODELS: tuple[CloudModelInfo, ...] = (
-    CloudModelInfo(
-        vendor=VENDOR,
-        model_id="qwen3.8-max",
-        name="Qwen3.8 Max",
-        description="Alibaba Qwen3.8 Max",
-        context_window=1_000_000,
-    ),
-    CloudModelInfo(
-        vendor=VENDOR,
-        model_id="qwen3.8-plus",
-        name="Qwen3.8 Plus",
-        description="Alibaba Qwen3.8 Plus",
-        context_window=1_000_000,
-    ),
-    CloudModelInfo(
-        vendor=VENDOR,
-        model_id="qwen3.8-flash",
-        name="Qwen3.8 Flash",
-        description="Alibaba Qwen3.8 Flash",
-        context_window=1_000_000,
-    ),
+#: Picker order, flagship first. The first three are Model Studio's own
+#: text-generation lineup, in the order its models page lists them: qwen4-max
+#: "Complex reasoning and coding", qwen3.7-plus "Balanced performance, speed,
+#: and cost", qwen3.8-flash "Fast and cost-effective". The rest follow by
+#: generation, larger before smaller. A fetched model missing here comes after
+#: every listed one, newest first.
+# source: https://www.alibabacloud.com/help/en/model-studio/models, 2026-12-13
+DISPLAY_ORDER: tuple[str, ...] = (
+    "qwen4-max",
+    "qwen3.7-plus",
+    "qwen3.8-flash",
+    "qwen3.8-max",
+    "qwen3.8-2.4t-a95b",
+    "qwen4-35b-a3b",
+    "qwen3.8-27b",
+    "qwen3.7-max",
+    "qwen3.7-flash",
+    "qwen3.6-plus",
+    "qwen3.6-flash",
+    "qwen3.6-35b-a3b",
+    "qwen3.6-27b",
 )
 
-#: "When to pick this" blurb per model — no vendor API provides one.
-# source: Kōdo's own wording (formerly kodo.llms._cloud_registry), 2026-08-16
+#: "When to pick this" blurb per model. No vendor API provides one. The
+#: wording is Kōdo's own, built on each model's role on the vendor's models
+#: page (the three-card lineup) and its API price relative to its siblings.
+# source: https://www.alibabacloud.com/help/en/model-studio/models, 2026-12-13
 RECOMMENDATIONS: dict[str, str] = {
-    "qwen3.8-max": (
-        "For the most demanding work -- deep reasoning, gnarly debugging, big architectural calls."
+    "qwen4-max": (
+        "Qwen's flagship for the most demanding work: deep reasoning, gnarly debugging, "
+        "big architectural calls."
     ),
-    "qwen3.8-plus": (
-        "The daily driver -- balances capability and cost for most everyday coding tasks."
+    "qwen3.7-plus": (
+        "The daily driver: balances capability and cost for most everyday coding tasks."
     ),
-    "qwen3.8-flash": "Quick and cheap -- ideal for simple, high-volume subagent tasks.",
+    "qwen3.8-flash": "Quick and cheap: ideal for simple, high-volume subagent tasks.",
+    "qwen3.8-max": "The previous flagship. Pick it when Qwen4-Max is unavailable.",
+    "qwen3.7-max": "An older flagship. Pick it only when the newer Max models are unavailable.",
+    "qwen3.7-flash": "An older Flash model, cheaper still on short prompts.",
+    "qwen3.6-plus": "An older Plus model. Pick it when Qwen3.7-Plus is unavailable.",
+    "qwen3.6-flash": "An older Flash model. Pick it when the newer Flash models are unavailable.",
 }
 
-# DashScope's `reasoning_effort`, passed in `extra_body` alongside the
-# `enable_thinking` switch. Only three levels, with a hole where `high` would
-# be: Qwen3.8 documents `low`/`medium`/`xhigh`, default `xhigh`. DashScope
-# rejects `reasoning_effort` and `thinking_budget` sent together -- Kōdo only
-# ever sends the former.
-# source: https://www.alibabacloud.com/help/en/model-studio/deep-thinking, 2026-08-16
+#: DashScope's ``reasoning_effort``, sent in ``extra_body`` next to the
+#: ``enable_thinking`` switch. The vocabulary is the ordered union of the tiers
+#: the drivable models take (:data:`MODEL_THINKING`). Each tier names a distinct
+#: level on at least one model: Qwen3.8 runs low/medium/xhigh, Qwen4 runs
+#: low/high/xhigh. ``minimal`` and ``max`` are also valid values on every
+#: documented model, but they are aliases (``minimal`` -> ``low``, ``max`` ->
+#: ``xhigh``), so Kōdo does not offer them. The session default is the
+#: flagship's documented default: qwen4-max "Default value:
+#: `reasoning_effort=high`". On Qwen3.8 models ``high`` runs as ``xhigh``, their
+#: own default, so the default changes nothing for them. DashScope rejects
+#: ``reasoning_effort`` and ``thinking_budget`` sent together; Kōdo only ever
+#: sends the former.
+# source: https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions,
+# 2026-12-13
 THINKING_FAMILY = CloudThinkingFamily(
     family="alibaba_reasoning_effort",
-    tiers=("low", "medium", "xhigh"),
-    default="xhigh",
+    tiers=("low", "medium", "high", "xhigh"),
+    default="high",
 )
+
+_ALL_TIERS = THINKING_FAMILY.tiers
+
+#: The ``reasoning_effort`` tiers each model takes, and its own default. Only
+#: models the vendor documents values for are listed. On each, every tier of
+#: the vocabulary is a valid value, and the vendor maps it to the model's own
+#: level: Qwen4 runs ``medium`` as ``high``, and Qwen3.8 runs ``high`` as
+#: ``xhigh``. Kōdo sends the tier as is and lets the vendor map it. A model
+#: missing here (Qwen3.7, qwen3.6-plus, the Qwen3.6/3.5 open-weight models:
+#: the docs give no ``reasoning_effort`` values for them) gets no
+#: ``reasoning_effort`` at all, so it thinks at its own default depth.
+# source: https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions,
+# 2026-12-13 ("`qwen4-max` and `qwen4-35b-a3b` Default value: `reasoning_effort=high`";
+# "`qwen3.8-max`, `qwen3.8-max-0902`, `qwen3.8-flash`, `qwen3.8-2.4t-a95b`, `qwen3.8-27b`,
+# `qwen3.6-flash`: the default value is `xhigh`")
+MODEL_THINKING: dict[str, tuple[tuple[str, ...], str]] = {
+    "qwen4-max": (_ALL_TIERS, "high"),
+    "qwen4-35b-a3b": (_ALL_TIERS, "high"),
+    "qwen3.8-max": (_ALL_TIERS, "xhigh"),
+    "qwen3.8-max-0902": (_ALL_TIERS, "xhigh"),
+    "qwen3.8-flash": (_ALL_TIERS, "xhigh"),
+    "qwen3.8-2.4t-a95b": (_ALL_TIERS, "xhigh"),
+    "qwen3.8-27b": (_ALL_TIERS, "xhigh"),
+    "qwen3.6-flash": (_ALL_TIERS, "xhigh"),
+}
 
 # (input, output, cache_write, cache_read) USD per million tokens, keyed by
-# model-id prefix; first match wins. Hand-picked from eesel.ai, technode.global,
-# datacamp.com, apidog.com and secondtalent.com (Model Studio's own pricing page
-# was not reachable). cache_write is always 0.0 (context cache has no write
-# charge); qwen3.8-max's cache_read is the one concrete figure found, the
-# other two apply the same ~20% ratio.
-# source: eesel.ai, technode.global, datacamp.com, apidog.com, secondtalent.com, 2026-08-16
-# source (cache_write): https://www.alibabacloud.com/help/en/model-studio/context-cache, 2026-08-16
+# model-id prefix; first match wins. Used only for an id with no API price,
+# which in practice means an id the API no longer lists: Kōdo shipped these
+# three as its Alibaba models, so old session logs name them. cache_write is
+# 0.0 because Kōdo uses only the implicit cache, which bills no creation;
+# cache_read is the implicit-cache ("Input (cache hit)") price.
 PRICES: tuple[tuple[str, CloudPricing], ...] = (
+    # source: https://www.alibabacloud.com/help/en/model-studio/qwen3-8-max, 2026-12-13
+    # ("Deployment scope: International", the row the API returns)
     ("qwen3.8-max", table_price(2.0, 6.0, 0.0, 0.25)),
+    # Retired: absent from both model lists and from every vendor page on
+    # 2026-12-13, so this row cannot be re-checked. Kept as it was so old
+    # session logs keep their cost.
+    # source: eesel.ai, technode.global, datacamp.com, apidog.com, secondtalent.com, 2026-08-16
     ("qwen3.8-plus", table_price(0.4, 1.2, 0.0, 0.08)),
-    ("qwen3.8-flash", table_price(0.05, 0.4, 0.0, 0.01)),
+    # source: https://www.alibabacloud.com/help/en/model-studio/qwen3-8-flash, 2026-12-13
+    # ("Deployment scope: International / Global", the row the API returns)
+    ("qwen3.8-flash", table_price(0.113, 0.382, 0.0, 0.014)),
 )
 
-#: Default model per effort tier, most preferred first (doc/CLOUD_CATALOG.md D2).
-# source: kodo.server._config's former models.cloud.alibaba defaults (Kōdo table), 2026-08-19
+#: Default model per effort tier, most preferred first (doc/CLOUD_CATALOG.md
+#: D2). The first choice of each tier is the vendor's lineup model for that
+#: role (low: Flash, medium/high: Plus, max: the flagship). Older models of
+#: the same role follow as fallbacks.
+# source: https://www.alibabacloud.com/help/en/model-studio/models, 2026-12-13 (Kōdo policy
+# over the vendor's lineup)
 TIER_PREFERENCES: dict[str, tuple[str, ...]] = {
-    "low": ("qwen3.8-flash",),
-    "medium": ("qwen3.8-plus",),
-    "high": ("qwen3.8-plus",),
-    "max": ("qwen3.8-max",),
+    "low": ("qwen3.8-flash", "qwen3.7-flash", "qwen3.6-flash"),
+    "medium": ("qwen3.7-plus", "qwen3.6-plus"),
+    "high": ("qwen3.7-plus", "qwen3.6-plus"),
+    "max": ("qwen4-max", "qwen3.8-max", "qwen3.7-max"),
 }
-
-#: DashScope's `enable_thinking` switch per model. Every model here is one of
-#: Qwen's "hybrid" models (thinking-enabled by default from Qwen3.5 on); Kōdo
-#: passes the flag explicitly rather than relying on the default.
-# source: https://www.alibabacloud.com/help/en/model-studio/deep-thinking, 2026-08-16
-ENABLE_THINKING: dict[str, bool] = {
-    "qwen3.8-max": True,
-    "qwen3.8-plus": True,
-    "qwen3.8-flash": True,
-}
-
-
-def hints_for(model_id: str) -> dict[str, HintValue]:
-    """The ``hints`` the Qwen plugin reads for *model_id*.
-
-    Args:
-        model_id (str): The model id.
-
-    Returns:
-        dict[str, HintValue]: ``enable_thinking`` for a model in the table, else ``{}``.
-    """
-    if model_id not in ENABLE_THINKING:
-        return {}
-    return {"enable_thinking": ENABLE_THINKING[model_id]}
 
 
 def thinking_tiers_for(model_id: str) -> tuple[str, ...]:
-    """The thinking tiers *model_id* accepts: the whole vocabulary on every model.
+    """The ``reasoning_effort`` tiers *model_id* takes.
 
     Args:
         model_id (str): The model id.
 
     Returns:
-        tuple[str, ...]: Tier slugs, lowest first.
+        tuple[str, ...]: Tier slugs, lowest first; ``()`` when the vendor
+        documents none for the model.
     """
-    del model_id
-    return THINKING_FAMILY.tiers
+    entry = MODEL_THINKING.get(model_id)
+    return entry[0] if entry is not None else ()
+
+
+def thinking_default_for(model_id: str) -> str:
+    """*model_id*'s own default ``reasoning_effort`` tier.
+
+    Args:
+        model_id (str): The model id.
+
+    Returns:
+        str: The tier, or ``""`` when the vendor documents none for the model.
+    """
+    entry = MODEL_THINKING.get(model_id)
+    return entry[1] if entry is not None else ""

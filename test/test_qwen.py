@@ -36,6 +36,9 @@ from kodo.llms.alibaba._qwen import (
 )
 
 _CATALOG = CloudCatalogView("alibaba", Path("/nonexistent-kodo-dir"))
+#: A model id no catalog lists: the plugin sends it the vendor's request shape
+#: with the session tier unclamped (doc/CLOUD_CATALOG.md §7).
+_UNLISTED = "qwen-not-in-the-catalog"
 
 
 # ---------------------------------------------------------------------------
@@ -75,9 +78,8 @@ def test_qwen_plugin_supported_models() -> None:
     plugin = QwenPlugin(api_key="test-key-123", catalog=_CATALOG)
     models = plugin.supported_models
     assert isinstance(models, list)
-    assert "qwen3.8-max" in models
-    assert "qwen3.8-plus" in models
-    assert "qwen3.8-flash" in models
+    assert models == [m.model_id for m in _CATALOG.models()]
+    assert models
 
 
 # ---------------------------------------------------------------------------
@@ -131,7 +133,7 @@ async def test_qwen_stream_query_yields_from_inner() -> None:
     events = []
     async for event in plugin.stream_query(
         stream_id="s1",
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="You are helpful.",
         messages=[],
         tools=[],
@@ -142,7 +144,7 @@ async def test_qwen_stream_query_yields_from_inner() -> None:
 
     assert len(events) == 1
     assert captured_args["stream_id"] == "s1"
-    assert captured_args["model"] == "qwen3.8-plus"
+    assert captured_args["model"] == _UNLISTED
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +256,7 @@ async def test_qwen_raw_stream_sends_enable_thinking_via_extra_body() -> None:
 
     async for _ in plugin._QwenPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],
@@ -265,9 +267,9 @@ async def test_qwen_raw_stream_sends_enable_thinking_via_extra_body() -> None:
 
     assert captured["extra_body"] == {
         "enable_thinking": True,
-        "reasoning_effort": _CATALOG.request_tier("qwen3.8-plus", None),
+        "reasoning_effort": _CATALOG.request_tier(_UNLISTED, None),
     }
-    assert captured["model"] == "qwen3.8-plus"
+    assert captured["model"] == _UNLISTED
 
 
 @pytest.mark.asyncio
@@ -284,7 +286,7 @@ async def test_qwen_raw_stream_sends_session_thinking_tier_as_reasoning_effort()
 
     async for _ in plugin._QwenPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],
@@ -311,7 +313,7 @@ async def test_qwen_raw_stream_token_deltas() -> None:
     events = []
     async for event in plugin._QwenPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],
@@ -341,7 +343,7 @@ async def test_qwen_raw_stream_reasoning_content_passthrough() -> None:
     events = []
     async for event in plugin._QwenPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],
@@ -375,7 +377,7 @@ async def test_qwen_raw_stream_tool_calls() -> None:
     events = []
     async for event in plugin._QwenPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],
@@ -419,7 +421,7 @@ async def test_qwen_raw_stream_tool_call_malformed_json() -> None:
     events = []
     async for event in plugin._QwenPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],
@@ -454,7 +456,7 @@ async def test_qwen_raw_stream_cancel_stops_stream() -> None:
     events = []
     async for event in plugin._QwenPlugin__raw_stream(
         cancel_event=cancel_event,
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],
@@ -479,7 +481,7 @@ async def test_qwen_raw_stream_usage_includes_cache_read_tokens() -> None:
     events = []
     async for event in plugin._QwenPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],
@@ -494,7 +496,7 @@ async def test_qwen_raw_stream_usage_includes_cache_read_tokens() -> None:
     assert usage.output_tokens == 50
     assert usage.cache_write_tokens == 0
     assert usage.cache_read_tokens == 20
-    assert usage.model == "qwen3.8-plus"
+    assert usage.model == _UNLISTED
 
 
 @pytest.mark.asyncio
@@ -509,7 +511,7 @@ async def test_qwen_raw_stream_usage_missing_cache_details_defaults_to_zero() ->
     events = []
     async for event in plugin._QwenPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],
@@ -530,7 +532,7 @@ async def test_qwen_raw_stream_stop_reason_max_tokens() -> None:
     events = []
     async for event in plugin._QwenPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],
@@ -551,7 +553,7 @@ async def test_qwen_raw_stream_no_tool_call_is_end_turn() -> None:
     events = []
     async for event in plugin._QwenPlugin__raw_stream(
         cancel_event=_not_cancelled(),
-        model="qwen3.8-plus",
+        model=_UNLISTED,
         system="sys",
         messages=[],
         tools=[],

@@ -1,0 +1,554 @@
+"""Alibaba's live catalog source, its Kōdo tables and the plugin's request shape.
+
+Every test runs against Model Studio responses recorded on 2026-12-13 and
+stored, trimmed to 33 ListModels records and stripped of request ids, under
+``test/fixtures/alibaba/``:
+
+* ``list_models.json``: ``GET /api/v1/models`` (one document; the local test
+  server pages it by ``page_no``/``page_size``).
+* ``compatible_models.json``: ``GET /compatible-mode/v1/models``.
+
+No test touches the network: a local aiohttp server plays Model Studio.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import cast
+
+import aiohttp
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from openai.resources.chat.completions import AsyncCompletions
+
+from kodo.llms import (
+    CloudCatalogView,
+    CloudModelInfo,
+    Message,
+    Usage,
+    get_cloud_tier_default,
+)
+from kodo.llms.alibaba import CATALOG_SOURCE, AlibabaCatalogSource, QwenPlugin
+from kodo.llms.cloud_catalog import CloudCatalogStore
+
+_FIXTURES = Path(__file__).parent / "fixtures" / "alibaba"
+_KEY = "test-alibaba-key"
+_VENDOR = "alibaba"
+_TIERS = ("low", "medium", "high", "max")
+
+#: What the filter keeps from the recorded lists: visible models in display
+#: order, then the models with a scheduled retirement.
+_EXPECTED_VISIBLE = (
+    "qwen4-max",
+    "qwen3.7-plus",
+    "qwen3.8-flash",
+    "qwen3.8-max",
+    "qwen3.8-2.4t-a95b",
+    "qwen4-35b-a3b",
+    "qwen3.8-27b",
+    "qwen3.7-max",
+    "qwen3.7-flash",
+    "qwen3.6-plus",
+    "qwen3.6-flash",
+    "qwen3.6-35b-a3b",
+    "qwen3.6-27b",
+)
+_EXPECTED_DEPRECATED = frozenset(
+    {
+        "qwen3.5-plus",
+        "qwen3.5-flash",
+        "qwen3.5-397b-a17b",
+        "qwen3.5-122b-a10b",
+        "qwen3.5-35b-a3b",
+        "qwen3.5-27b",
+    }
+)
+
+
+def _load(name: str) -> dict[str, object]:
+    return cast(dict[str, object], json.loads((_FIXTURES / name).read_text(encoding="utf-8")))
+
+
+def _records(document: Mapping[str, object]) -> list[dict[str, object]]:
+    output = cast(dict[str, object], document["output"])
+    return cast(list[dict[str, object]], output["models"])
+
+
+def _record(document: Mapping[str, object], model_id: str) -> dict[str, object]:
+    return next(r for r in _records(document) if r["model"] == model_id)
+
+
+@dataclass
+class _ModelStudio:
+    """What the local Model Studio serves, and what it was asked."""
+
+    native: dict[str, object] = field(default_factory=lambda: _load("list_models.json"))
+    compatible: dict[str, object] = field(default_factory=lambda: _load("compatible_models.json"))
+    max_page_size: int = 100
+    status: int = 200
+    verbatim: dict[str, object] | None = None
+    native_pages: list[int] = field(default_factory=list)
+    authorizations: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+async def studio() -> AsyncIterator[tuple[_ModelStudio, AlibabaCatalogSource]]:
+    served = _ModelStudio()
+
+    async def native(request: web.Request) -> web.Response:
+        served.authorizations.append(request.headers.get("Authorization", ""))
+        if served.status != 200:
+            return web.json_response({"code": "InvalidApiKey"}, status=served.status)
+        if served.verbatim is not None:
+            return web.json_response(served.verbatim)
+        page_no = int(request.query["page_no"])
+        size = min(int(request.query["page_size"]), served.max_page_size)
+        served.native_pages.append(page_no)
+        records = _records(served.native)
+        output = cast(dict[str, object], served.native["output"])
+        page = records[(page_no - 1) * size : page_no * size]
+        body = {
+            **served.native,
+            "output": {**output, "page_no": page_no, "page_size": size, "models": page},
+        }
+        return web.json_response(body)
+
+    async def compatible(request: web.Request) -> web.Response:
+        served.authorizations.append(request.headers.get("Authorization", ""))
+        return web.json_response(served.compatible)
+
+    app = web.Application()
+    app.router.add_get("/api/v1/models", native)
+    app.router.add_get("/compatible-mode/v1/models", compatible)
+    server = TestServer(app)
+    await server.start_server()
+    yield served, AlibabaCatalogSource(f"http://127.0.0.1:{server.port}")
+    await server.close()
+
+
+async def _fetch(source: AlibabaCatalogSource) -> list[CloudModelInfo]:
+    async with aiohttp.ClientSession() as session:
+        return await source.fetch(_KEY, session)
+
+
+async def _fetched_view(source: AlibabaCatalogSource, kodo_dir: Path) -> CloudCatalogView:
+    CloudCatalogStore(kodo_dir).write(_VENDOR, await _fetch(source), 1.0)
+    return CloudCatalogView(_VENDOR, kodo_dir)
+
+
+# ---------------------------------------------------------------------------
+# fetch: filter, order, deprecation, paging
+# ---------------------------------------------------------------------------
+
+
+async def test_fetch_keeps_the_drivable_qwen_models_flagship_first(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    _, source = studio
+    models = await _fetch(source)
+    visible = tuple(m.model_id for m in models if not m.deprecated)
+    deprecated = [m.model_id for m in models if m.deprecated]
+    assert visible == _EXPECTED_VISIBLE
+    assert set(deprecated) == _EXPECTED_DEPRECATED
+    assert [m.model_id for m in models][: len(visible)] == list(visible)
+
+
+async def test_fetch_marks_exactly_the_models_with_a_retirement_date_deprecated(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    for model in await _fetch(source):
+        record = _record(served.native, model.model_id)
+        assert model.deprecated is bool(record["inference_offline_info"]), model.model_id
+
+
+async def test_every_fetched_model_meets_the_filter_rule(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    compatible_ids = {
+        cast(dict[str, object], e)["id"] for e in cast(list[object], served.compatible["data"])
+    }
+    for model in await _fetch(source):
+        record = _record(served.native, model.model_id)
+        metadata = cast(dict[str, object], record["inference_metadata"])
+        assert record["provider"] == "qwen"
+        assert "TG" in cast(list[str], record["capabilities"])
+        assert "function-calling" in cast(list[str], record["features"])
+        assert metadata["response_modality"] == ["Text"]
+        assert model.model_id in compatible_ids
+
+
+async def test_dated_snapshots_and_previews_of_a_listed_alias_are_dropped(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    fetched = {m.model_id for m in await _fetch(source)}
+    variants = {
+        r["model"]
+        for r in _records(served.native)
+        if r["provider"] == "qwen"
+        and any(cast(str, r["model"]).startswith(f"{alias}-") for alias in fetched)
+        and "function-calling" in cast(list[str], r["features"])
+    }
+    assert variants, "the fixture must hold at least one snapshot or preview"
+    assert not variants & fetched
+
+
+async def test_a_snapshot_whose_alias_is_gone_is_kept(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    fetched = {m.model_id for m in await _fetch(source)}
+    alias = next(
+        a
+        for a in sorted(fetched)
+        if any(cast(str, r["model"]).startswith(f"{a}-20") for r in _records(served.native))
+    )
+    snapshots = {
+        cast(str, r["model"])
+        for r in _records(served.native)
+        if cast(str, r["model"]).startswith(f"{alias}-20")
+    }
+    output = cast(dict[str, object], served.native["output"])
+    output["models"] = [r for r in _records(served.native) if r["model"] != alias]
+    output["total"] = len(_records(served.native))
+    refetched = {m.model_id for m in await _fetch(source)}
+    assert alias not in refetched
+    assert snapshots & refetched
+
+
+async def test_a_model_with_audio_output_is_dropped(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    target = _EXPECTED_VISIBLE[0]
+    record = _record(served.native, target)
+    record["inference_metadata"] = {
+        "request_modality": ["Text"],
+        "response_modality": ["Text", "Audio"],
+    }
+    assert target not in {m.model_id for m in await _fetch(source)}
+
+
+async def test_a_model_the_compatible_endpoint_does_not_serve_is_dropped(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    target = _EXPECTED_VISIBLE[0]
+    data = cast(list[dict[str, object]], served.compatible["data"])
+    served.compatible["data"] = [e for e in data if e["id"] != target]
+    assert target not in {m.model_id for m in await _fetch(source)}
+
+
+async def test_fetch_reads_every_page(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    whole = [m.model_id for m in await _fetch(source)]
+    served.max_page_size = 4
+    served.native_pages.clear()
+    paged = [m.model_id for m in await _fetch(source)]
+    total = len(_records(served.native))
+    assert paged == whole
+    assert served.native_pages == list(range(1, -(-total // 4) + 1))
+
+
+async def test_fetch_sends_the_key_as_a_bearer_token(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    await _fetch(source)
+    assert served.authorizations
+    assert set(served.authorizations) == {f"Bearer {_KEY}"}
+
+
+async def test_fetch_raises_on_an_http_error(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    served.status = 401
+    with pytest.raises(aiohttp.ClientResponseError):
+        await _fetch(source)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"output": {"models": []}},
+        {"output": {"total": 1, "models": "nope"}},
+        {"output": []},
+    ],
+)
+async def test_fetch_raises_on_an_undocumented_list_shape(
+    broken: dict[str, object], studio: tuple[_ModelStudio, AlibabaCatalogSource]
+) -> None:
+    served, source = studio
+    served.verbatim = broken
+    with pytest.raises(ValueError):
+        await _fetch(source)
+
+
+# ---------------------------------------------------------------------------
+# fetch: API facts
+# ---------------------------------------------------------------------------
+
+
+async def test_fetch_takes_name_description_and_limits_from_the_api(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    for model in await _fetch(source):
+        record = _record(served.native, model.model_id)
+        limits = cast(dict[str, int], record["model_info"])
+        assert model.name == record["name"]
+        assert model.description == record["description"]
+        assert model.context_window == limits["reasoning_max_input_tokens"]
+        assert model.max_output_tokens == limits["reasoning_max_output_tokens"]
+        assert model.created > 0
+        assert model.thinking_tiers == ()
+        assert model.recommendation == ""
+
+
+async def test_fetch_prices_every_input_length_range(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    for model in await _fetch(source):
+        ranges = cast(list[dict[str, object]], _record(served.native, model.model_id)["prices"])
+        assert model.pricing is not None, model.model_id
+        assert model.pricing.source == "api"
+        assert len(model.pricing.tiers) == len(ranges), model.model_id
+        flat = {
+            cast(str, p["type"]): float(cast(str, p["price"]))
+            for p in cast(list[dict[str, object]], ranges[0]["prices"])
+        }
+        base = model.pricing.base
+        assert (base.input, base.output, base.cache_write) == (
+            flat["input_token"],
+            flat["output_token"],
+            0.0,
+        )
+        assert base.cache_read == flat.get("input_token_cache", flat["input_token"])
+
+
+async def test_a_long_prompt_is_billed_at_its_range_price(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    _, source = studio
+    tiered = [m for m in await _fetch(source) if m.pricing and len(m.pricing.tiers) > 1]
+    assert tiered, "the fixture must hold a model priced by input length"
+    for model in tiered:
+        assert model.pricing is not None
+        for low, high in zip(model.pricing.tiers, model.pricing.tiers[1:], strict=False):
+            at = Usage(high.above_input_tokens, 1000, 0, 0, model.model_id)
+            above = Usage(high.above_input_tokens + 1, 1000, 0, 0, model.model_id)
+            assert model.pricing.cost(at) == pytest.approx(
+                (at.input_tokens * low.input + 1000 * low.output) / 1e6
+            )
+            assert model.pricing.cost(above) == pytest.approx(
+                (above.input_tokens * high.input + 1000 * high.output) / 1e6
+            )
+
+
+async def test_an_unreadable_price_list_leaves_the_model_unpriced(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    target = _EXPECTED_VISIBLE[0]
+    record = _record(served.native, target)
+    broken = copy.deepcopy(cast(list[dict[str, object]], record["prices"]))
+    broken[0]["range_name"] = "per call"
+    record["prices"] = broken
+    model = next(m for m in await _fetch(source) if m.model_id == target)
+    assert model.pricing is None
+
+
+# ---------------------------------------------------------------------------
+# enrich and table pricing
+# ---------------------------------------------------------------------------
+
+
+async def test_enrich_keeps_every_api_fact(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    _, source = studio
+    for model in await _fetch(source):
+        enriched = source.enrich(model)
+        assert enriched.name == model.name
+        assert enriched.description == model.description
+        assert enriched.context_window == model.context_window
+        assert enriched.max_output_tokens == model.max_output_tokens
+        assert enriched.pricing == model.pricing
+        assert enriched.deprecated is model.deprecated
+
+
+async def test_enrich_fills_recommendations_and_tiers_for_the_tier_defaults(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource], tmp_path: Path
+) -> None:
+    _, source = studio
+    view = await _fetched_view(source, tmp_path)
+    for tier in _TIERS:
+        model = view.get(get_cloud_tier_default(_VENDOR, tier, tmp_path))
+        assert model is not None
+        assert model.recommendation, model.model_id
+
+
+async def test_enrich_fills_a_missing_api_price_from_the_table(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    served, source = studio
+    table_priced = [
+        m.model_id for m in await _fetch(source) if source.table_pricing(m.model_id) is not None
+    ]
+    assert table_priced, "the fixture must hold a model the table also prices"
+    for model_id in table_priced:
+        _record(served.native, model_id)["prices"] = []
+    for model in await _fetch(source):
+        if model.model_id in table_priced:
+            assert model.pricing is None
+            assert source.enrich(model).pricing == source.table_pricing(model.model_id)
+
+
+async def test_ids_the_api_no_longer_lists_keep_a_table_price(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    _, source = studio
+    fetched = {m.model_id for m in await _fetch(source)}
+    # Kōdo's former Alibaba lineup, named by old session logs.
+    former = ("qwen3.8-max", "qwen3.8-plus", "qwen3.8-flash")
+    assert "qwen3.8-plus" not in fetched
+    for model_id in former:
+        pricing = source.table_pricing(model_id)
+        assert pricing is not None, model_id
+        assert pricing.source == "table"
+    assert source.table_pricing("not-a-qwen-id") is None
+
+
+# ---------------------------------------------------------------------------
+# Tier preferences (D2) and the thinking family
+# ---------------------------------------------------------------------------
+
+
+async def test_each_tier_default_is_its_first_preference_in_the_recorded_catalog(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource], tmp_path: Path
+) -> None:
+    _, source = studio
+    view = await _fetched_view(source, tmp_path)
+    visible = {m.model_id for m in view.models()}
+    for tier in _TIERS:
+        preferences = source.tier_preferences[tier]
+        assert preferences[0] in visible, tier
+        assert get_cloud_tier_default(_VENDOR, tier, tmp_path) == preferences[0]
+
+
+async def test_a_tier_falls_back_down_its_preference_list(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource], tmp_path: Path
+) -> None:
+    _, source = studio
+    for tier in _TIERS:
+        preferences = source.tier_preferences[tier]
+        assert len(preferences) > 1, tier
+        models = [m for m in await _fetch(source) if m.model_id != preferences[0]]
+        CloudCatalogStore(tmp_path).write(_VENDOR, models, 1.0)
+        present = {m.model_id for m in models if not m.deprecated}
+        expected = next(p for p in preferences if p in present)
+        assert get_cloud_tier_default(_VENDOR, tier, tmp_path) == expected
+
+
+async def test_the_thinking_vocabulary_is_the_union_of_the_models_tiers(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource], tmp_path: Path
+) -> None:
+    _, source = studio
+    family = source.thinking_family
+    assert family is not None
+    view = await _fetched_view(source, tmp_path)
+    used = {t for m in view.models() for t in m.thinking_tiers}
+    assert used == set(family.tiers)
+    for model in view.models():
+        assert list(model.thinking_tiers) == [t for t in family.tiers if t in model.thinking_tiers]
+        if model.thinking_tiers:
+            assert model.thinking_default in model.thinking_tiers, model.model_id
+        else:
+            assert model.thinking_default == "", model.model_id
+
+
+async def test_the_session_default_tier_is_the_flagships_own_default(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource], tmp_path: Path
+) -> None:
+    _, source = studio
+    family = source.thinking_family
+    assert family is not None
+    flagship = (await _fetched_view(source, tmp_path)).models()[0]
+    assert flagship.thinking_default == family.default
+
+
+# ---------------------------------------------------------------------------
+# Plugin request shape and usage
+# ---------------------------------------------------------------------------
+
+
+class _Captured(Exception):
+    """Raised in place of the SDK call, carrying its keyword arguments."""
+
+    def __init__(self, kwargs: dict[str, object]) -> None:
+        super().__init__("captured")
+        self.kwargs = kwargs
+
+
+async def _request(
+    view: CloudCatalogView,
+    model: str,
+    level: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, object]:
+    def recorder(*args: object, **kwargs: object) -> object:
+        raise _Captured(dict(kwargs))
+
+    monkeypatch.setattr(AsyncCompletions, "create", recorder)
+    plugin = QwenPlugin("test-key", view)
+    with pytest.raises(_Captured) as captured:
+        async for _ in plugin.stream_query(
+            stream_id="s",
+            model=model,
+            system="sys",
+            messages=[Message(role="user", content="hi")],
+            tools=[],
+            cache_breakpoints=[],
+            thinking_level=level,
+        ):
+            pass
+    return captured.value.kwargs
+
+
+async def test_request_shape_follows_each_models_catalog_tiers(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, source = studio
+    view = await _fetched_view(source, tmp_path)
+    family = source.thinking_family
+    assert family is not None
+    for model in view.models():
+        for level in (*family.tiers, None):
+            kwargs = await _request(view, model.model_id, level, monkeypatch)
+            body = cast(dict[str, object], kwargs["extra_body"])
+            assert body["enable_thinking"] is True
+            assert "thinking_budget" not in body
+            assert "max_tokens" not in kwargs
+            if model.thinking_tiers:
+                expected = level if level is not None else family.default
+                assert body["reasoning_effort"] == expected, (model.model_id, level)
+            else:
+                assert "reasoning_effort" not in body, model.model_id
+
+
+def test_the_shipped_source_is_live() -> None:
+    assert CATALOG_SOURCE.live is True
+    assert CATALOG_SOURCE.vendor == _VENDOR

@@ -313,7 +313,8 @@ def test_google_cache_read_is_cheaper_than_input() -> None:
 
 # ---------------------------------------------------------------------------
 # Alibaba vendor dispatch (kodo.llms._pricing routes by model-id prefix) --
-# qwen3.8-max (max) vs. qwen3.8-plus (medium/high) vs. qwen3.8-flash (low).
+# Kōdo's former lineup: qwen3.8-max and qwen3.8-flash are priced by the
+# catalog, the retired qwen3.8-plus by the Alibaba table.
 # ---------------------------------------------------------------------------
 
 

@@ -20,6 +20,7 @@ from kodo.common import ApiKey
 from kodo.llms import (
     CATALOG_VENDORS,
     CLOUD_THINKING_FAMILIES,
+    CloudCatalogView,
     CloudModelInfo,
     LLMRouting,
     Message,
@@ -468,18 +469,24 @@ async def test_resolve_plugin_cloud_residence_success_google() -> None:
 
 async def test_resolve_plugin_cloud_residence_success_alibaba() -> None:
     key_provider = _FakeKeyProvider(api_key="sk-alibaba")
+    default = get_cloud_tier_default("alibaba", "medium", _llm.kodo_user_dir())
+    picked = next(
+        m.model_id
+        for m in CloudCatalogView("alibaba", _llm.kodo_user_dir()).models()
+        if m.model_id != default
+    )
     engine = _make_engine(
         settings={
             "mode": "cloud",
             "active_cloud_vendor": "alibaba",
-            "models": {"cloud": {"alibaba": {"medium": "qwen3.8-plus"}}},
+            "models": {"cloud": {"alibaba": {"medium": picked}}},
         },
         key_provider=key_provider,
     )
 
     plugin, model_id, routing = await engine._resolve_plugin("medium")
 
-    assert model_id == "qwen3.8-plus"
+    assert model_id == picked
     assert routing.residence == "cloud"
     assert routing.vendor == "alibaba"
     assert engine._current_vendor == "alibaba"
