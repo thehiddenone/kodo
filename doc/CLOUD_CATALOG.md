@@ -418,7 +418,8 @@ behavior unless the design said otherwise.
 * Anthropic: `thinking_mode` `"adaptive"` | `"enabled"` | `"none"`; a model
   absent from the catalog gets `"enabled"` (budget thinking), as today;
   `"none"` sends no `thinking`. `max_tokens` is capped at `max_output_tokens`
-  when that is known (`0` today, so no cap).
+  when that is known (`0` for the table-backed sources, so no cap; the live
+  Anthropic catalog fills it from the Models API's `max_tokens`).
 * Kimi: a model absent from the catalog gets `reasoning_effort` with the tier
   unclamped (§7); before, every model other than `kimi-k3` got the
   `extra_body` switch.

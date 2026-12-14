@@ -205,6 +205,29 @@ async def test_a_small_output_ceiling_shrinks_the_thinking_budget(
     assert 1024 <= kwargs["thinking"]["budget_tokens"] < 6000
 
 
+@pytest.mark.parametrize("ceiling", [512, 1024, 1025, 2048])
+async def test_budget_thinking_never_reaches_a_tiny_output_ceiling(
+    ceiling: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """budget_tokens (minimum 1024) must stay below max_tokens, or thinking is omitted."""
+    model = CloudModelInfo(
+        vendor="anthropic",
+        model_id="claude-tiny-ceiling",
+        name="c",
+        max_output_tokens=ceiling,
+        thinking_tiers=_family_tiers(),
+        hints={"thinking_mode": "enabled"},
+    )
+    CloudCatalogStore(tmp_path).write("anthropic", [model], 1.0)
+    for tier in _family_tiers():
+        kwargs = await _request(tmp_path, model.model_id, tier, monkeypatch)
+        assert kwargs["max_tokens"] == ceiling
+        if "thinking" in kwargs:
+            assert 1024 <= kwargs["thinking"]["budget_tokens"] < ceiling
+        else:
+            assert ceiling <= 1024
+
+
 async def test_thinking_mode_none_sends_no_thinking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

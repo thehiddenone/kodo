@@ -57,9 +57,11 @@ _DEFAULT_MAX_TOKENS = 8192
 #   (https://platform.claude.com/docs/en/build-with-claude/effort); their
 #   `thinking_tiers` are the effort levels the API reports, and a model with
 #   none gets no effort parameter.
-# * "enabled" models (and any model absent from the catalog) have no effort
-#   parameter, so the tier is translated into a `budget_tokens` value instead
-#   (https://platform.claude.com/docs/en/build-with-claude/extended-thinking).
+# * "enabled" models (and any model absent from the catalog) get the tier as
+#   a `budget_tokens` value and no effort parameter
+#   (https://platform.claude.com/docs/en/build-with-claude/extended-thinking);
+#   that includes Opus/Sonnet 4.6, which accept both shapes (_catalog.py says
+#   why budget wins there).
 # * "none" sends no thinking parameter at all.
 #
 # Both thinking shapes are driven by the same tier, so "Thinking: High" means
@@ -91,14 +93,17 @@ _MIN_THINKING_BUDGET_TOKENS = 1024
 _RESPONSE_TOKEN_HEADROOM = 4096
 
 # Adaptive models get no budget to size against, but the deeper tiers still
-# need room to land: Anthropic's own guidance is to raise max_tokens when
-# running at xhigh/max effort, since it is a hard limit on thinking *plus*
-# response text and a truncated turn trips kodo's watchdog
-# (runtime/_engine/_watchdog.py reads the "max_tokens" stop reason). Tiers up
-# to and including `high` keep _DEFAULT_MAX_TOKENS.
+# need room to land: max_tokens is a hard limit on thinking *plus* response
+# text and a truncated turn trips kodo's watchdog
+# (runtime/_engine/_watchdog.py reads the "max_tokens" stop reason).
+# Anthropic's guidance for xhigh/max: "Starting at 64k tokens and tuning from
+# there is a reasonable default"
+# (https://platform.claude.com/docs/en/build-with-claude/effort, 2026-12-13).
+# The catalog's max_output_tokens still caps it. Tiers up to and including
+# `high` keep _DEFAULT_MAX_TOKENS.
 _ADAPTIVE_MAX_TOKENS: dict[str, int] = {
-    "xhigh": 16384,
-    "max": 32768,
+    "xhigh": 64000,
+    "max": 64000,
 }
 
 
@@ -112,10 +117,12 @@ def _budget_tokens(tier: str, max_tokens: int) -> int:
     Returns:
         int: The tier's budget, lowered when a small output ceiling would leave
         less than :data:`_RESPONSE_TOKEN_HEADROOM` for the answer, never below
-        the API floor of 1024.
+        the API floor of 1024; ``0`` when even the floor would not stay below
+        *max_tokens* (the API requires ``budget_tokens < max_tokens``).
     """
     budget = _THINKING_BUDGET_TOKENS.get(tier, _DEFAULT_THINKING_BUDGET_TOKENS)
-    return max(_MIN_THINKING_BUDGET_TOKENS, min(budget, max_tokens - _RESPONSE_TOKEN_HEADROOM))
+    budget = max(_MIN_THINKING_BUDGET_TOKENS, min(budget, max_tokens - _RESPONSE_TOKEN_HEADROOM))
+    return budget if budget < max_tokens else 0
 
 
 def _thinking_param(mode: str, tier: str, max_tokens: int) -> dict[str, object] | None:
@@ -127,13 +134,16 @@ def _thinking_param(mode: str, tier: str, max_tokens: int) -> dict[str, object] 
         max_tokens (int): The request's ``max_tokens``.
 
     Returns:
-        dict[str, object] | None: The field, or ``None`` to omit it.
+        dict[str, object] | None: The field, or ``None`` to omit it (also for
+        a budget model whose output ceiling leaves no room for the 1024-token
+        minimum budget).
     """
     if mode == _NO_THINKING:
         return None
     if mode == _ADAPTIVE:
         return {"type": "adaptive"}
-    return {"type": "enabled", "budget_tokens": _budget_tokens(tier, max_tokens)}
+    budget = _budget_tokens(tier, max_tokens)
+    return {"type": "enabled", "budget_tokens": budget} if budget else None
 
 
 def _effort_param(mode: str, tier: str) -> dict[str, object]:
@@ -183,7 +193,7 @@ class ClaudePlugin(LLMPlugin):
     (:data:`kodo.llms._cloud_thinking.CLOUD_THINKING_FAMILIES`'s
     ``"anthropic"`` family) on every call, and this plugin translates that one
     tier into whichever request shape the target model speaks — adaptive
-    models take ``output_config.effort``, extended-thinking-only models take
+    models take ``output_config.effort``, budget-thinking models take
     ``thinking.budget_tokens`` — sizing ``max_tokens`` to match. Which shape a
     model speaks, the tiers it accepts and its output ceiling all come from
     the Anthropic cloud catalog (:class:`~kodo.llms.cloud_catalog.CloudCatalogView`).
