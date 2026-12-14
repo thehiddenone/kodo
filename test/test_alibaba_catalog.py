@@ -7,6 +7,8 @@ stored, trimmed to 33 ListModels records and stripped of request ids, under
 * ``list_models.json``: ``GET /api/v1/models`` (one document; the local test
   server pages it by ``page_no``/``page_size``).
 * ``compatible_models.json``: ``GET /compatible-mode/v1/models``.
+* ``chat_usage_cache_hit.json``: the ``usage`` of a streamed chat completion
+  whose prompt hit the implicit cache.
 
 No test touches the network: a local aiohttp server plays Model Studio.
 """
@@ -25,11 +27,13 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from openai.resources.chat.completions import AsyncCompletions
+from openai.types.chat import ChatCompletionChunk
 
 from kodo.llms import (
     CloudCatalogView,
     CloudModelInfo,
     Message,
+    TurnEnd,
     Usage,
     get_cloud_tier_default,
 )
@@ -547,6 +551,110 @@ async def test_request_shape_follows_each_models_catalog_tiers(
                 assert body["reasoning_effort"] == expected, (model.model_id, level)
             else:
                 assert "reasoning_effort" not in body, model.model_id
+
+
+def _usage_chunk(usage: Mapping[str, object]) -> ChatCompletionChunk:
+    return ChatCompletionChunk.model_validate(
+        {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [],
+            "usage": dict(usage),
+        }
+    )
+
+
+async def _turn_usage(
+    view: CloudCatalogView,
+    model: str,
+    usage: Mapping[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Usage:
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _usage_chunk(usage)
+
+    async def create(*args: object, **kwargs: object) -> AsyncIterator[ChatCompletionChunk]:
+        return stream()
+
+    monkeypatch.setattr(AsyncCompletions, "create", create)
+    plugin = QwenPlugin("test-key", view)
+    events = [
+        e
+        async for e in plugin.stream_query(
+            stream_id="s",
+            model=model,
+            system="sys",
+            messages=[Message(role="user", content="hi")],
+            tools=[],
+            cache_breakpoints=[],
+        )
+    ]
+    ends = [e for e in events if isinstance(e, TurnEnd)]
+    assert len(ends) == 1
+    return ends[0].usage
+
+
+async def test_input_tokens_exclude_the_cached_prompt(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, source = studio
+    view = await _fetched_view(source, tmp_path)
+    recorded = _load("chat_usage_cache_hit.json")
+    details = cast(dict[str, int], recorded["prompt_tokens_details"])
+    prompt, cached = cast(int, recorded["prompt_tokens"]), details["cached_tokens"]
+    assert 0 < cached < prompt, "the recording must be a partial cache hit"
+    model = view.models()[0].model_id
+    usage = await _turn_usage(view, model, recorded, monkeypatch)
+    assert usage.input_tokens == prompt - cached
+    assert usage.cache_read_tokens == cached
+    assert usage.output_tokens == recorded["completion_tokens"]
+
+
+async def test_cached_tokens_are_billed_once(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, source = studio
+    view = await _fetched_view(source, tmp_path)
+    recorded = _load("chat_usage_cache_hit.json")
+    details = cast(dict[str, int], recorded["prompt_tokens_details"])
+    prompt, cached = cast(int, recorded["prompt_tokens"]), details["cached_tokens"]
+    output = cast(int, recorded["completion_tokens"])
+    for info in view.models():
+        assert info.pricing is not None
+        tier = info.pricing.tier_for(prompt)
+        usage = await _turn_usage(view, info.model_id, recorded, monkeypatch)
+        once = (
+            (prompt - cached) * tier.input + cached * tier.cache_read + output * tier.output
+        ) / 1e6
+        assert info.pricing.cost(usage) == pytest.approx(once), info.model_id
+
+
+async def test_input_tokens_never_go_below_zero(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, source = studio
+    view = await _fetched_view(source, tmp_path)
+    usage = await _turn_usage(
+        view,
+        view.models()[0].model_id,
+        {
+            "prompt_tokens": 10,
+            "completion_tokens": 1,
+            "total_tokens": 11,
+            "prompt_tokens_details": {"cached_tokens": 12},
+        },
+        monkeypatch,
+    )
+    assert usage.input_tokens == 0
+    assert usage.cache_read_tokens == 12
 
 
 def test_the_shipped_source_is_live() -> None:

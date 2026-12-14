@@ -43,12 +43,11 @@ _BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 # ``enable_thinking`` field DashScope's docs describe as passed through
 # ``extra_body`` (not a standard OpenAI Chat Completions parameter, see
 # https://www.alibabacloud.com/help/en/model-studio/deep-thinking). The value
-# per model is the catalog hint ``enable_thinking``
-# (kodo/llms/alibaba/_catalog_table.py); every model registered today is one
-# of Qwen's "hybrid" models -- thinking-enabled by default from the Qwen3.5
-# generation onward -- and the flag is passed explicitly rather than relied
-# on as an undocumented default. A model with no hint (or absent from the
-# catalog) gets ``True``. kodo always streams (stream=True below), which
+# per model is the catalog hint ``enable_thinking``; a model with no hint (or
+# absent from the catalog) gets ``True``. No catalog model carries the hint
+# today: every Qwen model the catalog keeps is a hybrid model with thinking
+# on by default (Qwen3.5 onward) or thinking-only (qwen3.8-2.4t-a95b), and
+# both accept ``True``. kodo always streams (stream=True below), which
 # sidesteps a DashScope quirk where some non-streaming thinking-model calls
 # require the caller to pass enable_thinking=False explicitly.
 _DEFAULT_ENABLE_THINKING = True
@@ -64,26 +63,23 @@ def _extra_body(enable_thinking: bool, tier: str) -> dict[str, object]:
 
 # *How hard* to think, on top of the always-on `enable_thinking` switch above,
 # is session-controlled: the engine passes the session's thinking_level
-# (kodo.llms._cloud_thinking's "alibaba" family) on every call and it rides
-# DashScope's own `reasoning_effort` field, nested in `extra_body` alongside
-# `enable_thinking` since neither is a standard OpenAI Chat Completions
-# parameter (https://www.alibabacloud.com/help/en/model-studio/deep-thinking).
+# (the catalog thinking family "alibaba_reasoning_effort") on every call and
+# it rides DashScope's own `reasoning_effort` field, nested in `extra_body`
+# alongside `enable_thinking` since neither is a standard OpenAI Chat
+# Completions parameter.
 #
-# Qwen3.8's scale has a hole where "high" would be -- the documented levels
-# are "low"/"medium"/"xhigh" -- so this is the one vendor here whose tier list
-# is not a prefix of the usual effort ladder. Default "xhigh" is Qwen's own
-# documented default, matching the always-thinking posture the fixed
-# `enable_thinking=True` above already encoded.
+# Each model's catalog `thinking_tiers` clamps the session tier
+# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier). A model whose
+# `reasoning_effort` values the vendor does not document has no tiers, so it
+# gets no effort field at all and thinks at its own default depth. The tier
+# vocabulary, the per-model tiers and the defaults live in
+# kodo/llms/alibaba/_catalog_table.py.
 #
-# The other DashScope depth control, `thinking_budget` (1-32768 reasoning
-# tokens), is deliberately never sent: qwen3.8-max rejects a request carrying
-# both, and a graded effort maps onto kodo's tier control without a second
-# token-budget scale to reconcile.
-# The vocabulary and its default are the catalog thinking family in
-# kodo/llms/alibaba/_catalog_table.py; each model's own catalog
-# `thinking_tiers` clamps the session tier
-# (kodo.llms.cloud_catalog.CloudCatalogView.request_tier), and a model
-# that takes no tier gets no effort field at all.
+# The other DashScope depth control, `thinking_budget`, is deliberately never
+# sent: Qwen4 and Qwen3.8 reject a request carrying both. Neither is
+# `max_tokens`: the vendor's default is the model's own output ceiling
+# (the catalog's `max_output_tokens`), and a `max_tokens` at or below the
+# thinking budget a tier maps to is rejected with HTTP 400.
 
 
 def _map_finish_reason(reason: str | None) -> str:
@@ -111,10 +107,9 @@ class QwenPlugin(LLMPlugin):
     Uses the official ``openai`` Python SDK pointed at Alibaba Cloud Model
     Studio's OpenAI-compatible Chat Completions endpoint (documented as a
     drop-in SDK target), with the same exponential-backoff retries and
-    cancellation support as the OpenAI/Meta/Google plugins. Prompt caching is
-    automatic on Alibaba's side (its "context cache" feature) -- there is no
-    explicit cache-breakpoint mechanism to implement, matching the other
-    cloud plugins.
+    cancellation support as the OpenAI/Meta/Google plugins. Prompt caching
+    relies on Alibaba's automatic implicit cache; Kōdo sends no explicit
+    cache markers, so no cache writes are billed or reported.
 
     Like Google (and unlike Anthropic/OpenAI/Meta), this plugin's message/tool
     conversion and streaming loop are Chat-Completions-shaped -- adapted from
@@ -175,9 +170,10 @@ class QwenPlugin(LLMPlugin):
             cache_breakpoints (list[int]): Accepted for interface parity;
                 ignored -- Alibaba's context-cache prompt caching is automatic.
             thinking_level (str | None): The session's reasoning tier for the
-                ``"alibaba"`` thinking family (``"low"``/``"medium"``/
-                ``"xhigh"``), or ``None`` for the family default. Forwarded as
-                DashScope's ``reasoning_effort`` inside ``extra_body``.
+                ``"alibaba_reasoning_effort"`` thinking family, or ``None`` for
+                the family default. Clamped to the model's catalog tiers and
+                forwarded as DashScope's ``reasoning_effort`` inside
+                ``extra_body``; a model with no tiers gets none.
         Yields:
             StreamEvent: Token/reasoning deltas, tool calls, then :class:`TurnEnd`.
         """
@@ -279,10 +275,13 @@ class QwenPlugin(LLMPlugin):
                 return
 
             if chunk.usage is not None:
-                input_tokens = chunk.usage.prompt_tokens
-                output_tokens = chunk.usage.completion_tokens
+                # DashScope's prompt_tokens counts the implicit-cache hits too
+                # (prompt_tokens_details.cached_tokens is a part of it), and
+                # Usage.input_tokens is uncached input only (doc/CLOUD_CATALOG.md D5).
                 details = chunk.usage.prompt_tokens_details
-                cache_read_tokens = details.cached_tokens if details is not None else 0
+                cache_read_tokens = (details.cached_tokens or 0) if details is not None else 0
+                input_tokens = max(0, chunk.usage.prompt_tokens - cache_read_tokens)
+                output_tokens = chunk.usage.completion_tokens
 
             if not chunk.choices:
                 continue

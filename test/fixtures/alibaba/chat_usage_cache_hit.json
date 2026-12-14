@@ -1,0 +1,7 @@
+{
+ "prompt_tokens": 3808,
+ "completion_tokens": 1,
+ "total_tokens": 3809,
+ "prompt_tokens_details": {"cached_tokens": 3328, "text_tokens": 3808},
+ "completion_tokens_details": {"text_tokens": 1}
+}

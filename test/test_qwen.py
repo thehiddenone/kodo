@@ -492,7 +492,8 @@ async def test_qwen_raw_stream_usage_includes_cache_read_tokens() -> None:
 
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     usage: Usage = turn_ends[0].usage
-    assert usage.input_tokens == 100
+    # prompt_tokens counts the cached tokens too; input_tokens is the uncached rest.
+    assert usage.input_tokens == 80
     assert usage.output_tokens == 50
     assert usage.cache_write_tokens == 0
     assert usage.cache_read_tokens == 20
