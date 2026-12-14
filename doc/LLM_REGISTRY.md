@@ -563,10 +563,11 @@ unpriced rather than half-priced.
 qwen4-max, qwen3.7-plus, qwen3.8-flash, then by generation; ids missing from
 it follow, newest first, and deprecated models come last), `RECOMMENDATIONS`,
 the per-model `reasoning_effort` tiers and defaults (`MODEL_THINKING`, below),
-`PRICES` for ids the API no longer lists (Kōdo's former lineup
-`qwen3.8-max`/`qwen3.8-plus`/`qwen3.8-flash`, which old session logs name;
-`qwen3.8-plus` keeps its 2026-08-16 row because no vendor page lists it any
-more), and `TIER_PREFERENCES`: `low` qwen3.8-flash → qwen3.7-flash →
+`PRICES` for ids the API no longer lists (Kōdo's former `qwen3.8-max` and
+`qwen3.8-flash`, which old session logs name, at their Singapore
+International prices; the former `qwen3.8-plus` has no row, since no vendor
+page or API lists it and its old row came from third-party aggregators, so
+logs naming it cost 0), and `TIER_PREFERENCES`: `low` qwen3.8-flash → qwen3.7-flash →
 qwen3.6-flash, `medium` and `high` qwen3.7-plus → qwen3.6-plus, `max`
 qwen4-max → qwen3.8-max → qwen3.7-max. Every table cites the vendor page its
 figures came from. No table value overrides an API value.

@@ -133,22 +133,25 @@ MODEL_THINKING: dict[str, tuple[tuple[str, ...], str]] = {
 
 # (input, output, cache_write, cache_read) USD per million tokens, keyed by
 # model-id prefix; first match wins. Used only for an id with no API price,
-# which in practice means an id the API no longer lists: Kōdo shipped these
-# three as its Alibaba models, so old session logs name them. cache_write is
-# 0.0 because Kōdo uses only the implicit cache, which bills no creation;
-# cache_read is the implicit-cache ("Input (cache hit)") price.
+# which in practice means an id the API no longer lists: Kōdo shipped
+# qwen3.8-max and qwen3.8-flash as Alibaba models, so old session logs name
+# them. Each row is the Singapore International scope, the scope of the
+# International workspaces Kōdo's default host serves. cache_write is 0.0
+# because Kōdo uses only the implicit cache, which bills no creation;
+# cache_read is the implicit-cache price ("Input(Implicit Cache)", or
+# "Input (cache hit)" on some pages). Kōdo's
+# former qwen3.8-plus has no row: no vendor page or API lists it, and its
+# old row came from third-party aggregators (doc D3), so old session logs
+# that name it cost 0.0.
 PRICES: tuple[tuple[str, CloudPricing], ...] = (
     # source: https://www.alibabacloud.com/help/en/model-studio/qwen3-8-max, 2026-12-13
-    # ("Deployment scope: International", the row the API returns)
+    # (Singapore, "Deployment scope: International": "Input | 2", "Output | 6",
+    # "Input (cache hit) | 0.25")
     ("qwen3.8-max", table_price(2.0, 6.0, 0.0, 0.25)),
-    # Retired: absent from both model lists and from every vendor page on
-    # 2026-12-13, so this row cannot be re-checked. Kept as it was so old
-    # session logs keep their cost.
-    # source: eesel.ai, technode.global, datacamp.com, apidog.com, secondtalent.com, 2026-08-16
-    ("qwen3.8-plus", table_price(0.4, 1.2, 0.0, 0.08)),
     # source: https://www.alibabacloud.com/help/en/model-studio/qwen3-8-flash, 2026-12-13
-    # ("Deployment scope: International / Global", the row the API returns)
-    ("qwen3.8-flash", table_price(0.113, 0.382, 0.0, 0.014)),
+    # (Singapore, "Scope International": "Input | 0.15", "Output | 0.47",
+    # "Input(Implicit Cache) | 0.016")
+    ("qwen3.8-flash", table_price(0.15, 0.47, 0.0, 0.016)),
 )
 
 #: Default model per effort tier, most preferred first (doc/CLOUD_CATALOG.md

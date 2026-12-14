@@ -545,10 +545,9 @@ async def test_ids_the_api_no_longer_lists_keep_a_table_price(
     studio: tuple[_ModelStudio, AlibabaCatalogSource],
 ) -> None:
     _, source = studio
-    fetched = {m.model_id for m in await _fetch(source)}
-    # Kōdo's former Alibaba lineup, named by old session logs.
-    former = ("qwen3.8-max", "qwen3.8-plus", "qwen3.8-flash")
-    assert "qwen3.8-plus" not in fetched
+    # Kōdo's former Alibaba models with a vendor-cited price, named by old
+    # session logs.
+    former = ("qwen3.8-max", "qwen3.8-flash")
     for model_id in former:
         pricing = source.table_pricing(model_id)
         assert pricing is not None, model_id

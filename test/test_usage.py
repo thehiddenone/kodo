@@ -314,7 +314,7 @@ def test_google_cache_read_is_cheaper_than_input() -> None:
 # ---------------------------------------------------------------------------
 # Alibaba vendor dispatch (kodo.llms._pricing routes by model-id prefix) --
 # Kōdo's former lineup: qwen3.8-max and qwen3.8-flash are priced by the
-# catalog, the retired qwen3.8-plus by the Alibaba table.
+# catalog; the retired qwen3.8-plus has no vendor-cited price.
 # ---------------------------------------------------------------------------
 
 
@@ -340,7 +340,7 @@ def test_alibaba_max_cost() -> None:
     assert abs(usage.usd_cost - (2.00 + 6.00)) < 1e-9
 
 
-def test_alibaba_flash_is_cheaper_than_plus_is_cheaper_than_max() -> None:
+def test_alibaba_flash_is_cheaper_than_max() -> None:
     def _cost(model: str) -> float:
         return Usage(
             input_tokens=1000,
@@ -350,7 +350,7 @@ def test_alibaba_flash_is_cheaper_than_plus_is_cheaper_than_max() -> None:
             model=model,
         ).usd_cost
 
-    assert 0.0 < _cost("qwen3.8-flash") < _cost("qwen3.8-plus") < _cost("qwen3.8-max")
+    assert 0.0 < _cost("qwen3.8-flash") < _cost("qwen3.8-max")
 
 
 def test_alibaba_cache_read_is_cheaper_than_input() -> None:
