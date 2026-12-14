@@ -2,7 +2,9 @@
 
 The single place that prices a :class:`~kodo.llms._interface.Usage` from the
 cloud model catalog (doc/CLOUD_CATALOG.md §4): a catalogued model is priced by
-its own :class:`~kodo.llms.cloud_catalog.CloudPricing`; an id that is in no
+its own :class:`~kodo.llms.cloud_catalog.CloudPricing` (a table price is
+looked up again at call time, so a dated price change takes effect even while
+the catalog is memoised); an id that is in no
 catalog (a retired model in an old session log, Meta's ``-contributor``
 rewrite) by the table of the vendor whose ``model_prefix`` it starts with; any
 other id (a local model, a Bedrock id) costs nothing. A provider-reported cost
@@ -52,6 +54,14 @@ def compute_cost(usage: _PricedUsage, kodo_dir: Path | None = None) -> float:
     if vendor is not None:
         entry = get_cloud_entry(vendor, usage.model, directory)
         if entry is not None and entry.pricing is not None:
+            source = catalog_source(vendor)
+            if entry.pricing.source == "table" and source is not None:
+                # The catalog memoises the price enriched at its first read;
+                # a table price can change by date (Google's), so it is
+                # looked up again for the day of the call.
+                current = source.table_pricing(entry.model_id)
+                if current is not None:
+                    return current.cost(usage)
             return entry.pricing.cost(usage)
     for candidate in CATALOG_VENDORS:
         source = catalog_source(candidate)

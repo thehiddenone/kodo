@@ -17,7 +17,10 @@ whose id is in :data:`~._catalog_table.DEPRECATED_MODELS` (the vendor's
 "Deprecated Models" table) is returned with ``deprecated=True``.
 
 API facts kept per model: ``id``; ``context_length`` (else
-``limit.context``) as the context window; and, when
+``limit.context``) as the context window, less the completion Moonshot
+generates when no ``max_completion_tokens`` is sent
+(:data:`~._catalog_table.DEFAULT_OUTPUT_TOKENS`) — that window is shared by
+prompt and completion, and the stored figure is the input budget; and, when
 ``reasoning_efforts.support`` is ``true``, ``reasoning_efforts.valid_efforts``
 as the thinking tiers and ``reasoning_efforts.default_effort`` as the
 default tier. A model without that block takes no ``reasoning_effort`` (the
@@ -52,6 +55,7 @@ from kodo.llms.cloud_catalog import (
 
 from ._catalog_table import (
     BASE_URL,
+    DEFAULT_OUTPUT_TOKENS,
     DEPRECATED_MODELS,
     DESCRIPTIONS,
     DISPLAY_NAME,
@@ -220,14 +224,20 @@ class KimiCatalogSource(CloudCatalogSource):
             vendor=VENDOR,
             model_id=model_id,
             name=model_id,
-            context_window=(
+            context_window=KimiCatalogSource.__input_budget(
+                model_id,
                 _count(entry.get("context_length"))
-                or _count(_dict(entry.get("limit")).get("context"))
+                or _count(_dict(entry.get("limit")).get("context")),
             ),
             thinking_tiers=tiers,
             thinking_default=default if isinstance(default, str) and default in tiers else "",
             deprecated=model_id in DEPRECATED_MODELS,
         )
+
+    @staticmethod
+    def __input_budget(model_id: str, context_window: int) -> int:
+        reserve = DEFAULT_OUTPUT_TOKENS.get(model_id, 0)
+        return context_window - reserve if context_window > reserve else context_window
 
     @staticmethod
     def __ordered(models: list[CloudModelInfo]) -> list[CloudModelInfo]:

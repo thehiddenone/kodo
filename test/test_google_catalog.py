@@ -549,9 +549,13 @@ class _Stream:
 
 
 async def _turn_usage(
-    raw_usage: dict[str, object], model: str, monkeypatch: pytest.MonkeyPatch
+    raw_usage: dict[str, object] | CompletionUsage, model: str, monkeypatch: pytest.MonkeyPatch
 ) -> Usage:
-    usage = CompletionUsage.model_validate(raw_usage)
+    usage = (
+        raw_usage
+        if isinstance(raw_usage, CompletionUsage)
+        else CompletionUsage.model_validate(raw_usage)
+    )
 
     async def create(*args: object, **kwargs: object) -> _Stream:
         return _Stream([_Chunk(usage)])
@@ -659,6 +663,44 @@ async def test_a_null_cache_write_count_reports_no_cache_write(
     model = next(iter(prices_on(date.today())))
     usage = await _turn_usage(raw, model, monkeypatch)
     assert (usage.input_tokens, usage.cache_read_tokens, usage.cache_write_tokens) == (
+        9701 - 6123,
+        6123,
+        0,
+    )
+
+
+class _SdkWithoutCacheWrites:
+    """``prompt_tokens_details`` as openai before 2.54 builds it: no ``cache_write_tokens``."""
+
+    __cached_tokens: int
+
+    def __init__(self, cached_tokens: int) -> None:
+        """Hold the cache-hit count.
+
+        Args:
+            cached_tokens (int): ``cached_tokens`` as Google reported it.
+        """
+        self.__cached_tokens = cached_tokens
+
+    @property
+    def cached_tokens(self) -> int:
+        """The cache-hit count."""
+        return self.__cached_tokens
+
+
+async def test_usage_without_a_cache_write_field_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The openai floor (2.41) declares no cache_write_tokens; a turn must still end."""
+    usage = CompletionUsage.model_construct(
+        prompt_tokens=9701,
+        completion_tokens=5,
+        total_tokens=9706,
+        prompt_tokens_details=_SdkWithoutCacheWrites(6123),
+    )
+    model = next(iter(prices_on(date.today())))
+    result = await _turn_usage(usage, model, monkeypatch)
+    assert (result.input_tokens, result.cache_read_tokens, result.cache_write_tokens) == (
         9701 - 6123,
         6123,
         0,

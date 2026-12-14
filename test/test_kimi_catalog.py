@@ -32,7 +32,7 @@ from kodo.llms.cloud_catalog import (
     CloudPricing,
     clamp_thinking_tier,
 )
-from kodo.llms.kimi import CATALOG_SOURCE, KimiCatalogSource, KimiPlugin
+from kodo.llms.kimi import CATALOG_SOURCE, DEFAULT_OUTPUT_TOKENS, KimiCatalogSource, KimiPlugin
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "kimi"
 _KEY = "sk-kimi-test-key"
@@ -147,9 +147,23 @@ async def test_fetch_keeps_the_apis_context_window_and_effort_tiers() -> None:
     for entry in _recorded_entries():
         model = by_id[cast(str, entry["id"])]
         efforts = cast(Mapping[str, object], entry.get("reasoning_efforts", {}))
-        assert model.context_window == entry["context_length"]
+        reserve = DEFAULT_OUTPUT_TOKENS.get(model.model_id, 0)
+        assert model.context_window == cast(int, entry["context_length"]) - reserve
         assert model.thinking_tiers == tuple(cast(list[str], efforts.get("valid_efforts", [])))
         assert model.thinking_default == efforts.get("default_effort", "")
+
+
+async def test_the_input_budget_leaves_room_for_the_default_completion() -> None:
+    """The window is shared by prompt and completion; the stored budget is the prompt's share."""
+    by_id = {m.model_id: m for m in await _fetch_recorded()}
+    reserved = [model_id for model_id in DEFAULT_OUTPUT_TOKENS if model_id in by_id]
+    assert reserved, "the recorded list holds no model with a documented default completion"
+    for entry in _recorded_entries():
+        model_id = cast(str, entry["id"])
+        if model_id in reserved:
+            window = cast(int, entry["context_length"])
+            assert by_id[model_id].context_window + DEFAULT_OUTPUT_TOKENS[model_id] == window
+            assert by_id[model_id].context_window < window
 
 
 async def test_fetch_returns_api_facts_only() -> None:

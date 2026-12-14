@@ -24,6 +24,7 @@ from .cloud_catalog import CATALOG_VENDORS, CloudCatalogStore, CloudModelInfo, c
 
 __all__ = [
     "find_cloud_vendor",
+    "get_cloud_deprecated_model_ids",
     "get_cloud_entry",
     "get_cloud_registry",
     "get_cloud_tier_default",
@@ -75,6 +76,24 @@ def get_cloud_entry(vendor: str, model_id: str, kodo_dir: Path) -> CloudModelInf
     if vendor not in CATALOG_VENDORS:
         return None
     return CloudCatalogStore(kodo_dir).read(vendor).get(model_id)
+
+
+def get_cloud_deprecated_model_ids(vendor: str, kodo_dir: Path) -> tuple[str, ...]:
+    """The ids of *vendor*'s deprecated catalog models (hidden from pickers, still resolvable).
+
+    Args:
+        vendor (str): Vendor key.
+        kodo_dir (Path): The user-level ``~/.kodo`` directory.
+
+    Returns:
+        tuple[str, ...]: Model ids in catalog order; ``()`` for a vendor that
+        is not a catalog vendor or has no deprecated model.
+    """
+    if vendor not in CATALOG_VENDORS:
+        return ()
+    return tuple(
+        m.model_id for m in CloudCatalogStore(kodo_dir).read(vendor).models if m.deprecated
+    )
 
 
 def find_cloud_vendor(model_id: str, kodo_dir: Path) -> str | None:

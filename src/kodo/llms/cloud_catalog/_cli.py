@@ -102,6 +102,10 @@ async def _generate(
                 print(f"{vendor}: failed ({message})", file=out)
                 all_written = False
                 continue
+            if not models:
+                print(f"{vendor}: failed (the model list holds no drivable model)", file=out)
+                all_written = False
+                continue
             path = out_dir / f"{vendor}.json"
             try:
                 CloudCatalogStore.write_document(

@@ -11,6 +11,7 @@ from ._bedrock_catalog import (
 )
 from ._cloud_registry import (
     find_cloud_vendor,
+    get_cloud_deprecated_model_ids,
     get_cloud_entry,
     get_cloud_registry,
     get_cloud_tier_default,
@@ -220,6 +221,7 @@ __all__ = [
     "get_active_profile",
     "find_cloud_vendor",
     "get_cloud_catalog_status",
+    "get_cloud_deprecated_model_ids",
     "get_cloud_entry",
     "get_cloud_registry",
     "get_cloud_tier_default",

@@ -166,7 +166,10 @@ and `CLOUD_THINKING_FAMILIES`, now built from each source's `thinking_family`
 
 `compute_cost(usage)` (`kodo.llms._pricing`): find `usage.model` in the
 catalogs (default `kodo_user_dir()`, since `Usage.usd_cost` is a property with
-no directory) → `info.pricing.cost(usage)`; else the source whose
+no directory) → `info.pricing.cost(usage)` (a `source: "table"` price is looked
+up again with `table_pricing` at call time, since the catalog memoises the price
+enriched at its first read and a table price can change by date — Google's);
+else the source whose
 `model_prefix` matches → `table_pricing`; else `0.0`. `provider_reported_cost`
 still wins, unchanged. The per-vendor `compute_cost` functions and `_PRICING`
 lists go away.
@@ -227,7 +230,10 @@ class CloudCatalogView:
 `refresh_cloud_catalog(vendor, api_key, kodo_dir) -> CloudCatalogRefresh`
 (`models`, `error: str | None`): one `aiohttp` session, 30 s total timeout,
 `fetch` → write the store. On any exception: log a warning without the key,
-keep the store, return the error text. `CATALOG_TTL_SECONDS = 12 * 3600`.
+keep the store, return the error text. A fetch that keeps no model at all is
+a failure too (a renamed vendor field that empties the filter must not blank
+every tier default); the snapshot CLI likewise writes no empty snapshot.
+`CATALOG_TTL_SECONDS = 12 * 3600`.
 
 Triggers:
 
@@ -236,7 +242,8 @@ Triggers:
    `cloud.models.refresh` (one at a time, silent on failure).
 2. **kodo-vsix, when a key is added or made active**: refresh that vendor.
 3. **kodo-vsix, the vendor tab's "Refresh model list" button**.
-4. **kodo-vsix, a 12 h timer** while the window is open (repeats trigger 1).
+4. **kodo-vsix, an hourly sweep** while the window is open (repeats trigger 1:
+   only catalogs older than the TTL are refreshed, so one is at most ~13 h old).
 5. **Server, opportunistic**: when a session's plugin factory resolves a key for
    a vendor whose catalog is stale, start a background refresh (one in flight
    per vendor; never awaited by the turn).
@@ -265,12 +272,23 @@ per vendor:
     "context_window": 1000000, "max_output_tokens": 128000,
     "pricing": {"input": 4.0, "output": 20.0, "cache_write": 5.0, "cache_read": 0.2} | null,
     "thinking_tiers": ["low", "medium", "high", "xhigh", "max"], "thinking_default": "medium"
-  }]
+  }],
+  "deprecated_model_ids": ["claude-opus-4-5-20251101"]
 }
 ```
 
 `pricing` on the wire is the base tier only (USD per 1M tokens); `null` means
 "price unknown".
+
+`deprecated_model_ids` lists the vendor's deprecated catalog models (hidden
+from `models`, in catalog order), so a client can tell a stored pick that
+still works (deprecated: the server runs it as-is, §10) from one the catalog
+no longer lists (the server falls back to the tier default).
+
+`config.reload.ack` carries the whole `cloud_registry` again, computed under
+the reloaded settings: a setting can move `tier_defaults` (Meta's
+`meta_contributor_tier`), and the client replaces its copy as it does with a
+`cloud.models.refresh.ack` registry.
 
 New control message `cloud.models.refresh` — request `{vendor, api_key}`, reply
 `{"type": "cloud.models.refresh.ack", "vendor": ..., "ok": bool, "error": str | null, "registry": <that vendor's object above>}`.

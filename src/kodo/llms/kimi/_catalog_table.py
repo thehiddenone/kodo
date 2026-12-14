@@ -14,6 +14,7 @@ from kodo.llms.cloud_catalog import CloudPricing, CloudThinkingFamily, table_pri
 
 __all__ = [
     "BASE_URL",
+    "DEFAULT_OUTPUT_TOKENS",
     "DEPRECATED_MODELS",
     "DESCRIPTIONS",
     "DISPLAY_NAME",
@@ -105,6 +106,20 @@ RECOMMENDATIONS: dict[str, str] = {
 MAX_OUTPUT_TOKENS: dict[str, int] = {
     "kimi-k3.1-pro": 1_048_576,
     "kimi-k3": 1_048_576,
+}
+
+#: Tokens a model generates at most when a request sends no
+#: ``max_completion_tokens`` (Kōdo never sends it). The API's
+#: ``context_length`` is the window prompt and completion share, so the fetch
+#: stores ``context_length`` minus this figure as the input budget (the
+#: compactor's ceiling). Only the two models whose quickstart states the
+#: default have a row; any other model keeps the API's window as reported.
+# source: https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart, 2026-12-13
+#   ("max_completion_tokens defaults to 131072 and can be set up to 1048576.")
+# source: https://platform.kimi.ai/docs/guide/kimi-k3-quickstart, 2026-12-13 (same sentence)
+DEFAULT_OUTPUT_TOKENS: dict[str, int] = {
+    "kimi-k3.1-pro": 131_072,
+    "kimi-k3": 131_072,
 }
 
 #: Models the vendor lists as deprecated. The API has no deprecation field: a

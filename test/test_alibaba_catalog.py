@@ -405,6 +405,35 @@ async def test_fetch_prices_every_input_length_range(
         assert base.cache_read == flat.get("input_token_cache", flat["input_token"])
 
 
+async def test_a_model_with_thinking_rates_is_billed_at_them(
+    studio: tuple[_ModelStudio, AlibabaCatalogSource],
+) -> None:
+    """The plugin always sends enable_thinking, so the thinking_* rates are what a call costs."""
+    served, source = studio
+    target = "qwen-plus"
+    record = _record(served.native, target)
+    record["features"] = [*_strings_of(record["features"]), "function-calling"]
+    ranges = cast(list[dict[str, object]], record["prices"])
+    model = next(m for m in await _fetch(source) if m.model_id == target)
+    assert model.pricing is not None
+    assert len(model.pricing.tiers) == len(ranges)
+    for tier, price_range in zip(model.pricing.tiers, ranges, strict=True):
+        flat = {
+            cast(str, p["type"]): float(cast(str, p["price"]))
+            for p in cast(list[dict[str, object]], price_range["prices"])
+        }
+        assert flat["thinking_output_token"] != flat["output_token"]
+        assert (tier.input, tier.output, tier.cache_read) == (
+            flat["thinking_input_token"],
+            flat["thinking_output_token"],
+            flat["thinking_input_token_cache"],
+        )
+
+
+def _strings_of(raw: object) -> list[str]:
+    return [item for item in cast(list[object], raw) if isinstance(item, str)]
+
+
 async def test_a_long_prompt_is_billed_at_its_range_price(
     studio: tuple[_ModelStudio, AlibabaCatalogSource],
 ) -> None:

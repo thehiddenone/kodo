@@ -97,9 +97,9 @@ and `deprecated` (hidden from pickers, still resolvable).
 
 Each vendor package (`kodo.llms.<vendor>`) exports a `CATALOG_SOURCE`
 (`kodo/llms/<vendor>/_catalog.py`) whose `fetch` lists the vendor's models
-and whose `enrich` fills what the API lacks from `_catalog_table.py`:
-`MODELS` (until the vendor's live fetch lands, the stand-in for the API's
-model list), `RECOMMENDATIONS`, `PRICES` (first-prefix-wins rules, also
+and whose `enrich` fills what the API lacks from `_catalog_table.py`. Every
+vendor's model list comes from its own API (all seven sources are live), so
+no table lists models; the tables are `RECOMMENDATIONS`, `PRICES` (first-prefix-wins rules, also
 used for an id in no catalog), `THINKING_FAMILY`, per-model thinking tiers
 and hints, `TIER_PREFERENCES` (each effort tier's default model, most
 preferred first) and `MODEL_PREFIX`. `kodo/llms/_cloud_registry.py` reads the
@@ -116,9 +116,8 @@ The vendor subsections below describe the lineup each vendor's
 `_catalog_table.py` carries today; where they name a vendor's former
 `_usage.py`, `_cloud_registry.py` tuple or `kodo/server/_config.py` tier
 defaults, those tables now live in that vendor's `_catalog_table.py`
-(`PRICES`, `TIER_PREFERENCES`, and `MODELS` for a vendor whose model list is
-still a table; Anthropic's comes from its Models API, so its table has no
-`MODELS`).
+(`PRICES`, `TIER_PREFERENCES`; no vendor has a model-list table any more,
+since every vendor's list comes from its API).
 
 **Anthropic** (`kodo/llms/anthropic/`, plugin class `ClaudePlugin`) is a
 **live** catalog: `AnthropicCatalogSource.fetch` (`_catalog.py`) calls
@@ -554,7 +553,10 @@ billing ranges, K indicates 1,000 and M indicates 1,000,000",
 <https://www.alibabacloud.com/help/en/model-studio/model-pricing>). Only flat `"Per 1M tokens"` entries count: `input_token`,
 `output_token`, and `input_token_cache` (the implicit-cache hit) as
 cache-read, falling back to the input price where a model lists no
-implicit-cache price. `cache_write` is `0.0`, since Kōdo never creates
+implicit-cache price. Where a range also lists the `thinking_`-prefixed
+entry of a kind (`thinking_output_token`, …; qwen-plus bills output 1.2 vs 4
+thinking), that rate wins, since the plugin always sends `enable_thinking`.
+`cache_write` is `0.0`, since Kōdo never creates
 explicit caches. A price list Kōdo cannot read whole leaves the model
 unpriced rather than half-priced.
 
@@ -719,7 +721,11 @@ filter is mechanical: a listed model is kept exactly when its
 `modalities.output` contains `"text"` and `supports_reasoning` is `true`
 (Kōdo always runs Kimi with thinking on). Kimi lists no previews, dated
 snapshots or aliases, so no id pattern is involved. The API facts kept are
-the id, `context_length` (else `limit.context`) as the context window, and —
+the id, `context_length` (else `limit.context`) as the context window — less
+the 131,072-token completion Moonshot generates when no
+`max_completion_tokens` is sent, for the models whose quickstart states that
+default (`DEFAULT_OUTPUT_TOKENS`: `kimi-k3.1-pro`, `kimi-k3`), since prompt and
+completion share that window and the stored figure is the input budget — and —
 when `reasoning_efforts.support` is `true` — `reasoning_efforts.valid_efforts`
 and `.default_effort` as the model's thinking tiers and default. `created`
 is dropped: the endpoint stamps every model with the time of the call. On

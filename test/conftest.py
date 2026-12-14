@@ -6,7 +6,10 @@ test, by a replay of the vendor's shipped snapshot — the same API facts a
 fetch returned when the snapshot was generated. A test that needs another
 fetch outcome patches ``fetch`` itself on top of this; a test of a vendor's
 real fetch builds its own source instance pointed at a local server.
-``live_catalog_vendors`` names the vendors whose source is live.
+``live_catalog_vendors`` names the vendors whose source is live. OpenRouter's
+catalog is not one of them: the server's background refresh loop never runs,
+and its on-demand refresh only re-reads the cache (a test of the real fetch
+uses ``openrouter_api``).
 
 OpenRouter: ``test/fixtures/openrouter/models_page{1,2}.json`` are 13 entries
 cut from OpenRouter's own unauthenticated ``GET /api/v1/models`` response,
@@ -32,7 +35,7 @@ from pathlib import Path
 import aiohttp
 import pytest
 
-from kodo.llms import refresh_openrouter_catalog
+from kodo.llms import OpenRouterModelInfo, get_openrouter_catalog, refresh_openrouter_catalog
 from kodo.llms.cloud_catalog import CATALOG_VENDORS, CloudModelInfo, catalog_source
 
 _OPENROUTER_FIXTURES = Path(__file__).parent / "fixtures" / "openrouter"
@@ -93,6 +96,33 @@ def _no_live_vendor_fetch() -> Iterator[None]:
             source = catalog_source(vendor)
             if source is not None:
                 patch.setattr(source, "fetch", _replay(vendor))
+        yield
+
+
+#: Where the server binds the OpenRouter refresh functions it calls.
+_SERVER_APP = "kodo.server._app"
+
+
+async def _no_openrouter_refresh_loop(kodo_dir: Path) -> None:
+    del kodo_dir
+
+
+async def _cached_openrouter_catalog(kodo_dir: Path) -> list[OpenRouterModelInfo]:
+    return get_openrouter_catalog(kodo_dir)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_openrouter_fetch() -> Iterator[None]:
+    """Keep a booted server from fetching OpenRouter's live model list.
+
+    Uses its own ``MonkeyPatch``, like :func:`_no_live_vendor_fetch`; a test
+    that needs another refresh outcome patches it on top.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            f"{_SERVER_APP}.run_openrouter_catalog_refresh_loop", _no_openrouter_refresh_loop
+        )
+        patch.setattr(f"{_SERVER_APP}.refresh_openrouter_catalog", _cached_openrouter_catalog)
         yield
 
 

@@ -382,7 +382,10 @@ def _pricing(raw: object) -> CloudPricing | None:
     ``range_name``'s lower bound. Within a range, only flat ``"Per 1M tokens"``
     entries count: ``input_token`` -> input, ``output_token`` -> output,
     ``input_token_cache`` (the implicit cache hit) -> cache_read, falling back
-    to the input price where the model lists no implicit-cache price.
+    to the input price where the model lists no implicit-cache price. Where a
+    range also lists the ``thinking_``-prefixed entry of a kind, that rate
+    wins: the plugin always sends ``enable_thinking``, so a call is billed at
+    the thinking rates.
     cache_write is ``0.0``: Kōdo never creates explicit caches, and the
     implicit cache bills no creation. A range with no input or output price,
     or a ``range_name`` Kōdo cannot read, leaves the whole model unpriced, so
@@ -413,6 +416,15 @@ def _pricing(raw: object) -> CloudPricing | None:
                     rates[kind] = float(value)
             except ValueError:
                 return None
+        # The plugin always sends enable_thinking=True, so a range that also
+        # lists thinking_* rates bills those (qwen-plus: output 1.2 vs 4).
+        rates.update(
+            {
+                kind.removeprefix("thinking_"): rate
+                for kind, rate in rates.items()
+                if kind.startswith("thinking_")
+            }
+        )
         if "input_token" not in rates or "output_token" not in rates:
             return None
         tiers.append(

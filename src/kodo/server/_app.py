@@ -58,6 +58,7 @@ from kodo.llms import (
     get_active_profile,
     get_bedrock_catalog,
     get_cloud_catalog_status,
+    get_cloud_deprecated_model_ids,
     get_cloud_registry,
     get_cloud_tier_default,
     get_cloud_vendor_display_name,
@@ -629,7 +630,9 @@ def _cloud_vendor_payload(
     Visible models only; ``fetched_at`` is ``None`` while the shipped snapshot
     is in use, ``refresh_error`` the last refresh failure in this process, and
     ``tier_defaults`` each effort tier's default model (doc/CLOUD_CATALOG.md D2)
-    under the current *settings* (Meta's ``meta_contributor_tier`` moves them).
+    under the current *settings* (Meta's ``meta_contributor_tier`` moves them),
+    and ``deprecated_model_ids`` the hidden models a stored pick may still name
+    (it keeps working, unlike an id the catalog no longer lists at all).
     """
     status = get_cloud_catalog_status(vendor, kodo_dir)
     return {
@@ -640,6 +643,7 @@ def _cloud_vendor_payload(
             tier: get_cloud_tier_default(vendor, tier, kodo_dir, settings) for tier in CLOUD_TIERS
         },
         "models": [_cloud_model_payload(m) for m in get_cloud_registry(kodo_dir).get(vendor, ())],
+        "deprecated_model_ids": list(get_cloud_deprecated_model_ids(vendor, kodo_dir)),
     }
 
 
@@ -2069,12 +2073,19 @@ async def _handle_checkpoint_list(req: Request) -> None:
 def _make_config_reload_handler(config: Config) -> HandlerFn:
     async def _handle_config_reload(req: Request) -> None:
         try:
-            config.reload_settings()
+            settings = config.reload_settings()
             # The model selection is window-global; notify every live session so
             # a switch to a smaller-context model can compact right away.
             for session in req.manager.live_sessions():
                 await session.engine.handle_config_changed()
-            await req.reply({"type": "config.reload.ack"})
+            # A setting can move a vendor's tier defaults (Meta's
+            # meta_contributor_tier), so the ack carries the registry again.
+            await req.reply(
+                {
+                    "type": "config.reload.ack",
+                    "cloud_registry": _cloud_registry_payload(kodo_user_dir(), settings),
+                }
+            )
         except Exception as exc:  # noqa: BLE001
             await req.reply(
                 {

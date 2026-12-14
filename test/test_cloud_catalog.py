@@ -414,6 +414,24 @@ async def test_failed_refresh_keeps_the_last_known_good_catalog(
     assert get_cloud_catalog_status(vendor, tmp_path).refresh_error is None
 
 
+@pytest.mark.parametrize("vendor", CATALOG_VENDORS)
+async def test_a_fetch_that_keeps_no_model_leaves_the_last_known_good_catalog(
+    vendor: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write_cache(tmp_path, vendor, _one_model_document(vendor, "kept", 50.0))
+    before = path.read_bytes()
+
+    async def empty_fetch(api_key: str, session: aiohttp.ClientSession) -> list[CloudModelInfo]:
+        return []
+
+    monkeypatch.setattr(_source(vendor), "fetch", empty_fetch)
+    result = await refresh_cloud_catalog(vendor, _SECRET, tmp_path)
+    assert result.error is not None
+    assert [m.model_id for m in result.models] == ["kept"]
+    assert path.read_bytes() == before
+    assert get_cloud_catalog_status(vendor, tmp_path).refresh_error == result.error
+
+
 async def test_refresh_of_an_unknown_vendor_is_an_error(tmp_path: Path) -> None:
     result = await refresh_cloud_catalog("no-such-vendor", _SECRET, tmp_path)
     assert result.error is not None
@@ -574,6 +592,23 @@ def test_cli_never_prints_a_key_and_skips_failed_vendors(
     assert _SECRET not in out
     assert not (out_dir / f"{vendor}.json").exists()
     assert (out_dir / f"{other}.json").is_file()
+
+
+def test_cli_does_not_write_an_empty_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    vendor = CATALOG_VENDORS[0]
+
+    async def empty_fetch(api_key: str, session: aiohttp.ClientSession) -> list[CloudModelInfo]:
+        return []
+
+    monkeypatch.setattr(_source(vendor), "fetch", empty_fetch)
+    keys = _keys_for_every_vendor(tmp_path)
+    out_dir = tmp_path / "out"
+    rc = run_snapshot_cli(["--keys-file", keys, "--vendor", vendor, "--out-dir", str(out_dir)])
+    assert rc == 1
+    assert capsys.readouterr().out.startswith(f"{vendor}: failed")
+    assert not (out_dir / f"{vendor}.json").exists()
 
 
 def test_cli_reports_an_unwritable_vendor_and_writes_the_others(

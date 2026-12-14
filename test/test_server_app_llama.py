@@ -94,12 +94,8 @@ def _temp_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rec: _Recorder) 
     async def _no_op() -> None:
         return None
 
-    async def _no_op_refresh_loop(_kodo_dir: Path) -> None:
-        return None
-
     monkeypatch.setattr(f"{_APP}.start_titling", _record_start_titling)
     monkeypatch.setattr(f"{_APP}.stop_titling", _no_op)
-    monkeypatch.setattr(f"{_APP}.run_openrouter_catalog_refresh_loop", _no_op_refresh_loop)
     monkeypatch.setattr(f"{_APP}.ensure_all_utils", lambda _kodo_dir: {})
     monkeypatch.setattr(f"{_APP}.find_running_server", lambda _kodo_dir: None)
     monkeypatch.setattr(f"{_APP}.find_installed", lambda _kodo_dir: None)
@@ -712,7 +708,14 @@ async def test_bedrock_refresh_uses_the_request_credentials_and_default_region(
     assert calls == [("k", DEFAULT_BEDROCK_REGION)]
 
 
-_CLOUD_VENDOR_KEYS = {"display_name", "fetched_at", "refresh_error", "tier_defaults", "models"}
+_CLOUD_VENDOR_KEYS = {
+    "display_name",
+    "fetched_at",
+    "refresh_error",
+    "tier_defaults",
+    "models",
+    "deprecated_model_ids",
+}
 _CLOUD_MODEL_KEYS = {
     "model_id",
     "name",
@@ -747,6 +750,9 @@ def _expected_vendor_payload(vendor: str) -> dict[str, object]:
             for m in models
         ],
         "thinking_tiers": [list(m.thinking_tiers) for m in models],
+        "deprecated_model_ids": [
+            m.model_id for m in CloudCatalogStore(kodo_dir).read(vendor).models if m.deprecated
+        ],
     }
 
 
@@ -762,6 +768,7 @@ def _check_vendor_payload(vendor: str, payload: object) -> None:
     assert [m["model_id"] for m in models] == expected["model_ids"]
     assert [m["pricing"] for m in models] == expected["pricing"]
     assert [m["thinking_tiers"] for m in models] == expected["thinking_tiers"]
+    assert payload["deprecated_model_ids"] == expected["deprecated_model_ids"]
 
 
 async def test_hello_ack_carries_every_catalog_vendor(
@@ -831,6 +838,60 @@ async def test_tier_defaults_follow_the_settings_that_move_them(
     refreshed = reply["registry"]
     assert isinstance(refreshed, dict)
     assert refreshed["tier_defaults"] == moved
+
+
+async def test_a_deprecated_model_is_named_apart_from_a_removed_one(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client tells a still-working deprecated pick from an id the catalog dropped."""
+    vendor = CATALOG_VENDORS[0]
+    source = catalog_source(vendor)
+    assert source is not None
+    shipped = CloudCatalogStore(Path("/nonexistent-kodo-dir")).read(vendor).models
+    current = [m for m in shipped if not m.deprecated]
+    assert current, "premise: the shipped catalog holds a current model"
+    hidden = CloudModelInfo(
+        vendor=vendor, model_id="kodo-test-deprecated", name="d", deprecated=True
+    )
+
+    async def replay(api_key: str, session: object) -> list[CloudModelInfo]:
+        return [*current, hidden]
+
+    monkeypatch.setattr(source, "fetch", replay)
+    reply = await _request(ws, "cloud.models.refresh", vendor=vendor, api_key="sk-x")
+    registry = reply["registry"]
+    assert isinstance(registry, dict)
+    assert "kodo-test-deprecated" in registry["deprecated_model_ids"]
+    assert "kodo-test-deprecated" not in [m["model_id"] for m in registry["models"]]
+    assert not set(registry["deprecated_model_ids"]) & {m.model_id for m in current}
+
+
+async def test_config_reload_ack_carries_the_tier_defaults_a_setting_moved(
+    _temp_home: Path, ws: aiohttp.ClientWebSocketResponse
+) -> None:
+    """Turning meta_contributor_tier on is a settings write + config.reload; the ack shows it."""
+    vendor, settings = "meta", {"meta_contributor_tier": True}
+    kodo_dir = kodo_user_dir()
+    before = await _request(ws, "config.reload")
+    registry = before["cloud_registry"]
+    assert isinstance(registry, dict)
+    moved = {
+        t: get_cloud_tier_default(vendor, t, kodo_dir, settings)
+        for t in ("low", "medium", "high", "max")
+    }
+    assert registry[vendor]["tier_defaults"] != moved, (
+        "premise: meta_contributor_tier moves at least one Meta tier default"
+    )
+    settings_path = _temp_home / ".kodo" / "etc" / "settings.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+
+    after = await _request(ws, "config.reload")
+    assert after["type"] == "config.reload.ack"
+    reloaded = after["cloud_registry"]
+    assert isinstance(reloaded, dict)
+    assert set(reloaded) == set(CATALOG_VENDORS)
+    assert reloaded[vendor]["tier_defaults"] == moved
 
 
 async def test_cloud_models_refresh_failure_reports_the_error_without_the_key(

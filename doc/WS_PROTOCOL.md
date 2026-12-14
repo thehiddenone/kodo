@@ -267,13 +267,20 @@ catalog or, before the first fetch, the shipped snapshot: `fetched_at` is the
 Unix time of the fetch behind it (`null` = the shipped snapshot),
 `refresh_error` the last refresh failure in this server process (`null` when
 none), `tier_defaults` each effort tier's default model (what a tier with no
-stored pick runs), and `models` the visible (non-deprecated) models. A
+stored pick runs), `models` the visible (non-deprecated) models, and
+`deprecated_model_ids` the ids of the vendor's deprecated catalog models
+(hidden from pickers, in catalog order). A stored pick named there still runs
+as-is; a stored pick in neither `models` nor `deprecated_model_ids` is gone
+from the catalog and the server runs the tier default instead
+(doc/CLOUD_CATALOG.md §10). A
 model's `pricing` is its base price tier in USD per million tokens (`null` =
 price unknown); `max_output_tokens`/`context_window` `0` mean unknown;
 `thinking_tiers` are the tiers that model accepts (the session tier is
-clamped to them; `[]` = the model takes no tier). The object changes only
-when a refresh lands — `cloud.models.refresh` (§7.6o) returns the vendor's new
-object; `local_registry` is the JSON catalog (shipped
+clamped to them; `[]` = the model takes no tier). The object changes when
+a refresh lands — `cloud.models.refresh` (§7.6o) returns the vendor's new
+object — and when a setting that moves a vendor's `tier_defaults` changes
+(Meta's `meta_contributor_tier`): `config.reload.ack` (§7.5) carries the whole
+`cloud_registry` again under the reloaded settings; `local_registry` is the JSON catalog (shipped
 entries, plus `~/.kodo/local_llms/` files that add or replace them — re-read on
 every push, doc/LLM_REGISTRY.md §4.0) merged with the user's custom collection,
 and can change mid-session (see §5.12a).
@@ -2134,8 +2141,14 @@ Tells the server to re-read `~/.kodo/etc/settings.json`. The primary use is mode
 Response:
 
 ```json
-{ "type": "config.reload.ack" }
+{ "type": "config.reload.ack", "cloud_registry": { "anthropic": { ... }, ... } }
 ```
+
+`cloud_registry` is the same object `hello.ack` carries (§4), computed under
+the settings just reloaded. A setting can move a vendor's `tier_defaults`
+(Meta's `meta_contributor_tier` switches every Meta tier to its contributor
+model), and a client that shows a tier's default must replace its copy with
+this one, as it does with a `cloud.models.refresh.ack` registry.
 
 The full `mode`/`active_cloud_vendor`/`models` schema is documented in [SETTINGS.md](SETTINGS.md) §2.2 and [LLM_REGISTRY.md](LLM_REGISTRY.md) §5. Cloud vendor/effort-tier selection (the Cloud AI Settings webview's vertically-stacked effort panels), the per-vendor "use one model for all effort levels" shortcut (`models.cloud_uniform.<vendor>` — SETTINGS.md §2.2d, LLM_REGISTRY.md §3c), and local-model selection are all plain settings.json writes followed by `config.reload` — there is no dedicated WS message for any of them. **A new cloud model** of a catalog vendor appears once the vendor's catalog lists it (`cloud.models.refresh`, §7.6o; doc/CLOUD_CATALOG.md); **adding a local model** is done live via the §7.6 `local_llm.add_*` commands.
 
@@ -2715,7 +2728,8 @@ Control connection only. Re-fetches the cloud model catalog of one of the
 seven cloud-catalog vendors (`anthropic`, `openai`, `meta`, `google`,
 `alibaba`, `deepseek`, `kimi`; doc/CLOUD_CATALOG.md §8). kodo-vsix sends it
 for each vendor with an active key whose `cloud_registry[vendor].fetched_at`
-is `null` or older than 12 h — on every `hello.ack` and on a 12 h timer — when
+is `null` or older than 12 h — on every `hello.ack` and on an hourly sweep
+(refreshing only catalogs older than 12 h) — when
 a key is added or made active, and from the vendor tab's "Refresh model
 list" button; `kodo-headless` sends it once after `hello` for the run's
 vendor, with the environment's key.

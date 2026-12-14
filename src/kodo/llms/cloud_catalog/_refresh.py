@@ -2,9 +2,11 @@
 
 :func:`refresh_cloud_catalog` runs one ``fetch`` and writes the user cache. A
 failure never touches the cache — the last-known-good catalog (or the shipped
-snapshot) stays in effect — and is remembered in-process so the wire payload
-can show it (:func:`get_cloud_catalog_status`). The API key is never logged
-and is scrubbed from any error text before it is logged or returned.
+snapshot) stays in effect, and a fetch that keeps no model at all counts as a
+failure (a renamed vendor field must not blank every tier default) — and is
+remembered in-process so the wire payload can show it
+(:func:`get_cloud_catalog_status`). The API key is never logged and is
+scrubbed from any error text before it is logged or returned.
 """
 
 from __future__ import annotations
@@ -132,8 +134,9 @@ async def refresh_cloud_catalog(
     """Fetch *vendor*'s catalog and write it to the user cache.
 
     Never raises: any failure (unknown vendor, missing key, HTTP, parse,
-    timeout, write) is logged as a warning — without the key — and returned
-    as :attr:`CloudCatalogRefresh.error`, with the cache left untouched.
+    timeout, write, or a fetch that keeps no model at all) is logged as a
+    warning — without the key — and returned as
+    :attr:`CloudCatalogRefresh.error`, with the cache left untouched.
 
     Args:
         vendor (str): Vendor key.
@@ -156,6 +159,8 @@ async def refresh_cloud_catalog(
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
             models = await asyncio.wait_for(source.fetch(api_key, session), timeout)
+        if not models:
+            raise ValueError(f"The {vendor} model list holds no drivable model")
         if _overtaken(key, attempt):
             return CloudCatalogRefresh(models=store.read(vendor).visible, error=None)
         store.write(vendor, models, time.time())

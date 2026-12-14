@@ -65,12 +65,8 @@ def _temp_home(
     async def _no_op() -> None:
         return None
 
-    async def _no_op_refresh_loop(_kodo_dir: Path) -> None:
-        return None
-
     monkeypatch.setattr(f"{_APP}.start_titling", _record_start_titling)
     monkeypatch.setattr(f"{_APP}.stop_titling", _no_op)
-    monkeypatch.setattr(f"{_APP}.run_openrouter_catalog_refresh_loop", _no_op_refresh_loop)
     monkeypatch.setattr(f"{_APP}.ensure_all_utils", lambda _kodo_dir: {})
     monkeypatch.setattr(f"{_APP}.find_running_server", lambda _kodo_dir: None)
     monkeypatch.setattr(f"{_APP}.find_installed", lambda _kodo_dir: None)
@@ -784,7 +780,8 @@ async def test_config_reload_notifies_live_sessions_and_acks(
 ) -> None:
     await _open_session(ws)
     reply = await _request(ws, "config.reload")
-    assert reply == {"type": "config.reload.ack"}
+    assert reply["type"] == "config.reload.ack"
+    assert isinstance(reply["cloud_registry"], dict)
 
 
 async def test_config_reload_failure_is_a_recoverable_error(

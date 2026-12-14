@@ -5,6 +5,7 @@ Vendors and models are read off the catalogs, never hardcoded.
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from kodo.llms import (
     CloudModelInfo,
     Usage,
     find_cloud_vendor,
+    get_cloud_deprecated_model_ids,
     get_cloud_entry,
     get_cloud_registry,
     get_cloud_tier_default,
@@ -21,7 +23,7 @@ from kodo.llms import (
     get_cloud_vendor_module,
     get_context_window,
 )
-from kodo.llms.cloud_catalog import CloudCatalogStore, catalog_source
+from kodo.llms.cloud_catalog import CloudCatalogStore, CloudPricing, catalog_source
 
 _TIERS = ("low", "medium", "high", "max")
 
@@ -74,6 +76,11 @@ def test_deprecated_models_resolve_but_are_not_listed(tmp_path: Path) -> None:
     assert find_cloud_vendor("retired-1", tmp_path) == vendor
     entry = get_cloud_entry(vendor, "retired-1", tmp_path)
     assert entry is not None and entry.deprecated
+    assert get_cloud_deprecated_model_ids(vendor, tmp_path) == ("retired-1",)
+
+
+def test_non_catalog_vendors_have_no_deprecated_ids(tmp_path: Path) -> None:
+    assert get_cloud_deprecated_model_ids("openrouter", tmp_path) == ()
 
 
 @pytest.mark.parametrize("vendor", CATALOG_VENDORS)
@@ -163,6 +170,25 @@ def test_catalogued_models_are_priced_by_their_catalog_price(tmp_path: Path) -> 
         usage = _usage(model.model_id)
         expected = model.pricing.cost(usage) if model.pricing is not None else 0.0
         assert usage.usd_cost == pytest.approx(expected), model.model_id
+
+
+def test_a_table_price_is_looked_up_again_at_call_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dated table price change (Google's) applies although the catalog is memoised."""
+    vendor, model = next(
+        (v, m) for v, m in _all_models(tmp_path) if m.pricing and m.pricing.source == "table"
+    )
+    source = catalog_source(vendor)
+    assert source is not None and model.pricing is not None
+    old = model.pricing.base
+    new = dataclasses.replace(old, input=old.input * 2 + 1, output=old.output * 2 + 1)
+    changed = CloudPricing(tiers=(new,), source="table")
+    monkeypatch.setattr(source, "table_pricing", lambda model_id: changed)
+    usage = _usage(model.model_id)
+    assert get_cloud_entry(vendor, model.model_id, tmp_path) is not None
+    assert usage.usd_cost == pytest.approx(changed.cost(usage))
+    assert usage.usd_cost != pytest.approx(model.pricing.cost(usage))
 
 
 @pytest.mark.parametrize("vendor", CATALOG_VENDORS)

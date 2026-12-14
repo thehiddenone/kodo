@@ -86,8 +86,10 @@ def _usage_counts(usage: CompletionUsage) -> tuple[int, int, int, int]:
     """
     prompt = usage.prompt_tokens
     details = usage.prompt_tokens_details
-    cached = details.cached_tokens if details is not None else None
-    written = details.cache_write_tokens if details is not None else None
+    # getattr: cache_write_tokens is a field only from openai 2.54 on (the
+    # floor is 2.41), so on an older SDK it exists only when Google sends it.
+    cached: object = getattr(details, "cached_tokens", None)
+    written: object = getattr(details, "cache_write_tokens", None)
     cache_read = cached if isinstance(cached, int) else 0
     cache_write = written if isinstance(written, int) else 0
     total = usage.total_tokens
