@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "vendor": "google",
-  "generated_at": 1797225690.8950589,
+  "generated_at": 1797227300.094805,
   "fetched_at": null,
   "models": [
     {
@@ -126,21 +126,6 @@
     },
     {
       "vendor": "google",
-      "model_id": "gemini-3.1-flash-lite",
-      "name": "Gemini 3.1 Flash Lite",
-      "description": "Gemini 3.1 Flash Lite",
-      "recommendation": "",
-      "context_window": 1048576,
-      "max_output_tokens": 65536,
-      "pricing": null,
-      "thinking_tiers": [],
-      "thinking_default": "",
-      "hints": {},
-      "created": 0,
-      "deprecated": false
-    },
-    {
-      "vendor": "google",
       "model_id": "gemini-3-flash-preview",
       "name": "Gemini 3 Flash Preview",
       "description": "Gemini 3 Flash Preview",
@@ -216,6 +201,21 @@
     },
     {
       "vendor": "google",
+      "model_id": "gemini-3.1-flash-lite",
+      "name": "Gemini 3.1 Flash Lite",
+      "description": "Gemini 3.1 Flash Lite",
+      "recommendation": "",
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "pricing": null,
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 0,
+      "deprecated": true
+    },
+    {
+      "vendor": "google",
       "model_id": "gemini-3.5-flash",
       "name": "Gemini 3.5 Flash",
       "description": "Gemini 3.5 Flash",
@@ -227,7 +227,7 @@
       "thinking_default": "",
       "hints": {},
       "created": 0,
-      "deprecated": false
+      "deprecated": true
     },
     {
       "vendor": "google",
@@ -242,7 +242,7 @@
       "thinking_default": "",
       "hints": {},
       "created": 0,
-      "deprecated": false
+      "deprecated": true
     },
     {
       "vendor": "google",

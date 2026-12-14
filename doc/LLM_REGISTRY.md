@@ -362,15 +362,29 @@ drop every live, TTS, transcription, music, embedding, image, video,
 robotics, agent and Gemma model without an id pattern. The `-latest` rule drops
 the moving aliases (`gemini-flash-latest`, …), which Google repoints at a new
 release after two weeks' notice, so their price and limits change under the
-same id. Previews are kept. On 2026-12-13 the rule keeps 17 ids, 13 visible:
+same id. Previews are kept. On 2026-12-13 the rule keeps 17 ids, 10 visible:
 `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`,
 `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`,
-`gemini-3.1-pro-preview-customtools`, `gemini-3.1-flash-lite`,
-`gemini-3-flash-preview`, `gemini-2.5-flash-lite` (Google serves it only to
-accounts that used 2.5 before), `gemini-3.5-flash` and `gemini-3.7-flash`
-(live but on neither Google's models nor pricing page). Four are deprecated:
-`gemini-4-argon`, `gemini-2.5-flash`, `gemini-2.5-pro` and
-`gemini-3.1-flash-lite-preview`.
+`gemini-3.1-pro-preview-customtools`, `gemini-3-flash-preview` and
+`gemini-2.5-flash-lite` (Google serves it only to accounts that used 2.5
+before). Seven are hidden as deprecated: `gemini-4-argon`, `gemini-2.5-flash`,
+`gemini-2.5-pro`, `gemini-3.1-flash-lite-preview`, `gemini-3.1-flash-lite`
+(shutdown date 2027-05-07 on Google's deprecations page; D1 hides
+shutdown-dated models even before the date) and `gemini-3.5-flash` /
+`gemini-3.7-flash`, which the deprecations page lists as no longer available
+in AI Studio, their endpoints rerouted to `gemini-3.6-flash` /
+`gemini-3.8-flash`.
+
+Rules 1 and 3 are proxies, not drivability properties: Kōdo never calls
+`batchGenerateContent`, and 1,048,576 is simply the context size of every
+chat model in the 2026-12-13 list. The API has no tool-use or output-modality
+field, and without the two rules the generate-and-think models that remain are
+image, omni, computer-use, Deep Research and robotics models. The price is that
+`gemma-4-26b-a4b-it`, `gemma-4-31b-it` (262K, no batch; `gemma-4-31b-it`
+accepted a streamed tool request live) and `gemini-robotics-er-2-preview`
+(131K) are dropped, and a future chat model under 1M tokens or without batch
+support would be dropped too. Re-check the kept set against the live list
+whenever the snapshot is regenerated.
 
 From the API: id, display name (`displayName`, so "Gemini 3.5 Flash Lite"
 without Google's marketing hyphen), description, context window
@@ -379,10 +393,18 @@ prices, no deprecation status, no thinking levels and no ranking, so those
 come from Kōdo tables in `google/_catalog_table.py`, each citing the
 aistudio.google.com page it came from (2026-12-13):
 
-* `DEPRECATED_MODELS`: deprecated or shut-down ids from Google's models page.
-  They are flagged `deprecated` at fetch time and again by `enrich`, so a table
-  update reaches an older cache. Pickers hide them; a stored pick still
-  resolves.
+* `DEPRECATED_MODELS`: deprecated, rerouted, shut-down or shutdown-dated ids
+  from Google's models and deprecations pages. They are flagged `deprecated`
+  at fetch time and again by `enrich`, so a table update reaches an older
+  cache. Pickers hide them; a stored pick still resolves.
+* `REROUTED_MODELS`: deprecated id → the model Google now serves it with
+  (`gemini-2.5-pro` → `gemini-3.8-flash`, `gemini-2.5-flash` →
+  `gemini-3.5-flash-lite`, `gemini-3.5-flash` → `gemini-3.6-flash`,
+  `gemini-3.7-flash` → `gemini-3.8-flash`). Such an id gets the replacement's
+  price and thinking levels, since Google bills it "at Gemini 3.8 Flash rates"
+  (etc.; the page names no rate for the 3.5/3.7 pair, so the replacement's is
+  assumed). `gemini-4-argon` is not listed: until its 2026-12-15 reroute it is
+  its own model with its own (Carbon-equal) row.
 * `DISPLAY_ORDER`: picker order, flagship first (Carbon, Neon, Hydrogen, then
   previous-generation and preview models). Unlisted models follow in API order.
 * `prices_on(day)`: Paid-tier Standard text prices by exact id, with
@@ -394,13 +416,14 @@ aistudio.google.com page it came from (2026-12-13):
   today's date. A catalog read is memoised until the cache file or the process
   changes, so a new price applies after the next refresh or restart.
   `cache_write` is otherwise `0.0`, and per-hour cache storage is not modelled.
-  Models with no row on the pricing page are shown as "price unknown".
+  Models with no row on the pricing page (and no reroute) are shown as "price
+  unknown".
 * `THINKING_TIERS`: each model's documented levels and its own default, from
-  the thinking page. Models the page does not list (`gemini-3.5-flash`,
-  `gemini-3.7-flash`, `gemini-3.1-pro-preview-customtools`) get no tiers, and
-  the plugin sends them no `reasoning_effort`.
+  the thinking page. A rerouted id takes its replacement's row. A model the
+  page does not list (`gemini-3.1-pro-preview-customtools`) gets no tiers, and
+  the plugin sends it no `reasoning_effort`.
 * `RECOMMENDATIONS`: Kōdo's blurbs.
-* `TIER_PREFERENCES` (D2): `low` `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`;
+* `TIER_PREFERENCES` (D2): `low` `gemini-3.5-flash-lite` → `gemini-3.6-flash`;
   `medium` `gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.6-flash`;
   `high` `gemini-4-neon` → `gemini-4-carbon` → `gemini-3.8-flash` →
   `gemini-3.6-flash`; `max` `gemini-4-carbon` → `gemini-4-neon` →

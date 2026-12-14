@@ -7,8 +7,10 @@ generation methods and a bare ``thinking: true`` flag
 shutdown status, no thinking levels or defaults, and no ranking, so those
 facts live here:
 
-* :data:`DEPRECATED_MODELS`: the API still lists deprecated and shut-down
-  models and marks none of them.
+* :data:`DEPRECATED_MODELS`: the API still lists deprecated, rerouted and
+  shutdown-dated models and marks none of them.
+* :data:`REROUTED_MODELS`: deprecated ids whose requests Google now serves
+  with another model, which Kōdo prices and drives as that model.
 * :data:`DISPLAY_ORDER`: flagship-first order for the picker. The API lists
   models in no meaningful order.
 * :data:`RECOMMENDATIONS`: "when to pick this" blurbs.
@@ -33,6 +35,7 @@ __all__ = [
     "DISPLAY_ORDER",
     "MODEL_PREFIX",
     "RECOMMENDATIONS",
+    "REROUTED_MODELS",
     "THINKING_FAMILY",
     "THINKING_TIERS",
     "TIER_PREFERENCES",
@@ -48,20 +51,31 @@ DISPLAY_NAME = "Google"
 #: old session log).
 MODEL_PREFIX = "gemini-"
 
-#: Models Google has deprecated or shut down that its API may still list. They
-#: stay resolvable by id (a stored pick keeps working while Google still serves
-#: or reroutes it) but pickers hide them (doc D1).
+#: Models Google has deprecated, rerouted to another model, shut down or given
+#: a shutdown date (even a future one: doc D1 hides "shutdown-dated" models)
+#: that its API may still list. They stay resolvable by id (a stored pick keeps
+#: working while Google still serves or reroutes it) but pickers hide them.
 # source: https://aistudio.google.com/docs/models, 2026-12-13
 # gemini-4-argon: "Effective December 15, 2026, it will no longer be available
 # to select in Google AI Studio" (requests route to gemini-4-carbon);
 # gemini-2.5-flash / gemini-2.5-pro: "deprecated and no longer available to
-# select in Google AI Studio"; the rest are listed under "Previous models" as
-# shut down.
+# select in Google AI Studio"; gemini-3-pro-preview, gemini-2.0-flash and
+# gemini-2.0-flash-lite are listed under "Previous models" as shut down.
+# source: https://aistudio.google.com/docs/deprecations, 2026-12-13
+# gemini-3.5-flash / gemini-3.7-flash: "is no longer available in Google AI
+# Studio; the endpoint is not shutting down and automatically routes API
+# requests to gemini-3.6-flash" / "... to gemini-3.8-flash";
+# gemini-3.1-flash-lite: shutdown date "May 7, 2027", replacement
+# gemini-3.5-flash-lite; gemini-3.1-flash-lite-preview: shutdown date
+# "May 25, 2026".
 DEPRECATED_MODELS: frozenset[str] = frozenset(
     {
         "gemini-4-argon",
         "gemini-2.5-flash",
         "gemini-2.5-pro",
+        "gemini-3.5-flash",
+        "gemini-3.7-flash",
+        "gemini-3.1-flash-lite",
         "gemini-3.1-flash-lite-preview",
         "gemini-3-pro-preview",
         "gemini-2.0-flash",
@@ -82,10 +96,31 @@ DISPLAY_ORDER: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
     "gemini-3.1-pro-preview",
     "gemini-3.1-pro-preview-customtools",
-    "gemini-3.1-flash-lite",
     "gemini-3-flash-preview",
     "gemini-2.5-flash-lite",
 )
+
+#: Deprecated id -> the model Google now serves its requests with. Such an id
+#: gets the replacement's price and thinking levels (:mod:`._catalog`'s
+#: ``enrich``), since that is the model the request reaches and is billed as.
+#: gemini-4-argon is not listed: until its reroute on 2026-12-15 it is its own
+#: model, priced like gemini-4-carbon in :func:`prices_on`.
+# source: https://aistudio.google.com/docs/deprecations, 2026-12-13
+# "API requests to gemini-2.5-pro automatically route to the replacement model,
+# gemini-3.8-flash, at Gemini 3.8 Flash rates"; "API requests to
+# gemini-2.5-flash automatically route to the replacement model,
+# gemini-3.5-flash-lite, at Gemini 3.5 Flash-Lite rates" (both effective
+# December 1, 2026); gemini-3.5-flash / gemini-3.7-flash "automatically routes
+# API requests to gemini-3.6-flash" / "gemini-3.8-flash" (the page states no
+# rate for these two; Kōdo assumes the replacement's, as for the others). Live
+# calls on 2026-12-13 accepted reasoning_effort "minimal" on gemini-3.5-flash
+# and "low" on gemini-3.7-flash; gemini-2.5-* answer 404 to new accounts.
+REROUTED_MODELS: dict[str, str] = {
+    "gemini-2.5-pro": "gemini-3.8-flash",
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-3.5-flash": "gemini-3.6-flash",
+    "gemini-3.7-flash": "gemini-3.8-flash",
+}
 
 #: "When to pick this" blurb per model. No vendor API provides one.
 # source: Kōdo's wording of each model's summary on
@@ -131,9 +166,10 @@ _G3 = ("minimal", "low", "medium", "high")
 
 #: Per model: (levels it accepts, its own default level). A model absent here
 #: takes no level from Kōdo: the request carries no ``reasoning_effort`` and
-#: Google applies the model's own default. That covers gemini-3.5-flash,
-#: gemini-3.7-flash and gemini-3.1-pro-preview-customtools, which the thinking
-#: page does not list. gemini-2.5-flash-lite's own default is "Off", which is
+#: Google applies the model's own default. That covers
+#: gemini-3.1-pro-preview-customtools, which the thinking page does not list
+#: (a :data:`REROUTED_MODELS` id takes its replacement's row).
+#: gemini-2.5-flash-lite's own default is "Off", which is
 #: no level in this vocabulary, so its default is unknown ("").
 # source: https://aistudio.google.com/docs/thinking ("Default Thinking" and
 # "Levels Supported" columns), 2026-12-13
@@ -166,9 +202,9 @@ def prices_on(day: date) -> dict[str, CloudPricing]:
     Keyed by exact model id; the API lists no dated variants that would need
     a prefix rule. Text prices only (Kōdo sends no audio). ``cache_write`` is
     ``0.0`` while Google bills no write. The per-hour cache storage price is
-    not a per-token price and is left out. Models without a row on the page
-    (gemini-3.5-flash, gemini-3.7-flash, gemini-2.5-flash, gemini-2.5-pro and
-    the ``-latest`` aliases) have no price: Kōdo shows them as "price unknown".
+    not a per-token price and is left out. A :data:`REROUTED_MODELS` id has
+    no row of its own: it is priced as its replacement. Any other model
+    without a row has no price: Kōdo shows it as "price unknown".
 
     Args:
         day (date): The day to price.
@@ -213,10 +249,10 @@ def prices_on(day: date) -> dict[str, CloudPricing]:
 #: D2): the Gemini 4 lineup first, previous-generation models as fallbacks.
 #: gemini-2.5-flash-lite is left out because Google no longer serves it to new
 #: accounts (a live call on 2026-12-13 answered 404 "no longer available to new
-#: users").
+#: users"); gemini-3.1-flash-lite because it is shutdown-dated (hidden).
 # source: Kōdo policy over the lineup on https://aistudio.google.com/docs/models, 2026-12-13
 TIER_PREFERENCES: dict[str, tuple[str, ...]] = {
-    "low": ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
+    "low": ("gemini-3.5-flash-lite", "gemini-3.6-flash"),
     "medium": ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"),
     "high": ("gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.6-flash"),
     "max": (

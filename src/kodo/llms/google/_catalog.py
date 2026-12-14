@@ -27,11 +27,13 @@ pinned model instead. The API has no alias field.
 **Previews** (``-preview`` ids) are kept: Google sells them, and
 ``gemini-3.1-pro-preview`` is its only 3.1 Pro. **Dated snapshots**: none of
 the kept ids is dated; any that appears is kept like any other id.
-**Deprecated and shut-down** models are still listed by the API, which marks
-none of them. :data:`~._catalog_table.DEPRECATED_MODELS` (from Google's models
-page) flags them ``deprecated=True``, both here and again in :meth:`enrich`,
-so a table update reaches a catalog fetched before it. Pickers hide them
-(doc D1) but a stored pick still resolves.
+**Deprecated, rerouted and shutdown-dated** models are still listed by the
+API, which marks none of them. :data:`~._catalog_table.DEPRECATED_MODELS`
+(from Google's models and deprecations pages) flags them ``deprecated=True``,
+both here and again in :meth:`enrich`, so a table update reaches a catalog
+fetched before it. Pickers hide them (doc D1) but a stored pick still
+resolves. A rerouted id (:data:`~._catalog_table.REROUTED_MODELS`) is priced
+and given thinking levels as the model Google serves it with.
 
 **Order.** :data:`~._catalog_table.DISPLAY_ORDER` (flagship first), then every
 other kept model in the API's order.
@@ -66,6 +68,7 @@ from ._catalog_table import (
     DISPLAY_ORDER,
     MODEL_PREFIX,
     RECOMMENDATIONS,
+    REROUTED_MODELS,
     THINKING_FAMILY,
     THINKING_TIERS,
     TIER_PREFERENCES,
@@ -157,7 +160,9 @@ class GoogleCatalogSource(CloudCatalogSource):
             CloudModelInfo: The completed model. No API value is overridden;
             ``deprecated`` is only ever turned on.
         """
-        tiers, default = THINKING_TIERS.get(model.model_id, ((), ""))
+        tiers, default = THINKING_TIERS.get(
+            REROUTED_MODELS.get(model.model_id, model.model_id), ((), "")
+        )
         filled = fill_from_table(
             model,
             recommendation=RECOMMENDATIONS.get(model.model_id, ""),
@@ -172,6 +177,8 @@ class GoogleCatalogSource(CloudCatalogSource):
     def table_pricing(self, model_id: str) -> CloudPricing | None:
         """Today's table price of *model_id*, matched by exact id.
 
+        A rerouted id is priced as the model Google serves it with.
+
         Args:
             model_id (str): Any Gemini model id.
 
@@ -179,7 +186,7 @@ class GoogleCatalogSource(CloudCatalogSource):
             CloudPricing | None: The price, or ``None`` for a model the
             pricing page has no row for.
         """
-        return prices_on(date.today()).get(model_id)
+        return prices_on(date.today()).get(REROUTED_MODELS.get(model_id, model_id))
 
     @staticmethod
     def __parse_page(body: object) -> tuple[list[object], str]:

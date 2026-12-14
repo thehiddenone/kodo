@@ -33,6 +33,7 @@ from kodo.llms.google import (
     CATALOG_SOURCE,
     DEPRECATED_MODELS,
     DISPLAY_ORDER,
+    REROUTED_MODELS,
     GeminiPlugin,
     prices_on,
 )
@@ -237,7 +238,7 @@ async def test_enrich_fills_price_tiers_and_recommendation_from_the_tables() -> 
     today = prices_on(date.today())
     for fetched in await _fetched():
         model = CATALOG_SOURCE.enrich(fetched)
-        assert model.pricing == today.get(model.model_id)
+        assert model.pricing == today.get(REROUTED_MODELS.get(model.model_id, model.model_id))
         assert set(model.thinking_tiers) <= set(_family_tiers())
         assert (model.name, model.context_window, model.max_output_tokens) == (
             fetched.name,
@@ -334,13 +335,38 @@ def test_scheduled_price_changes_take_effect_on_their_day() -> None:
             assert new.cache_write == pytest.approx(new.input * 1.25)
 
 
-async def test_unpriced_models_are_shown_as_price_unknown(tmp_path: Path) -> None:
+async def test_a_model_without_a_price_row_is_shown_as_price_unknown(tmp_path: Path) -> None:
+    """D1: a drivable model the pricing table lacks is still listed, unpriced."""
+    models = await _fetched()
+    visible = next(m for m in models if not m.deprecated)
+    unknown = dataclasses.replace(visible, model_id="gemini-unlisted-test-model")
+    assert CATALOG_SOURCE.table_pricing(unknown.model_id) is None
+    CloudCatalogStore(tmp_path).write("google", [*models, unknown], 1.0)
+    shown = {m.model_id: m for m in CloudCatalogView("google", tmp_path).models()}
+    assert unknown.model_id in shown
+    assert shown[unknown.model_id].pricing is None
+
+
+async def test_rerouted_models_are_hidden_but_priced_and_driven_as_their_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await _store_fetched(tmp_path)
     view = CloudCatalogView("google", tmp_path)
-    unpriced = [m for m in view.models() if m.pricing is None]
-    assert unpriced, "premise: Google lists models its pricing page has no row for"
-    for model in unpriced:
-        assert CATALOG_SOURCE.table_pricing(model.model_id) is None, model.model_id
+    visible = {m.model_id for m in view.models()}
+    listed = {m.model_id for m in await _fetched()}
+    assert REROUTED_MODELS, "premise: Google reroutes some deprecated ids"
+    for old, new in REROUTED_MODELS.items():
+        assert old in DEPRECATED_MODELS and old not in visible, old
+        assert CATALOG_SOURCE.table_pricing(old) == CATALOG_SOURCE.table_pricing(new) is not None
+        if old not in listed:
+            continue
+        served, replacement = view.get(old), view.get(new)
+        assert served is not None and replacement is not None, old
+        assert served.pricing == replacement.pricing
+        assert served.thinking_tiers == replacement.thinking_tiers
+        for level in _family_tiers():
+            kwargs = await _request(tmp_path, old, level, monkeypatch)
+            assert kwargs["reasoning_effort"] == view.request_tier(new, level), (old, level)
 
 
 # ---------------------------------------------------------------------------
