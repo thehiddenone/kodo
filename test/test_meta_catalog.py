@@ -600,6 +600,16 @@ async def test_usage_input_tokens_exclude_the_cached_prefix(
     assert usage.cache_write_tokens == 0
 
 
+async def test_usage_input_tokens_never_go_below_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models = await _write_recorded_catalog(tmp_path)
+    usage_in = {**_RECORDED_USAGE, "input_tokens": 5, "input_tokens_details": {"cached_tokens": 9}}
+    _, usage = await _run(tmp_path, models[0].model_id, None, monkeypatch, usage=usage_in)
+    assert usage.input_tokens == 0
+    assert usage.cache_read_tokens == 9
+
+
 async def test_cached_tokens_are_billed_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
