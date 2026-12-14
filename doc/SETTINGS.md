@@ -123,7 +123,7 @@ no Auto-mode toggle for Bedrock.
 ### 2.2a `meta_contributor_tier`
 
 Whether Meta's account-wide "contributor" pricing tier is active — trades
-heavily discounted Muse Spark 1.2 token pricing for permission to train
+heavily discounted Muse Spark 1.3/1.2 token pricing for permission to train
 future Meta models on the account's prompts/completions (doc/LLM_REGISTRY.md
 §3). `false` by default. Real-world eligibility is country-restricted; the
 Cloud AI Settings webview's Meta tab shows a warning and a pointer to Meta's
@@ -135,9 +135,13 @@ a plain settings.json write (`extension/cloud-ai-settings.ts`'s
 `setMetaContributorTier`) followed by `config.reload`, no dedicated WS
 command. Read fresh, per LLM dispatch, by `kodo/runtime/_engine/_llm.py`'s
 Meta vendor factory and passed into `MusePlugin`'s constructor — when `true`,
-every outbound Meta call's model id gets a `-contributor` suffix, both in the
+a call to a model whose contributor-mode variant Meta's model list includes
+(Muse Spark 1.3 and 1.2 today) goes to that `<id>-contributor` id, both in the
 literal API request and in the `Usage.model` reported back for pricing
-(`kodo/llms/meta/_muse.py`, `_catalog_table.py`'s `PRICES`).
+(`kodo/llms/meta/_muse.py`, `_catalog_table.py`'s `PRICES`); its reasoning
+effort is capped at the variant's own highest tier (`xhigh` on
+`muse-spark-1.3-contributor`). Muse Wonder, Muse Ember and Muse Spark 1.1 have
+no contributor mode and keep running at standard rates.
 
 ```json
 { "meta_contributor_tier": false }

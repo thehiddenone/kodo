@@ -271,43 +271,74 @@ stops at the output limit ends with `response.incomplete` (no
 `response.completed`); the plugin finishes the turn from that event with
 stop reason `max_tokens`.
 
-Today's Meta entry (`kodo/llms/meta/`, plugin class `MusePlugin`) —
-`muse-spark-1.2` (source: <https://dev.meta.ai/docs/>, as of 2026-08-12), the
-one and only model Meta's Model API offers. Unlike Anthropic/OpenAI, Meta has
-no effort-tiered lineup at all, so `_META_MODELS` holds a single
-`CloudModelInfo` and the tier preferences (`TIER_PREFERENCES`) maps
-all four effort tiers to it. Meta's Model API is drop-in compatible with the
-`openai` Python SDK — its own quickstart docs use Responses-API-specific
-parameter names (`reasoningEffort`, `reasoningSummary`,
-`reasoning.encrypted_content`) — so `MusePlugin` reuses that SDK, pointed at
-`https://api.meta.ai/v1` with a Meta-issued key instead of an OpenAI one, and
-its `_convert.py`/`_retry.py` are near-identical copies of the OpenAI
-plugin's own (kept as separate files per vendor-package self-containment,
-not a shared import — see "Adding a cloud vendor or model" below). Since
-there is only one model for all four kodo tiers, there is no per-model
-`_REASONING_EFFORT` table like OpenAI's — one fixed Responses API
-`reasoning.effort` (`"medium"`) applies to every call, same "not worth
-threading kodo's own capability tier through for one vendor" reasoning as
-OpenAI's table. Pricing (`kodo/llms/meta/_catalog_table.py`'s `PRICES`) mirrors OpenAI's table
-shape.
+**Meta** (`kodo/llms/meta/`, plugin class `MusePlugin`) — a fetched catalog.
+`MetaCatalogSource.fetch` (`_catalog.py`) reads `GET https://api.meta.ai/v1/models`
+with the account's key. Each model object carries only `id`, `object`,
+`created` (`0` on every model) and `owned_by` (`"meta"` on every model), so
+no API field separates chat models from the rest or marks one deprecated.
+The **filter** is therefore an id rule: keep an id exactly when it matches
+`^muse-(spark|wonder|ember)-\d+(\.\d+)*$` — a versioned Muse Wonder, Muse
+Spark or Muse Ember id, the three lines Meta documents as its reasoning
+models on the Responses API. It drops the `<id>-contributor` variants
+(reached through `meta_contributor_tier`, below), `muse-image-*`,
+`muse-voice-transcribe-*` and `sam-*`. Previews (Muse Wonder) are kept; Meta
+has no aliases or dated snapshots, so every listed version is kept; the API
+has no deprecation signal, so nothing is fetched as deprecated
+(`_catalog_table.py`'s `DEPRECATED` set, empty today, would hide a model Meta
+retires on paper). The list is not paginated today; an OpenAI-style
+`has_more` + `after` cursor is followed if Meta adds one. On 2026-12-13 the
+list held six drivable models, in Kōdo's display order (`DISPLAY_ORDER`,
+flagship first, unknown ids last): `muse-spark-1.3`, `muse-wonder-1.0`,
+`muse-ember-1.1`, `muse-spark-1.2`, `muse-spark-1.1`, `muse-ember-1.0`.
 
-**Meta's "contributor" tier.** Meta discounts Muse Spark 1.2 usage roughly
-8-12x (`kodo/llms/meta/_catalog_table.py`'s `PRICES`: $1.25/$4.25 per-million input/output at
-standard pricing vs. $0.10/$0.20 for contributor) in exchange for permission
-to train future Meta models on the account's prompts/completions — real-world
-eligibility is country-restricted (see the Cloud AI Settings webview's Meta
-tab, which shows a warning and a pointer to Meta's own docs once enabled).
-This is **not** a second cloud-registry entry a user picks per effort tier —
-it is a single account-wide `settings.json` boolean, `meta_contributor_tier`
-(default `false`, doc/SETTINGS.md §2.2), read fresh by
-`kodo/runtime/_engine/_llm.py`'s Meta vendor factory on every plugin
-resolution and passed into `MusePlugin.__init__(api_key, contributor=...)`.
-When `True`, every outbound call's model id is rewritten with a
-`-contributor` suffix (`muse-spark-1.2` → `muse-spark-1.2-contributor`) —
-both the literal API request and the `Usage.model` the plugin reports back,
-so `compute_cost` prices the call at the discounted row. `supported_models`
-and the cloud registry only ever expose the bare `muse-spark-1.2` id; the
-suffixed variant exists only inside `MusePlugin`'s own request/pricing logic.
+Everything else comes from `_catalog_table.py`, each row citing the Meta docs
+page it came from (dev.meta.ai, as of 2026-12-13): display names (`muse-ember-1.0`
+has none in Meta's docs and shows its id), descriptions, context windows
+(1,048,576 on every model), max output (524,288 on Muse Ember; unknown on
+Spark and Wonder), prices (`PRICES`, exact ids, contributor ids included;
+Muse Ember 1.0 has a long-context tier above 200K prompt tokens, cached
+tokens included; Muse Ember 1.1 is priced at the rates that apply after its
+free period ends on 2026-12-15), per-model reasoning tiers and defaults,
+Kōdo's recommendation blurbs, and the tier preferences (`TIER_PREFERENCES`:
+low → `muse-ember-1.1`, medium/high → `muse-spark-1.3`, max →
+`muse-wonder-1.0`, each followed by older fallbacks). The API reports none of
+these facts, so no table value overrides an API value. A model the API lists
+that the tables do not know still shows up, as its id, with "price unknown"
+and no reasoning-effort control.
+
+The Model API is drop-in compatible with the `openai` SDK, so `MusePlugin`
+points `openai.AsyncOpenAI` at `https://api.meta.ai/v1` and streams the
+Responses API (`store=False`, `reasoning.summary: "auto"`); its
+`_convert.py`/`_retry.py` are near-identical copies of the OpenAI plugin's.
+Every Muse reasoning model takes the same request body; per model, the
+plugin reads from the catalog only `reasoning.effort` — the session tier
+clamped to the model's `thinking_tiers` (`minimal`…`max` on Spark 1.3,
+Wonder and Ember; `minimal`…`xhigh` on Spark 1.2/1.1; none on an unknown
+model, which then reasons at its own default) — and the contributor hints
+below. It sends no `max_output_tokens`. `Usage.input_tokens` is the Responses
+API `input_tokens` minus `input_tokens_details.cached_tokens`, since Meta's
+count includes the cached prefix (doc/CLOUD_CATALOG.md D5).
+
+**Meta's "contributor" mode.** Meta discounts Muse Spark 1.3 and 1.2
+(`PRICES`: $1.25/$4.25 per million input/output tokens in Standard mode vs.
+$0.10/$0.20 in Contributor mode) in exchange for permission to train future
+Meta models on the account's prompts/completions — real-world eligibility is
+country-restricted (see the Cloud AI Settings webview's Meta tab, which shows
+a warning and a pointer to Meta's own docs once enabled). It is **not** a
+second catalog entry a user picks per effort tier — it is a single
+account-wide `settings.json` boolean, `meta_contributor_tier` (default
+`false`, doc/SETTINGS.md §2.2a), read by `kodo/runtime/_engine/_llm.py`'s
+Meta vendor factory on every plugin resolution and passed into
+`MusePlugin(api_key, catalog, contributor=...)`. Whether a model has a
+contributor variant is an API fact: `fetch` records the listed
+`<id>-contributor` as the model's `contributor_model_id` hint. When the
+toggle is on, a call to such a model goes to that id — in the API request and
+in the reported `Usage.model`, so pricing picks the discounted row — with
+the effort clamped again to the `contributor_max_tier` hint where the
+variant accepts fewer tiers (`muse-spark-1.3-contributor` has no `max`). A
+model without a variant (Muse Wonder, Muse Ember, Muse Spark 1.1) is called
+by its own id at standard rates, with one warning per process; a model absent
+from the catalog gets `-contributor` appended, as before the catalog.
 
 Today's Google entry (`kodo/llms/google/`, plugin class `GeminiPlugin`) —
 `gemini-3.6-flash` and `gemini-3.5-flash-lite` (source: web research —
@@ -2369,7 +2400,7 @@ payload unconditionally rather than derived from an installed-model registry.
 | --- | --- | --- | --- | --- |
 | `anthropic` | `anthropic_effort` | low, medium, high, xhigh, max | `high` | `output_config.effort` (adaptive models, tiers from the Models API's `capabilities.effort`) **or** `thinking.budget_tokens` (models that accept budget thinking, Opus/Sonnet 4.6 included) |
 | `openai` | `openai_reasoning_effort` | low, medium, high, xhigh, max | `medium` | Responses API `reasoning.effort` |
-| `meta` | `meta_reasoning_effort` | minimal, low, medium, high, xhigh | `medium` | Responses API `reasoning.effort` |
+| `meta` | `meta_reasoning_effort` | minimal, low, medium, high, xhigh, max | `high` | Responses API `reasoning.effort` (`max` only on the models that accept it) |
 | `google` | `google_thinking_level` | minimal, low, medium, high | `medium` | Chat Completions `reasoning_effort` (Google maps it onto Gemini's thinking levels) |
 | `alibaba` | `alibaba_reasoning_effort` | low, medium, xhigh | `xhigh` | `extra_body.reasoning_effort`, alongside the always-on `enable_thinking` |
 | `deepseek` | `deepseek_reasoning_effort` | low, high, max | `high` | top-level `reasoning_effort`, alongside `extra_body.thinking.type` |
@@ -2384,7 +2415,7 @@ Four rules explain every entry in that table:
    reasoning cannot be disabled on it at all; DeepSeek's and Kimi's have no
    `medium` (DeepSeek folds `medium`/`xhigh` into `high` server-side, so
    offering them would be a UI lie); Alibaba's jumps `medium` → `xhigh`;
-   Meta's has a `minimal` and no `max`. What the user picks is exactly what
+   Meta's starts at `minimal`. What the user picks is exactly what
    goes on the wire, so a tier can never mean one thing in the UI and another
    at the provider.
 2. **Defaults are each vendor's own documented API default**, so a session
@@ -2394,8 +2425,9 @@ Four rules explain every entry in that table:
    `thinking_default` records for display only: the session tier starts at
    the family default `high` and is clamped per model, so a session that
    never touches the control sends `high` to Opus 5.5 and Haiku 5.5, one level
-   above their API default; `meta`'s `medium` is the fixed value the plugin
-   used to send).
+   above their API default; `meta`'s `high` is Meta's documented default for
+   Muse Spark, its flagship line — Muse Wonder and Muse Ember default to
+   `max`).
 3. **Tier sets are vendor-scoped, never model-scoped.** One session talks to
    several of a vendor's models within a single turn — each agent capability
    tier resolves its own `model_id` (`_resolve_model_key`) — so a per-model
@@ -2409,7 +2441,8 @@ Four rules explain every entry in that table:
    `thinking_mode` hint names (and sizes `max_tokens` to match, since
    `budget_tokens` must stay below it and a truncated turn trips the
    watchdog), `KimiPlugin` sends no tier to `kimi-k2.7-code`, whose catalog
-   `thinking_tiers` are empty, and `BedrockPlugin` sends the effort
+   `thinking_tiers` are empty, `MusePlugin` clamps `max` to `xhigh` on Muse
+   Spark 1.2/1.1 and on `muse-spark-1.3-contributor`, and `BedrockPlugin` sends the effort
    only to the Claude families documented to accept one (Bedrock's
    per-model parameters are passthrough-validated, so a guess is a 400 rather
    than an ignored field — §3b). Where the difference is user-visible, the
