@@ -4,6 +4,6 @@ from __future__ import annotations
 
 import sys
 
-from kodo.llms.cloud_catalog import run_snapshot_cli
+from ._cli import run_snapshot_cli
 
 sys.exit(run_snapshot_cli())

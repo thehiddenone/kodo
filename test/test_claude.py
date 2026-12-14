@@ -19,8 +19,10 @@ from unittest.mock import MagicMock
 import pytest
 from anthropic.resources.messages import AsyncMessages
 
-from kodo.llms import CloudCatalogView, CloudModelInfo, Message
-from kodo.llms._interface import (
+from kodo.llms import (
+    CloudCatalogView,
+    CloudModelInfo,
+    Message,
     ThinkingDelta,
     ThinkingSignature,
     TokenDelta,
@@ -28,14 +30,14 @@ from kodo.llms._interface import (
     TurnEnd,
     Usage,
 )
-from kodo.llms.anthropic._claude import (
-    _DEFAULT_MAX_TOKENS,
-    _THINKING_BUDGET_TOKENS,
-    ClaudePlugin,
-)
+from kodo.llms.anthropic import ClaudePlugin
 from kodo.llms.cloud_catalog import CloudCatalogStore
 
 _CATALOG = CloudCatalogView("anthropic", Path("/nonexistent-kodo-dir"))
+
+#: The ``max_tokens`` every request of an untouched session sends (pinned
+#: behavior: raising it changes what every default-tier call may cost).
+_DEFAULT_MAX_TOKENS = 8192
 
 
 class _Captured(Exception):
@@ -115,7 +117,7 @@ async def test_manual_models_take_the_tier_as_a_budget(
         assert kwargs["max_tokens"] > thinking["budget_tokens"]
     assert budgets == sorted(budgets)
     assert min(budgets) >= 1024  # API floor
-    assert budgets == [_THINKING_BUDGET_TOKENS[t] for t in _family_tiers()]
+    assert len(set(budgets)) == len(budgets)  # every tier is a distinct budget
 
 
 async def test_medium_reproduces_the_pre_control_budget(

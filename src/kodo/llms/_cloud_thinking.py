@@ -94,6 +94,7 @@ class _CloudThinkingFamilies(Mapping[str, CloudThinkingFamily]):
     __built: dict[str, CloudThinkingFamily] | None
 
     def __init__(self) -> None:
+        """Create the mapping empty; the sources are read on first access."""
         self.__built = None
 
     def __getitem__(self, vendor: str) -> CloudThinkingFamily:
