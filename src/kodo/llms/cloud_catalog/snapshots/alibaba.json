@@ -1,53 +1,544 @@
 {
   "schema": 1,
   "vendor": "alibaba",
-  "generated_at": 1797222151.664445,
+  "generated_at": 1797225804.1611168,
   "fetched_at": null,
   "models": [
     {
       "vendor": "alibaba",
-      "model_id": "qwen3.8-max",
-      "name": "Qwen3.8 Max",
-      "description": "Alibaba Qwen3.8 Max",
+      "model_id": "qwen4-max",
+      "name": "Qwen4-Max",
+      "description": "Qwen4-Max is the next-generation flagship multimodal model in the Qwen family, combining text generation, image and video understanding, and deep reasoning. It is designed for coding, office productivity, frontend design, and complex agentic tasks. With support for web search, tool calling, and structured outputs, along with compatibility with the OpenAI and Anthropic APIs, it enables developers to build intelligent applications capable of multimodal understanding and task execution.",
       "recommendation": "",
-      "context_window": 1000000,
-      "max_output_tokens": 0,
-      "pricing": null,
+      "context_window": 983616,
+      "max_output_tokens": 262144,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 1.413,
+            "output": 4.24,
+            "cache_write": 0.0,
+            "cache_read": 0.071
+          }
+        ],
+        "source": "api"
+      },
       "thinking_tiers": [],
       "thinking_default": "",
       "hints": {},
-      "created": 0,
+      "created": 1794986616,
       "deprecated": false
     },
     {
       "vendor": "alibaba",
-      "model_id": "qwen3.8-plus",
-      "name": "Qwen3.8 Plus",
-      "description": "Alibaba Qwen3.8 Plus",
+      "model_id": "qwen3.7-plus",
+      "name": "Qwen3.7-Plus",
+      "description": "Among the Qwen3.7 series, the cost-effective Plus model builds on its robust text capabilities while delivering a comprehensive upgrade to its vision\u2011language abilities, all while preserving its full\u2011stack agent\u2011level intelligence for coding, tool use, and productivity workflows. Its key distinguishing feature is multi\u2011modal interactive hybrid agent capabilities, enabling it to perceive real\u2011world scenes, read screens and interact with GUIs, generate code based on visual references, and perform end\u2011to\u2011end navigation within mobile apps.",
       "recommendation": "",
-      "context_window": 1000000,
-      "max_output_tokens": 0,
-      "pricing": null,
+      "context_window": 983616,
+      "max_output_tokens": 131072,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.276,
+            "output": 1.101,
+            "cache_write": 0.0,
+            "cache_read": 0.056
+          },
+          {
+            "above_input_tokens": 262144,
+            "input": 0.826,
+            "output": 3.301,
+            "cache_write": 0.0,
+            "cache_read": 0.166
+          }
+        ],
+        "source": "api"
+      },
       "thinking_tiers": [],
       "thinking_default": "",
       "hints": {},
-      "created": 0,
+      "created": 1793174585,
       "deprecated": false
     },
     {
       "vendor": "alibaba",
       "model_id": "qwen3.8-flash",
-      "name": "Qwen3.8 Flash",
-      "description": "Alibaba Qwen3.8 Flash",
+      "name": "Qwen3.8-Flash",
+      "description": "Qwen3.8-Flash is the latest multimodal model from the Qwen family, combining powerful reasoning and generation with remarkable speed. It natively supports a million-token context window, allowing it to process lengthy documents, entire codebases, and complex conversations in a single pass. It shines in coding assistance, agentic workflows, and visual understanding \u2014 whether it's fixing code autonomously, operating desktop applications, or analyzing charts and long videos. Fully compatible with both OpenAI and Anthropic API protocols, it integrates seamlessly with popular developer tools like Claude Code and Codex, making it easy to build high-concurrency applications and intelligent workflows. With strong performance and highly competitive inference costs, Qwen3.8-Flash is an ideal choice for developers and businesses seeking the best of both worlds in AI applications.",
       "recommendation": "",
-      "context_window": 1000000,
-      "max_output_tokens": 0,
-      "pricing": null,
+      "context_window": 983616,
+      "max_output_tokens": 131072,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.113,
+            "output": 0.382,
+            "cache_write": 0.0,
+            "cache_read": 0.014
+          }
+        ],
+        "source": "api"
+      },
       "thinking_tiers": [],
       "thinking_default": "",
       "hints": {},
-      "created": 0,
+      "created": 1793710084,
       "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.8-max",
+      "name": "Qwen3.8-Max",
+      "description": "2.4-trillion-parameter MoE flagship delivering a comprehensive leap in coding and professional work. Autonomously codes and delivers complete projects spanning 10+ days. Handles hundreds of specialized tasks across legal, financial, design, and other professional domains, producing production-grade results end-to-end in a single conversation. Native visual understanding runs through the full cycle of planning, execution, and verification, enabling deep semantic analysis of ultra-long documents and extended video content. In long-horizon tasks, plans autonomously, iterates through closed feedback loops, and continuously evolves.",
+      "recommendation": "",
+      "context_window": 983616,
+      "max_output_tokens": 131072,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 2.0,
+            "output": 6.0,
+            "cache_write": 0.0,
+            "cache_read": 0.25
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1796827953,
+      "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.8-2.4t-a95b",
+      "name": "Qwen3.8-2.4T-A95B",
+      "description": "Qwen3.8-2.4T-A95B is the open-source release of Qwen's latest flagship, launched August 2026. Its sparse MoE architecture holds 2.4T total parameters with ~95B activated per step, paired with hybrid attention and a 1M token context window. Key benchmarks: GPQA Diamond 92.6, PaperBench 93.0, OSWorld 86.1, BabyVision 82.0. Ranked 4th on CodeArena.",
+      "recommendation": "",
+      "context_window": 983616,
+      "max_output_tokens": 131072,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 2.0,
+            "output": 6.0,
+            "cache_write": 0.0,
+            "cache_read": 0.25
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1787721476,
+      "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen4-35b-a3b",
+      "name": "Qwen4-35B-A3B",
+      "description": "Qwen4-35B-A3B is the open-source version from the latest flagship series of the Qwen (Tongyi Qianwen) family, released in December 2026. It utilizes a sparse Mixture-of-Experts (MoE) architecture with a total of 35 billion parameters\u2014of which approximately 3 billion are activated per step\u2014and supports a context window of 1 million tokens.",
+      "recommendation": "",
+      "context_window": 983616,
+      "max_output_tokens": 262144,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.06,
+            "output": 0.36,
+            "cache_write": 0.0,
+            "cache_read": 0.003
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1796381641,
+      "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.8-27b",
+      "name": "Qwen3.8-27B",
+      "description": "The Qwen3.8 27B native vision-language dense model builds upon the 3.6-27B version, with key improvements in coding and office productivity capabilities across both text and visual modalities. It enables more reliable end-to-end completion of complex tasks, delivering consistently trustworthy results.",
+      "recommendation": "",
+      "context_window": 983616,
+      "max_output_tokens": 131072,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.5,
+            "output": 3.0,
+            "cache_write": 0.0,
+            "cache_read": 0.1
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1793287167,
+      "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.7-max",
+      "name": "Qwen3.7-Max",
+      "description": "The Max model, the largest and most capable in the Qwen3.7 series, currently offers a pure\u2011text\u2011only interface for public experimentation. Qwen3.7 is a next\u2011generation flagship model designed for the agent\u2011centric era, with its core strengths lying in the breadth and depth of its agent\u2011level capabilities: it excels at programming, office and productivity tasks, and long\u2011term autonomous execution.",
+      "recommendation": "",
+      "context_window": 983616,
+      "max_output_tokens": 131072,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 2.5,
+            "output": 7.5,
+            "cache_write": 0.0,
+            "cache_read": 0.5
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1786420843,
+      "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.7-flash",
+      "name": "Qwen3.7-Flash",
+      "description": "The Qwen3.7 native vision-language Flash model series delivers a comprehensive upgrade over 3.6-Flash in multimodal understanding and agent execution. This model particularly excels in enhanced multimodal foundations with stronger universal object recognition, further improved real-world perception and spatial intelligence, significantly upgraded multimodal agent capabilities for Search Agent and CI Agent scenarios with more stable end-to-end task execution, as well as optimized multimodal coding for a smoother vibe coding experience.",
+      "recommendation": "",
+      "context_window": 983616,
+      "max_output_tokens": 131072,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.03,
+            "output": 0.13,
+            "cache_write": 0.0,
+            "cache_read": 0.006
+          },
+          {
+            "above_input_tokens": 32768,
+            "input": 0.1,
+            "output": 0.4,
+            "cache_write": 0.0,
+            "cache_read": 0.02
+          },
+          {
+            "above_input_tokens": 262144,
+            "input": 0.2,
+            "output": 0.8,
+            "cache_write": 0.0,
+            "cache_read": 0.04
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1793605437,
+      "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.6-plus",
+      "name": "Qwen3.6-Plus",
+      "description": "The Qwen3.6 native vision-language Plus series models demonstrate exceptional performance on par with the current state-of-the-art models, with a significant improvement in overall results compared to the 3.5 series. The models have been markedly enhanced in code-related capabilities such as agentic coding, front-end programming, and Vibe coding, as well as in multi-modal general object recognition, OCR, and object localization.",
+      "recommendation": "",
+      "context_window": 983616,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.5,
+            "output": 3.0,
+            "cache_write": 0.0,
+            "cache_read": 0.5
+          },
+          {
+            "above_input_tokens": 262144,
+            "input": 2.0,
+            "output": 6.0,
+            "cache_write": 0.0,
+            "cache_read": 2.0
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1793174540,
+      "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.6-flash",
+      "name": "Qwen3.6-Flash",
+      "description": "The Qwen3.6 native vision-language Flash model series delivers a significant performance boost over the 3.5-Flash version. This model particularly excels in agentic coding capabilities, substantially outperforming its predecessor on multiple code-agent benchmarks, as well as in mathematical and code reasoning. In terms of vision, it features markedly improved spatial intelligence, with especially notable enhancements in object localization and object detection.",
+      "recommendation": "",
+      "context_window": 983616,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.25,
+            "output": 1.5,
+            "cache_write": 0.0,
+            "cache_read": 0.25
+          },
+          {
+            "above_input_tokens": 262144,
+            "input": 1.0,
+            "output": 4.0,
+            "cache_write": 0.0,
+            "cache_read": 1.0
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1792483196,
+      "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.6-35b-a3b",
+      "name": "Qwen3.6-35B-A3B",
+      "description": "The Qwen3.6 35B-A3B native vision-language model is built on a hybrid architecture that integrates linear attention mechanisms with a sparse mixture-of-experts framework, achieving higher inference efficiency. Compared with the 3.5-35B-A3B, this model demonstrates significantly improved agentic coding capabilities, mathematical and code reasoning abilities, spatial intelligence, as well as object localization and object detection performance.",
+      "recommendation": "",
+      "context_window": 258048,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.375,
+            "output": 2.25,
+            "cache_write": 0.0,
+            "cache_read": 0.375
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1793244086,
+      "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.6-27b",
+      "name": "Qwen3.6-27B",
+      "description": "The Qwen3.6 27B native vision-language dense model builds upon the 3.5-27B version, with key improvements in agentic coding capabilities and enhanced STEM reasoning and inference skills. In the vision modality, it demonstrates significant advances in spatial intelligence, object localization, and detection, while video understanding, document OCR, and visual agent capabilities continue to improve steadily.",
+      "recommendation": "",
+      "context_window": 258048,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.6,
+            "output": 3.6,
+            "cache_write": 0.0,
+            "cache_read": 0.6
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1782207240,
+      "deprecated": false
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.5-plus",
+      "name": "Qwen3.5-Plus",
+      "description": "The Qwen3.5 native vision-language series Plus models are built on a hybrid architecture that integrates linear attention mechanisms with sparse mixture-of-experts models, achieving higher inference efficiency. In a variety of task evaluations, the 3.5 series consistently demonstrates performance on par with state-of-the-art leading models. Compared to the 3 series, these models show a leap forward in both pure-text and multimodal capabilities.",
+      "recommendation": "",
+      "context_window": 983616,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.4,
+            "output": 2.4,
+            "cache_write": 0.0,
+            "cache_read": 0.4
+          },
+          {
+            "above_input_tokens": 262144,
+            "input": 0.5,
+            "output": 3.0,
+            "cache_write": 0.0,
+            "cache_read": 0.5
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1796288744,
+      "deprecated": true
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.5-397b-a17b",
+      "name": "Qwen3.5-397B-A17B",
+      "description": "The Qwen3.5 series 397B-A17B native vision-language model is built on a hybrid architecture that integrates a linear attention mechanism with a sparse mixture-of-experts model, achieving higher inference efficiency. It delivers state-of-the-art performance comparable to leading-edge models across a wide range of tasks, including language understanding, logical reasoning, code generation, agent-based tasks, image understanding, video understanding, and graphical user interface (GUI) interactions. With its robust code-generation and agent capabilities, the model exhibits strong generalization across diverse agent.",
+      "recommendation": "",
+      "context_window": 258048,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.6,
+            "output": 3.6,
+            "cache_write": 0.0,
+            "cache_read": 0.6
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1796288694,
+      "deprecated": true
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.5-122b-a10b",
+      "name": "Qwen3.5-122B-A10B",
+      "description": "The Qwen3.5 122B-A10B native vision-language model is built on a hybrid architecture that integrates a linear attention mechanism with a sparse mixture-of-experts model, achieving higher inference efficiency. In terms of overall performance, this model is second only to Qwen3.5-397B-A17B. Its text capabilities significantly outperform those of Qwen3-235B-2507, and its visual capabilities surpass those of Qwen3-VL-235B.",
+      "recommendation": "",
+      "context_window": 258048,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.4,
+            "output": 3.2,
+            "cache_write": 0.0,
+            "cache_read": 0.4
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1785845568,
+      "deprecated": true
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.5-flash",
+      "name": "Qwen3.5-Flash",
+      "description": "The Qwen3.5 native vision-language Flash models are built on a hybrid architecture that integrates a linear attention mechanism with a sparse mixture-of-experts model, achieving higher inference efficiency. Compared to the 3 series, these models deliver a leap forward in performance for both pure text and multimodal tasks, offering fast response times while balancing inference speed and overall performance.",
+      "recommendation": "",
+      "context_window": 983616,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.1,
+            "output": 0.4,
+            "cache_write": 0.0,
+            "cache_read": 0.1
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1785750474,
+      "deprecated": true
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.5-35b-a3b",
+      "name": "Qwen3.5-35B-A3B",
+      "description": "The Qwen3.5 Series 35B-A3B is a native vision-language model designed with a hybrid architecture that integrates linear attention mechanisms and a sparse mixture-of-experts model, achieving higher inference efficiency. Its overall performance is comparable to that of the Qwen3.5-27B.",
+      "recommendation": "",
+      "context_window": 258048,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.25,
+            "output": 2.0,
+            "cache_write": 0.0,
+            "cache_read": 0.25
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1782135921,
+      "deprecated": true
+    },
+    {
+      "vendor": "alibaba",
+      "model_id": "qwen3.5-27b",
+      "name": "Qwen3.5-27B",
+      "description": "The Qwen3.5 27B native vision-language Dense model incorporates a linear attention mechanism, delivering fast response times while balancing inference speed and performance. Its overall capabilities are comparable to those of the Qwen3.5-122B-A10B.",
+      "recommendation": "",
+      "context_window": 258048,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "tiers": [
+          {
+            "above_input_tokens": 0,
+            "input": 0.3,
+            "output": 2.4,
+            "cache_write": 0.0,
+            "cache_read": 0.3
+          }
+        ],
+        "source": "api"
+      },
+      "thinking_tiers": [],
+      "thinking_default": "",
+      "hints": {},
+      "created": 1773550369,
+      "deprecated": true
     }
   ]
 }
