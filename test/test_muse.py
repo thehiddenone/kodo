@@ -453,7 +453,7 @@ async def test_muse_raw_stream_cancel_stops_early() -> None:
 
 
 @pytest.mark.asyncio
-async def test_muse_raw_stream_usage_includes_cache_read_tokens() -> None:
+async def test_muse_raw_stream_usage_reports_uncached_input_and_cache_reads() -> None:
     plugin = _make_plugin()
     final = _make_final_response(input_tokens=100, output_tokens=50, cached_tokens=20)
     _patch_client(plugin, [], final)
@@ -473,11 +473,33 @@ async def test_muse_raw_stream_usage_includes_cache_read_tokens() -> None:
     turn_ends = [e for e in events if isinstance(e, TurnEnd)]
     assert len(turn_ends) == 1
     usage: Usage = turn_ends[0].usage
-    assert usage.input_tokens == 100
+    assert usage.input_tokens == 80  # Meta's 100 includes the 20 cached (doc D5)
     assert usage.output_tokens == 50
     assert usage.cache_write_tokens == 0
     assert usage.cache_read_tokens == 20
     assert usage.model == "muse-spark-1.2"
+
+
+@pytest.mark.asyncio
+async def test_muse_raw_stream_input_tokens_never_go_below_zero() -> None:
+    plugin = _make_plugin()
+    _patch_client(plugin, [], _make_final_response(input_tokens=5, cached_tokens=9))
+
+    events = [
+        event
+        async for event in plugin._MusePlugin__raw_stream(
+            cancel_event=_not_cancelled(),
+            model="muse-spark-1.2",
+            system="You are helpful.",
+            messages=[],
+            tools=[],
+            cache_breakpoints=[],
+            thinking_level=None,
+        )
+    ]
+
+    turn_ends = [e for e in events if isinstance(e, TurnEnd)]
+    assert turn_ends[0].usage.input_tokens == 0
 
 
 @pytest.mark.asyncio

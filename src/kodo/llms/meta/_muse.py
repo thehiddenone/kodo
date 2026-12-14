@@ -302,13 +302,16 @@ class MusePlugin(LLMPlugin):
             if not cancel_event.is_set():
                 final = await stream.get_final_response()
                 raw_usage = final.usage
+                # Meta's input_tokens counts the cached prefix too ("cached_tokens
+                # is a subset of your input tokens",
+                # https://dev.meta.ai/docs/prompt-caching.md), while
+                # Usage.input_tokens is uncached input (doc/CLOUD_CATALOG.md D5).
+                cached = raw_usage.input_tokens_details.cached_tokens if raw_usage else 0
                 usage = Usage(
-                    input_tokens=raw_usage.input_tokens if raw_usage else 0,
+                    input_tokens=max(0, raw_usage.input_tokens - cached) if raw_usage else 0,
                     output_tokens=raw_usage.output_tokens if raw_usage else 0,
                     cache_write_tokens=0,
-                    cache_read_tokens=(
-                        raw_usage.input_tokens_details.cached_tokens if raw_usage else 0
-                    ),
+                    cache_read_tokens=cached,
                     # api_model (not the caller's nominal `model`) so a
                     # contributor-tier call prices at the discounted rate --
                     # see kodo.llms.meta._catalog_table.PRICES.
