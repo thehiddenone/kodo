@@ -445,7 +445,19 @@ async def test_resolve_plugin_force_model_key_overrides_settings() -> None:
     assert model_id == "atomicchat-qwen36-27b-q8"
 
 
-async def test_resolve_plugin_cloud_residence_success_google() -> None:
+async def test_resolve_plugin_cloud_residence_success_google(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The stale shipped snapshot starts a background refresh: serve the snapshot
+    # instead of calling Google's API.
+    source = catalog_source("google")
+    assert source is not None
+    models = list(CloudCatalogStore(Path("/nonexistent-kodo-dir")).read("google").models)
+
+    async def fetch(api_key: str, session: object) -> list[CloudModelInfo]:
+        return models
+
+    monkeypatch.setattr(source, "fetch", fetch)
     key_provider = _FakeKeyProvider(api_key="sk-google")
     engine = _make_engine(
         settings={

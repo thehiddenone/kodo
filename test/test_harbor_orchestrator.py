@@ -193,7 +193,9 @@ def test_cloud_model_forwards_only_templates(tmp_path: Path, cloud_env: dict[str
 
 def test_litellm_names_google_models_its_own_way(tmp_path: Path) -> None:
     model_id = _cloud_model_id("google")
-    model = BenchModel.resolve(f"google/{model_id}", {"GOOGLE_API_KEY": "g"}, tmp_path)
+    model = BenchModel.resolve(
+        f"google/{model_id}", {"GOOGLE_API_KEY": "g"}, tmp_path, refresh_catalog=False
+    )
     assert model.litellm_model() == (f"gemini/{model_id}", {"GEMINI_API_KEY": "${GOOGLE_API_KEY}"})
 
 

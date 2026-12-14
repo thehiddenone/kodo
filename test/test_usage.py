@@ -3,7 +3,15 @@
 catalog: each catalogued model's own price, else the vendor table's prefix rules.
 """
 
-from kodo.llms import Usage
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from kodo.llms import CloudCatalogView, CloudModelInfo, Usage, get_cloud_tier_default
+
+_NO_KODO_DIR = Path("/nonexistent-kodo-dir")
 
 
 def test_zero_tokens_costs_nothing() -> None:
@@ -252,67 +260,55 @@ def test_meta_cache_read_is_cheaper_than_input() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Google vendor dispatch (kodo.llms._pricing routes by model-id prefix) --
-# gemini-3.6-flash (medium/high/max) vs. gemini-3.5-flash-lite (low).
+# Google vendor dispatch: Usage.usd_cost prices a Gemini model by its catalog
+# entry. Models and prices are read off the catalog, never hardcoded.
 # ---------------------------------------------------------------------------
 
 
+def _google_priced() -> list[CloudModelInfo]:
+    models = [m for m in CloudCatalogView("google", _NO_KODO_DIR).models() if m.pricing]
+    assert models, "premise: the shipped Google snapshot prices some models"
+    return models
+
+
+def _google_usage(model: str, *, inp: int = 0, out: int = 0, cache_read: int = 0) -> Usage:
+    return Usage(
+        input_tokens=inp,
+        output_tokens=out,
+        cache_write_tokens=0,
+        cache_read_tokens=cache_read,
+        model=model,
+    )
+
+
 def test_google_zero_tokens_costs_nothing() -> None:
-    usage = Usage(
-        input_tokens=0,
-        output_tokens=0,
-        cache_write_tokens=0,
-        cache_read_tokens=0,
-        model="gemini-3.6-flash",
-    )
-    assert usage.usd_cost == 0.0
+    for model in _google_priced():
+        assert _google_usage(model.model_id).usd_cost == 0.0
 
 
-def test_google_flash_cost() -> None:
-    usage = Usage(
-        input_tokens=1_000_000,
-        output_tokens=1_000_000,
-        cache_write_tokens=0,
-        cache_read_tokens=0,
-        model="gemini-3.6-flash",
-    )
-    assert abs(usage.usd_cost - (1.50 + 7.50)) < 1e-9
+def test_google_cost_follows_the_catalog_price() -> None:
+    for model in _google_priced():
+        assert model.pricing is not None
+        usage = _google_usage(model.model_id, inp=100_000, out=100_000)
+        expected = model.pricing.cost(usage)
+        assert expected > 0.0
+        assert usage.usd_cost == pytest.approx(expected), model.model_id
 
 
-def test_google_flash_lite_is_cheaper_than_flash() -> None:
-    flash = Usage(
-        input_tokens=1000,
-        output_tokens=1000,
-        cache_write_tokens=0,
-        cache_read_tokens=0,
-        model="gemini-3.6-flash",
-    )
-    flash_lite = Usage(
-        input_tokens=1000,
-        output_tokens=1000,
-        cache_write_tokens=0,
-        cache_read_tokens=0,
-        model="gemini-3.5-flash-lite",
-    )
-    assert 0.0 < flash_lite.usd_cost < flash.usd_cost
+def test_google_low_tier_default_is_cheaper_than_max() -> None:
+    low = get_cloud_tier_default("google", "low", _NO_KODO_DIR)
+    top = get_cloud_tier_default("google", "max", _NO_KODO_DIR)
+    assert low != top
+    cheap = _google_usage(low, inp=1000, out=1000)
+    dear = _google_usage(top, inp=1000, out=1000)
+    assert 0.0 < cheap.usd_cost < dear.usd_cost
 
 
 def test_google_cache_read_is_cheaper_than_input() -> None:
-    base = Usage(
-        input_tokens=1000,
-        output_tokens=0,
-        cache_write_tokens=0,
-        cache_read_tokens=0,
-        model="gemini-3.6-flash",
-    )
-    cached = Usage(
-        input_tokens=0,
-        output_tokens=0,
-        cache_write_tokens=0,
-        cache_read_tokens=1000,
-        model="gemini-3.6-flash",
-    )
-    assert 0.0 < cached.usd_cost < base.usd_cost
+    for model in _google_priced():
+        base = _google_usage(model.model_id, inp=1000)
+        cached = _google_usage(model.model_id, cache_read=1000)
+        assert 0.0 < cached.usd_cost < base.usd_cost, model.model_id
 
 
 # ---------------------------------------------------------------------------

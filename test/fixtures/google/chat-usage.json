@@ -1,0 +1,54 @@
+{
+  "gemini-4-hydrogen": {
+    "request": {
+      "reasoning_effort": "high"
+    },
+    "usage": {
+      "completion_tokens": 8,
+      "prompt_tokens": 87,
+      "total_tokens": 116,
+      "completion_tokens_details": null,
+      "prompt_tokens_details": null
+    },
+    "finish_reason": "stop"
+  },
+  "gemini-3.5-flash-lite": {
+    "request": {
+      "reasoning_effort": "minimal"
+    },
+    "usage": {
+      "completion_tokens": 9,
+      "prompt_tokens": 46,
+      "total_tokens": 55,
+      "completion_tokens_details": null,
+      "prompt_tokens_details": null
+    },
+    "finish_reason": "stop"
+  },
+  "gemini-3.7-flash": {
+    "request": {
+      "reasoning_effort": null
+    },
+    "usage": {
+      "completion_tokens": 9,
+      "prompt_tokens": 46,
+      "total_tokens": 69,
+      "completion_tokens_details": null,
+      "prompt_tokens_details": null
+    },
+    "finish_reason": "stop"
+  },
+  "gemini-3.8-flash": {
+    "request": {
+      "reasoning_effort": "medium"
+    },
+    "usage": {
+      "completion_tokens": 9,
+      "prompt_tokens": 46,
+      "total_tokens": 78,
+      "completion_tokens_details": null,
+      "prompt_tokens_details": null
+    },
+    "finish_reason": "length"
+  }
+}
