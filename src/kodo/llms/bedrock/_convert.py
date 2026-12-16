@@ -21,20 +21,18 @@ response:
 * **``toolResult`` blocks belong to a user message**, which is already where
   kodo puts them.
 
-A persisted ``thinking`` block is dropped on replay, the same conservative
-default every vendor here except Gemini uses. Bedrock *does* define a
-``reasoningContent`` block with a ``signature`` for round-tripping, but only
-some upstream families produce one and the catalog this vendor draws from is
-heterogeneous (doc/LLM_REGISTRY.md §3b) — replaying a signature to a model
-that never issued one is the failure mode this avoids.
+A persisted ``thinking`` block is replayed as a ``reasoningContent`` block
+only when the caller asks for it (``replay_reasoning``, the Claude models —
+:func:`kodo.llms.bedrock._reasoning.replays_signed_reasoning`) and the block
+carries the signature the model issued; AWS: "You must include the signature
+and all previous messages in subsequent Converse requests". Otherwise it is
+dropped: replaying a signature to a model that never issued one is a
+failure, and AWS tells Kimi K3 callers to remove reasoning blocks outright.
 
-There is no cache-breakpoint logic here either. Bedrock does expose explicit
-``cachePoint`` markers, but support is per-model and sending one to a model
-that doesn't support it is a ``ValidationException`` — with no per-model
-capability flag available from the catalog API (§3b), kodo cannot know which
-is which, so ``LLMPlugin.stream_query``'s ``cache_breakpoints`` argument is
-accepted and ignored per that method's documented contract for providers
-without usable explicit caching. Same decision, same reason, as OpenRouter.
+Prompt-cache checkpoints (``{"cachePoint": {"type": "default"}}``, the
+5-minute TTL) are placed only where the caller asks — the plugin asks only
+for the fields the model's table row says accept them, since a ``cachePoint``
+sent to a model that does not support it is a ``ValidationException``.
 """
 
 from __future__ import annotations
@@ -43,7 +41,16 @@ from kodo.llms._interface import Message, ToolSpec
 from kodo.llms._sanitize import strip_kodo_callouts
 from kodo.toolspecs import tool_description
 
-__all__ = ["build_converse_messages", "build_converse_tool_config", "build_system_blocks"]
+__all__ = [
+    "build_converse_messages",
+    "build_converse_tool_config",
+    "build_system_blocks",
+]
+
+
+def _cache_point() -> dict[str, object]:
+    """A fresh Converse prompt-cache checkpoint with the default (5-minute) TTL."""
+    return {"cachePoint": {"type": "default"}}
 
 
 def _flatten_content(content: object) -> str:
@@ -59,12 +66,24 @@ def _flatten_content(content: object) -> str:
     return str(content)
 
 
-def _expand_assistant(blocks: list[dict[str, object]]) -> list[dict[str, object]]:
+def _expand_assistant(
+    blocks: list[dict[str, object]], replay_reasoning: bool
+) -> list[dict[str, object]]:
     content: list[dict[str, object]] = []
     for block in blocks:
         block_type = block.get("type")
         if block_type == "thinking":
-            # Dropped -- see module docstring.
+            # Replayed only signed and only when asked -- see module docstring.
+            signature = block.get("signature")
+            thinking = str(block.get("thinking", ""))
+            if replay_reasoning and isinstance(signature, str) and signature and thinking:
+                content.append(
+                    {
+                        "reasoningContent": {
+                            "reasoningText": {"text": thinking, "signature": signature}
+                        }
+                    }
+                )
             continue
         if block_type == "text":
             # One-way notifications to the user; never replayed as context.
@@ -106,7 +125,7 @@ def _expand_user(blocks: list[dict[str, object]]) -> list[dict[str, object]]:
     return content
 
 
-def _expand_message(msg: Message) -> tuple[str, list[dict[str, object]]]:
+def _expand_message(msg: Message, replay_reasoning: bool) -> tuple[str, list[dict[str, object]]]:
     """Return *msg* as a ``(role, content_blocks)`` pair for Converse."""
     role = "assistant" if msg.role == "assistant" else "user"
     if isinstance(msg.content, str):
@@ -117,7 +136,7 @@ def _expand_message(msg: Message) -> tuple[str, list[dict[str, object]]]:
         return role, ([{"text": text}] if text else [])
     blocks = msg.content
     if msg.role == "assistant":
-        return role, _expand_assistant(blocks)
+        return role, _expand_assistant(blocks, replay_reasoning)
     if msg.role == "user":
         return role, _expand_user(blocks)
     text = " ".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text").strip()
@@ -139,21 +158,29 @@ def _merge_consecutive(turns: list[tuple[str, list[dict[str, object]]]]) -> list
     return merged
 
 
-def build_system_blocks(system: str) -> list[dict[str, object]]:
+def build_system_blocks(system: str, *, cache: bool = False) -> list[dict[str, object]]:
     """Render the system prompt into Converse's separate ``system`` parameter.
 
     Args:
         system: System prompt text.
+        cache: Whether to end it with a prompt-cache checkpoint.
 
     Returns:
         list[dict[str, object]]: The ``system=`` parameter, or ``[]`` when
         there is no prompt (Converse rejects a block with empty text).
     """
     text = system.strip()
-    return [{"text": text}] if text else []
+    if not text:
+        return []
+    return [{"text": text}, _cache_point()] if cache else [{"text": text}]
 
 
-def build_converse_messages(messages: list[Message]) -> list[dict[str, object]]:
+def build_converse_messages(
+    messages: list[Message],
+    *,
+    cache_breakpoints: list[int] | None = None,
+    replay_reasoning: bool = False,
+) -> list[dict[str, object]]:
     """Convert kodo's conversation history into Converse's ``messages`` list.
 
     Unlike the Chat-Completions vendors, the system prompt is **not** part of
@@ -162,20 +189,32 @@ def build_converse_messages(messages: list[Message]) -> list[dict[str, object]]:
 
     Args:
         messages: Conversation history in chronological order.
+        cache_breakpoints: Indices into *messages* to end with a prompt-cache
+            checkpoint; a message that converts to nothing gets none.
+        replay_reasoning: Whether signed ``thinking`` blocks are sent back as
+            ``reasoningContent`` (see the module docstring).
 
     Returns:
         list[dict[str, object]]: The ``messages=`` parameter for
         ``bedrock-runtime.converse_stream``, with empty messages dropped and
         same-role runs merged.
     """
-    return _merge_consecutive([_expand_message(m) for m in messages])
+    marks = set(cache_breakpoints or [])
+    turns: list[tuple[str, list[dict[str, object]]]] = []
+    for index, message in enumerate(messages):
+        role, content = _expand_message(message, replay_reasoning)
+        if content and index in marks:
+            content.append(_cache_point())
+        turns.append((role, content))
+    return _merge_consecutive(turns)
 
 
-def build_converse_tool_config(tools: list[ToolSpec]) -> dict[str, object]:
+def build_converse_tool_config(tools: list[ToolSpec], *, cache: bool = False) -> dict[str, object]:
     """Render *tools* into Converse's ``toolConfig`` shape.
 
     Args:
         tools: Tool specifications the model may invoke.
+        cache: Whether to end the tool list with a prompt-cache checkpoint.
 
     Returns:
         dict[str, object]: The ``toolConfig=`` parameter, or ``{}`` when there
@@ -183,15 +222,16 @@ def build_converse_tool_config(tools: list[ToolSpec]) -> dict[str, object]:
     """
     if not tools:
         return {}
-    return {
-        "tools": [
-            {
-                "toolSpec": {
-                    "name": t.name,
-                    "description": tool_description(t),
-                    "inputSchema": {"json": t.input_schema},
-                }
+    specs: list[dict[str, object]] = [
+        {
+            "toolSpec": {
+                "name": t.name,
+                "description": tool_description(t),
+                "inputSchema": {"json": t.input_schema},
             }
-            for t in tools
-        ]
-    }
+        }
+        for t in tools
+    ]
+    if cache:
+        specs.append(_cache_point())
+    return {"tools": specs}

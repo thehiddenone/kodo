@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 from botocore.config import Config
@@ -16,6 +17,7 @@ from kodo.llms._interface import (
     Message,
     StreamEvent,
     ThinkingDelta,
+    ThinkingSignature,
     TokenDelta,
     ToolCallArgDelta,
     ToolCallEvent,
@@ -27,7 +29,8 @@ from kodo.llms._interface import (
 from ._client import bearer_client
 from ._convert import build_converse_messages, build_converse_tool_config, build_system_blocks
 from ._credentials import require_bedrock_token
-from ._reasoning import max_tokens_for, reasoning_fields_for
+from ._model_table import bedrock_model_facts
+from ._reasoning import max_tokens_for, reasoning_fields_for, replays_signed_reasoning
 from ._retry import with_retry_iter
 from ._stream import aiter_converse_stream
 
@@ -65,6 +68,10 @@ _CLIENT_CONFIG = Config(
 # there is no per-provider variation to absorb. "max_tokens" is the one value
 # with real downstream behavior -- runtime/_engine/_watchdog.py's
 # truncated-generation check reads it verbatim.
+# The checkpoint limit when a cache row states none — AWS's limit for every
+# model whose row states one.
+_DEFAULT_MAX_CHECKPOINTS = 4
+
 _STOP_REASONS: dict[str, str] = {
     "end_turn": "end_turn",
     "tool_use": "tool_use",
@@ -104,15 +111,15 @@ class BedrockPlugin(LLMPlugin):
       ``converse_stream`` call and its ``EventStream`` iteration run on a
       worker thread feeding an :class:`asyncio.Queue`
       (:mod:`kodo.llms.bedrock._stream`).
-    * **There is no cost in the response, and no pricing table.** Bedrock
-      reports token counts but never a price, and its 110+ models across 18
-      providers are priced per-region through a separate AWS Price List API
-      (a different service, a different IAM grant). So unlike OpenRouter --
-      whose whole cost story is ``Usage.provider_reported_cost`` -- Bedrock
-      leaves that ``None`` *and* has no catalog price: this vendor has no catalog source and no
-      Bedrock id starts with a catalog vendor's priced ``model_prefix``, so
-      :func:`kodo.llms._pricing.compute_cost` returns ``0.0`` and the UI
-      shows tokens without a dollar figure. Documented, not accidental.
+    * **There is no cost in the response.** Bedrock reports token counts but
+      never a price, so ``Usage.provider_reported_cost`` stays ``None`` and
+      :func:`kodo.llms._pricing.compute_cost` prices the call from the
+      region's AWS Price List prices (:mod:`kodo.llms._bedrock_catalog`).
+
+    Per-model request shape — reasoning fields, ``maxTokens``, which fields
+    take prompt-cache checkpoints, and whether signed reasoning is replayed —
+    comes from Kōdo's Bedrock table (:func:`kodo.llms.bedrock.bedrock_model_facts`),
+    never from hardcoded model-id sets.
     """
 
     __client: Any
@@ -155,7 +162,7 @@ class BedrockPlugin(LLMPlugin):
     @property
     def supported_models(self) -> list[str]:
         # Like OpenRouter, Bedrock's real model list is fetched/cached
-        # dynamically (kodo.llms._bedrock_catalog), not a compiled-in set --
+        # per region (kodo.llms._bedrock_catalog), not a compiled-in set --
         # and unlike OpenRouter there is no always-valid router pseudo-model
         # to name here, since every Bedrock call targets a concrete model or
         # inference profile. An empty list is the honest answer.
@@ -183,8 +190,10 @@ class BedrockPlugin(LLMPlugin):
             system (str): System prompt text (Converse's own ``system`` field).
             messages (list[Message]): Conversation history.
             tools (list[ToolSpec]): Tools the model may invoke.
-            cache_breakpoints (list[int]): Accepted for interface parity;
-                ignored — see :mod:`kodo.llms.bedrock._convert`.
+            cache_breakpoints (list[int]): Messages to end with a prompt-cache
+                checkpoint — honoured only for a model whose table row
+                accepts checkpoints in ``messages``, within its checkpoint
+                limit (see :func:`_cache_plan`).
             thinking_level (str | None): The session's ``bedrock_effort`` tier
                 (``"low"``/``"medium"``/``"high"``/``"xhigh"``/``"max"``), or
                 ``None``. Translated per model family — see
@@ -266,6 +275,7 @@ class BedrockPlugin(LLMPlugin):
         system: str,
         messages: list[Message],
         tools: list[ToolSpec],
+        cache_breakpoints: list[int],
         thinking_level: str | None,
     ) -> dict[str, object]:
         """Assemble the ``converse_stream`` keyword arguments.
@@ -275,14 +285,19 @@ class BedrockPlugin(LLMPlugin):
         ``additionalModelRequestFields`` are all ``ValidationException``s, not
         no-ops.
         """
+        plan = _cache_plan(model, bool(tools), bool(system.strip()), cache_breakpoints)
         request: dict[str, object] = {
             "modelId": model,
-            "messages": build_converse_messages(messages),
+            "messages": build_converse_messages(
+                messages,
+                cache_breakpoints=plan.message_breakpoints,
+                replay_reasoning=replays_signed_reasoning(model),
+            ),
         }
-        system_blocks = build_system_blocks(system)
+        system_blocks = build_system_blocks(system, cache=plan.system)
         if system_blocks:
             request["system"] = system_blocks
-        tool_config = build_converse_tool_config(tools)
+        tool_config = build_converse_tool_config(tools, cache=plan.tools)
         if tool_config:
             request["toolConfig"] = tool_config
         reasoning = reasoning_fields_for(model, thinking_level)
@@ -304,15 +319,13 @@ class BedrockPlugin(LLMPlugin):
         cache_breakpoints: list[int],
         thinking_level: str | None,
     ) -> AsyncIterator[StreamEvent]:
-        # Bedrock's cachePoint support is per-model -- see _convert.py.
-        del cache_breakpoints
-
         client = await self.__current_client()
         request = self.__build_request(
             model=model,
             system=system,
             messages=messages,
             tools=tools,
+            cache_breakpoints=cache_breakpoints,
             thinking_level=thinking_level,
         )
 
@@ -366,6 +379,9 @@ class BedrockPlugin(LLMPlugin):
                     reasoning_text = _reasoning_text(delta)
                     if reasoning_text:
                         yield ThinkingDelta(text=reasoning_text)
+                    signature = _reasoning_signature(delta)
+                    if signature:
+                        yield ThinkingSignature(signature=signature)
 
                     tool_use = delta.get("toolUse")
                     if isinstance(tool_use, dict):
@@ -419,6 +435,39 @@ class BedrockPlugin(LLMPlugin):
         return self.__region
 
 
+@dataclass(frozen=True)
+class _CachePlan:
+    """Where one request places prompt-cache checkpoints."""
+
+    tools: bool
+    system: bool
+    message_breakpoints: list[int]
+
+
+def _cache_plan(
+    model: str, has_tools: bool, has_system: bool, breakpoints: list[int]
+) -> _CachePlan:
+    """The checkpoints a request to *model* may carry.
+
+    Only in the fields the model's table row accepts, in AWS's processing
+    order (``tools`` → ``system`` → ``messages``), and no more than the
+    model's checkpoint limit; when the limit cuts the message breakpoints,
+    the most recent ones are kept, since they extend the cached prefix
+    furthest. A model with no cache row gets none.
+    """
+    facts = bedrock_model_facts(model)
+    cache = facts.prompt_cache if facts is not None else None
+    if cache is None:
+        return _CachePlan(tools=False, system=False, message_breakpoints=[])
+    budget = cache.max_checkpoints or _DEFAULT_MAX_CHECKPOINTS
+    tools = has_tools and "tools" in cache.fields and budget > 0
+    budget -= int(tools)
+    system = has_system and "system" in cache.fields and budget > 0
+    budget -= int(system)
+    kept = sorted(breakpoints)[-budget:] if "messages" in cache.fields and budget > 0 else []
+    return _CachePlan(tools=tools, system=system, message_breakpoints=kept)
+
+
 def _block_index(event: dict[str, Any]) -> int:
     """The ``contentBlockIndex`` of a Converse stream event, ``0`` if absent."""
     raw = event.get("contentBlockIndex")
@@ -454,6 +503,20 @@ def _reasoning_text(delta: dict[str, Any]) -> str:
         if isinstance(nested_text, str):
             return nested_text
     return ""
+
+
+def _reasoning_signature(delta: dict[str, Any]) -> str:
+    """The signature a ``reasoningContent`` delta closes its reasoning block with, ``""`` if none.
+
+    Claude sends it as its own delta after the reasoning text; the engine
+    stores it with the thinking block so the next request can send the block
+    back (:mod:`kodo.llms.bedrock._convert`).
+    """
+    reasoning = delta.get("reasoningContent")
+    if not isinstance(reasoning, dict):
+        return ""
+    signature = reasoning.get("signature")
+    return signature if isinstance(signature, str) else ""
 
 
 def _parse_tool_input(raw_json: str) -> dict[str, object]:

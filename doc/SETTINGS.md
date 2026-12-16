@@ -69,10 +69,7 @@ the front session's LLM.
       "anthropic": { "high": "claude-opus-4-8" },
       "openrouter": { "low": "openrouter/auto", "medium": "openrouter/auto",
                        "high": "openrouter/auto", "max": "openrouter/auto" },
-      "bedrock": { "low": "us.anthropic.claude-sonnet-4-6",
-                    "medium": "us.anthropic.claude-sonnet-4-6",
-                    "high": "us.anthropic.claude-sonnet-4-6",
-                    "max": "us.anthropic.claude-sonnet-4-6" }
+      "bedrock": { "high": "eu.anthropic.claude-opus-5-5" }
     }
   },
   "openrouter_auto_mode": false,
@@ -114,11 +111,14 @@ pseudo-model `"openrouter/auto"`, overridable per tier in Manual mode; see
 `openrouter_auto_mode` below for the separate all-tiers-locked-to-auto
 toggle. AWS Bedrock has no fixed lineup either (doc/LLM_REGISTRY.md §3b) and,
 unlike OpenRouter, no router pseudo-model to fall back on — every Converse
-call names a concrete model or inference profile, so `models.cloud.bedrock`
-starts all four tiers on one broadly available cross-region Claude profile
-(`us.anthropic.claude-sonnet-4-6`), meant to be re-pointed from the Bedrock
-tab's picker once the catalog has been fetched for the user's region. There is
-no Auto-mode toggle for Bedrock.
+call names a concrete model or inference profile. A fresh `settings.json` holds
+no `models.cloud.bedrock` ids: an unpicked tier runs its default for
+`bedrock_region` (`kodo.llms.get_bedrock_tier_default`: the first model of the
+tier's preference list the region offers, through its global profile when
+there is one), and a stored pick the region's fetched catalog does not list
+falls back to that default with a warning. Installs from before 2026-12-15 keep
+the old shipped `us.anthropic.claude-sonnet-4-6` on every tier as stored
+picks. There is no Auto-mode toggle for Bedrock.
 
 ### 2.2a `meta_contributor_tier`
 
@@ -261,7 +261,7 @@ no dedicated WS command. Read fresh, per LLM dispatch, by
 
 ### 2.3 Context limit (per-model — not a setting)
 
-The token budget for a top-level agent's **main context** (the shared Guide / Problem Solver conversation) is **not** a global setting. It is the **current model's context window**, defined per model as `context_window` in the cloud model catalog (doc/CLOUD_CATALOG.md) or `kodo/llms/local_registry/` (for the two fetched-catalog vendors, from the catalog entry instead — OpenRouter reports a real `context_length`, while Bedrock reports none at all and falls back to a best-effort per-family table, doc/LLM_REGISTRY.md §3b) (e.g. Claude Opus/Sonnet/Fable = 1,000,000; Haiku 4.5 = 200,000; local Qwen3 = 262,144; local Gemma = 131,072), resolved via `kodo.llms.get_context_window`. After every top-level agent turn the engine measures the context (last call's input + cache + output tokens); once it reaches **90%** of the current model's window it automatically runs the `kodo_compactor` sub-agent, which condenses the conversation into a shorter transcript — same turns, user prompts verbatim, no facts dropped — and resets the live context in place (a `compaction` marker is written to `session.jsonl`; the full log is kept as audit). The user can also trigger this at any idle moment via the header's **Compact now** button (`compact.now`).
+The token budget for a top-level agent's **main context** (the shared Guide / Problem Solver conversation) is **not** a global setting. It is the **current model's context window**, defined per model as `context_window` in the cloud model catalog (doc/CLOUD_CATALOG.md) or `kodo/llms/local_registry/` (for the two fetched-catalog vendors, from the catalog entry instead — OpenRouter reports a real `context_length`, while Bedrock reports none at all and takes it from Kōdo's Bedrock table, generated from AWS's model cards, doc/LLM_REGISTRY.md §3b) (e.g. Claude Opus/Sonnet/Fable = 1,000,000; Haiku 4.5 = 200,000; local Qwen3 = 262,144; local Gemma = 131,072), resolved via `kodo.llms.get_context_window`. After every top-level agent turn the engine measures the context (last call's input + cache + output tokens); once it reaches **90%** of the current model's window it automatically runs the `kodo_compactor` sub-agent, which condenses the conversation into a shorter transcript — same turns, user prompts verbatim, no facts dropped — and resets the live context in place (a `compaction` marker is written to `session.jsonl`; the full log is kept as audit). The user can also trigger this at any idle moment via the header's **Compact now** button (`compact.now`).
 
 Because the limit follows the model, **switching the model changes it immediately** (`config.reload` notifies every live session). Switching to a model whose window is **smaller than the live context** triggers an auto-compaction *using the outgoing model* before the switch takes effect (see STATE_AND_LIFECYCLE.md §4.5). The legacy `context_limit` setting was **removed**; to change the budget, change the model or edit its `context_window` in the registry.
 
@@ -388,12 +388,6 @@ session from the composer's agent button.
         "medium": "openrouter/auto",
         "high": "openrouter/auto",
         "max": "openrouter/auto"
-      },
-      "bedrock": {
-        "low": "us.anthropic.claude-sonnet-4-6",
-        "medium": "us.anthropic.claude-sonnet-4-6",
-        "high": "us.anthropic.claude-sonnet-4-6",
-        "max": "us.anthropic.claude-sonnet-4-6"
       }
     }
   },

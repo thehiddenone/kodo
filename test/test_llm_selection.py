@@ -7,6 +7,7 @@ settings so every existing lookup follows the session
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
@@ -15,6 +16,7 @@ import pytest
 from kodo.llms import (
     CATALOG_VENDORS,
     CloudModelInfo,
+    get_bedrock_tier_default,
     get_cloud_registry,
     get_cloud_tier_default,
     get_cloud_vendor_display_name,
@@ -162,10 +164,49 @@ def test_a_deprecated_stored_pick_keeps_working(tmp_path: Path) -> None:
     assert resolve_model_key(settings, "max", tmp_path) == "old-but-alive"
 
 
-def test_non_catalog_vendors_still_fall_back_through_the_other_tiers(tmp_path: Path) -> None:
-    settings = _cloud_settings(active_cloud_vendor="bedrock")
+def test_openrouter_still_falls_back_through_the_other_tiers(tmp_path: Path) -> None:
+    settings = _cloud_settings(active_cloud_vendor="openrouter")
+    settings["models"]["cloud"]["openrouter"] = {"medium": "some/model"}  # type: ignore[index]
+    assert resolve_model_key(settings, "low", tmp_path) == "some/model"
+
+
+def test_an_unpicked_bedrock_tier_runs_the_regions_default(tmp_path: Path) -> None:
+    settings = _cloud_settings(active_cloud_vendor="bedrock", bedrock_region="eu-west-1")
     settings["models"]["cloud"]["bedrock"] = {"medium": "us.some-model"}  # type: ignore[index]
+    expected = get_bedrock_tier_default(tmp_path, "eu-west-1", "low")
+    assert expected, "this test assumes the table gives eu-west-1 a low-tier default"
+    assert resolve_model_key(settings, "low", tmp_path) == expected
+
+
+def test_a_bedrock_pick_runs_as_is_before_the_region_is_fetched(tmp_path: Path) -> None:
+    settings = _cloud_settings(active_cloud_vendor="bedrock", bedrock_region="eu-west-1")
+    settings["models"]["cloud"]["bedrock"] = {"low": "us.some-model"}  # type: ignore[index]
     assert resolve_model_key(settings, "low", tmp_path) == "us.some-model"
+
+
+def test_a_bedrock_pick_the_regions_catalog_lacks_falls_back_to_its_default(
+    tmp_path: Path,
+) -> None:
+    cache = tmp_path / "etc" / "bedrock-models.json"
+    cache.parent.mkdir(parents=True)
+    cache.write_text(
+        json.dumps(
+            {
+                "region": "eu-west-1",
+                "models": [{"id": "eu.only-model", "name": "x", "base_model_id": "only-model"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = _cloud_settings(active_cloud_vendor="bedrock", bedrock_region="eu-west-1")
+    settings["models"]["cloud"]["bedrock"] = {  # type: ignore[index]
+        "low": "us.some-model",
+        "high": "eu.only-model",
+    }
+    assert resolve_model_key(settings, "high", tmp_path) == "eu.only-model"
+    assert resolve_model_key(settings, "low", tmp_path) == get_bedrock_tier_default(
+        tmp_path, "eu-west-1", "low"
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -1126,9 +1126,12 @@ alongside the OpenRouter cache, recording the region it fetched for;
 `get_bedrock_catalog(kodo_dir, region)` returns `[]` for any other region. So
 changing `bedrock_region` makes `hello.ack`'s `bedrock_catalog` field read
 empty, which is already the client's cue to refresh — no separate
-invalidation message exists or is needed. (`get_bedrock_model` is deliberately
-region-*agnostic*: its only caller is `get_context_window`, which is handed a
-model id deep inside the compaction path with no region in scope.)
+invalidation message exists or is needed. The price cache
+(`~/.kodo/etc/bedrock-prices.json`) is region-scoped the same way.
+(`get_bedrock_model` is deliberately region-*agnostic*: its callers,
+`get_context_window` and `compute_cost`, are handed a model id deep inside the
+compaction and cost paths with no region in scope; it prices with the cached
+catalog's region.)
 
 **Two calls, merged — inference profiles are first-class entries.** Many
 Bedrock models cannot be invoked on demand by their bare model id at all;
@@ -1144,29 +1147,54 @@ to `responseStreamingSupported` (kōdo only ever streams), TEXT input, and an
 models-only, since `ListInferenceProfiles` is a separate IAM action a narrow
 policy may not grant.
 
-**Context windows are a best-effort family table, because Bedrock exposes
-none.** Neither `ListFoundationModels` nor `GetFoundationModel` reports a
-context length. Leaving it unknown would hand every Bedrock model kodo's
-262,144-token default (`kodo/llms/_context.py`), which is *larger* than most
-of them — auto-compaction would happily overfill a 128k model until the
-provider hard-errors. `_FAMILY_CONTEXT_WINDOWS` in `_bedrock_catalog.py` is
-the conservative alternative: a published figure per model family, matched as
-a substring so a region prefix and a version suffix still hit, and `0`
-("unknown", falls back to the default) for anything unrecognised. It is
-explicitly best-effort and expected to need occasional updating.
+**Kōdo's Bedrock table fills every gap the listing APIs leave.** Neither
+`ListFoundationModels` nor `GetFoundationModel` reports a context window,
+output ceiling, tool support, prompt-cache limits, reasoning control or price
+(user decisions of 2026-12-14/15). The table has three parts, all in
+`kodo/llms/bedrock/`:
 
-**No cost is reported and no pricing table exists.** Bedrock's Converse
-response carries token counts but never a price, and its 110+ models are
-priced per-region through the separate AWS Price List API (a different
-service, a different IAM grant). So Bedrock is the one vendor that has
-*neither* a catalog price (unlike §3's seven) *nor* `provider_reported_cost`
-(unlike OpenRouter): `Usage.provider_reported_cost` stays `None`, no Bedrock id
-is in a cloud catalog, and `_pricing.compute_cost` returns `0.0` — kōdo shows
-Bedrock usage in tokens only. Note the catalog vendors' `MODEL_PREFIX`es are
-matched against bare model ids and Bedrock's are `<provider>.<model>`
-(`anthropic.claude-…`, `meta.llama…`), none of which collide; the closest
-call, `qwen.qwen3-…` against Alibaba's `qwen`, does match and still costs
-nothing, since no rule in Alibaba's `PRICES` matches it.
+* **`model_table.json`** — generated, never hand-edited, by
+  `python -m kodo.llms.bedrock._generate_table` from AWS's own pages: each
+  text-output model's card (`…/userguide/model-card-<slug>.md`, named in the
+  row's `source`) for context window, max output, tool use, model id, geo and
+  global profile ids with their source regions, regional availability and
+  the long-context price threshold; `models-api-compatibility.md` for which
+  models Converse drives; `prompt-caching.md` (else the card's own table) for
+  each model's explicit-cache limits. A window AWS calls "shared between
+  input and output" becomes window minus output ceiling. The generator
+  reports Price List names it could not pair with a card.
+* **`_catalog_table.py`** — hand-written, cited: `REASONING` (how each model's
+  reasoning is set *through Converse*, only where AWS names the Converse
+  field), `PRICE_LIST_NAMES` (Price List display names the generator cannot
+  pair by itself), `TIER_PREFERENCES`.
+* **Prices** — per region, from AWS's public Price List bulk files
+  (`https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/<offer>/current/<region>/index.json`,
+  offers `AmazonBedrockFoundationModels` and `AmazonBedrock`). They need **no
+  credentials** (only the Price List *query* API is SigV4-signed — an earlier
+  version of this section wrongly said prices were out of reach), so every
+  `bedrock.models.refresh` downloads the region's two files (~1–1.5 MB each)
+  and caches the parsed prices; `price_snapshot.json`, generated with the
+  model table, is the fallback before the first fetch and whenever a fetch
+  fails. `kodo/llms/bedrock/_price_list.py` keeps the standard on-demand
+  input, output, cache-read and 5-minute cache-write rates (30-minute where
+  that is the only write rate), global (`global.` profiles) and regional
+  (in-region and geographic profiles — 10% higher for Claude) separately, with
+  a long-context tier where the card gives a threshold (Claude Haiku 5.5 above
+  100,000 prompt tokens, OpenAI GPT-5.x/6.x above 272,000).
+
+The listing cache keeps API facts only; `get_bedrock_catalog` and
+`get_bedrock_model` merge the table in on every read (the cloud catalog
+store's rule), so a table update takes effect on upgrade without a re-fetch.
+`_pricing.compute_cost` prices a Bedrock id from `get_bedrock_model` *before*
+the catalog vendors' prefix rules, since `qwen.qwen3-…` starts with Alibaba's
+`qwen`. A model no card describes keeps `0` (the context default) and no price.
+
+**Models Kōdo cannot drive are hidden.** A listed model whose card says
+Converse does not drive it on `bedrock-runtime`, or that documents client
+tool calling as unsupported (Llama 3.2 1B/3B, Mistral 7B, Mixtral 8x7B), is
+left out of `bedrock_catalog` but still resolves by id. A card that says
+nothing about tool use keeps the model visible (user decision: hide only what
+AWS documents).
 
 **botocore is synchronous, so the stream runs on a worker thread.** Every other
 plugin here uses a natively async SDK; botocore has no async client (and
@@ -1202,50 +1230,65 @@ counts *total* attempts, so `1`, not `0`, is this SDK's spelling of the
 timeout, since botocore's 60-second default applies per socket read on the
 event stream and would abort a deep-thinking turn mid-flight.
 
-**Thinking dispatches by model family, because the one unified knob Converse
-does have can't carry adaptive thinking on its own.** This is the place
-Bedrock deviates furthest from OpenRouter, and the reasoning is worth stating
-precisely rather than as "there is no unified parameter":
+**Thinking dispatches per model, from the table.** `additionalModelRequestFields`
+is passthrough: Bedrock validates it against the target model and returns a
+`ValidationException` for a field the model doesn't define. So
+`kodo/llms/bedrock/_reasoning.py` sends a reasoning field only for a model with
+a `REASONING` row, clamped to the tiers that row lists (the catalog's one
+clamping rule):
 
-* Converse **does** expose a top-level `outputConfig.effort`, taking exactly
-  this family's five tiers. It is in botocore 1.43.73's own service model —
-  what the SDK actually puts on the wire — though **not** in the published
-  `OutputConfig` API reference page, which still lists only `textFormat`. It
-  is a server-validated free-form string, so botocore itself rejects nothing
-  client-side.
-* It is **not sufficient alone**: adaptive thinking is switched on by
-  `thinking: {"type": "adaptive"}`, which has no top-level equivalent and must
-  go through `additionalModelRequestFields` regardless. And *that* field is
-  **passthrough** — Bedrock validates it against the target model and returns
-  a `ValidationException` for a field the model doesn't define, so Anthropic's
-  `thinking`/`output_config` sent to Nova or Llama is a hard 400, not a no-op.
-* Whether `outputConfig.effort` is *ignored* or *rejected* on a non-Claude
-  model is undocumented, and its own doc note ("when extended thinking is
-  disabled, the effort level is capped at `high`") is Claude-flavoured. That
-  unknown is what blocks switching the non-Claude majority onto it, and it
-  cannot be settled without a real AWS account to test against — so kōdo sends
-  AWS's own documented recipe and nothing else. **This is the clearest
-  follow-up on this vendor.**
+| Mechanism | Models | Converse fields |
+|---|---|---|
+| `adaptive` | Claude 4.6 and later | `thinking: {"type": "adaptive"}`, `output_config: {"effort": tier}`; `maxTokens` 64,000 at `xhigh`/`max` (capped at the card's max output) |
+| `budget` | Claude 4.5 and earlier | `thinking: {"type": "enabled", "budget_tokens": N}` with the direct Anthropic plugin's per-tier budgets and `maxTokens` = budget + 4,096 (floor 8,192) |
+| `nova_reasoning_config` | Nova 2 Lite | `reasoningConfig: {"type": "enabled", "maxReasoningEffort": tier}`; never `maxTokens` (AWS: unset at `high`) |
+| `reasoning_effort` | GLM 5.3, 5.4 | `reasoning_effort: tier` |
 
-`kodo/llms/bedrock/_reasoning.py` therefore emits
-`{"thinking": {"type": "adaptive"}, "output_config": {"effort": tier}}` only
-for the Claude models AWS documents as adaptive-thinking-capable, matched by
-substring so a `us.` profile prefix and a `-v1:0` suffix both still hit, and
-**nothing at all** for every other family. `xhigh`/`max` are clamped to `high`
-outside Opus 5 / Opus 4.6, which AWS documents as the only models accepting
-them. The control is consequently a documented no-op on non-Claude Bedrock
-models, which the client's tier tooltips say out loud
-(`_BEDROCK_THINKING_CAVEAT`) rather than hide — the same honesty trade
-OpenRouter's own caveat makes.
+Everything else gets nothing: models AWS describes a control for only on the
+Responses or Chat Completions APIs (OpenAI GPT-5.x/6.x and gpt-oss, xAI Grok,
+NVIDIA Nemotron; Kimi K3, where "Converse accepts `reasoning_effort` … but
+doesn't validate it"), and models with no documented control at all. The
+top-level `outputConfig.effort` stays unused: the Converse API reference
+defines it, but no card or guide page says which models honour it. The
+client's tier tooltips still say the control does nothing on those models.
 
-**`models.cloud.bedrock` has no auto fallback.** OpenRouter can default every
-tier to `"openrouter/auto"`; Bedrock has no router pseudo-model, so all four
-tiers start on one broadly available cross-region Claude profile
-(`us.anthropic.claude-sonnet-4-6`) and are meant to be re-pointed from the
-picker once the catalog has loaded for the user's region. A profile id that
-doesn't exist in the configured region simply errors on first use, the same
-way a missing API key does for every other vendor. There is no Auto-mode
-toggle for this vendor.
+**Signed reasoning is replayed to Claude.** AWS: "You must include the
+signature and all previous messages in subsequent Converse requests." The
+plugin emits `ThinkingSignature` from a `reasoningContent.signature` delta,
+the engine stores it with the thinking block, and `_convert.py` sends a signed
+block back as `reasoningContent.reasoningText` — only to a model whose row
+sets `replays_signed_reasoning` (the Claude rows). Unsigned blocks, and every
+block sent to another model, are dropped (AWS tells Kimi K3 callers to remove
+them).
+
+**Prompt caching follows each model's cache row.** A model with explicit-cache
+limits gets `{"cachePoint": {"type": "default"}}` (5-minute TTL) in the fields
+its row accepts, in AWS's processing order: after the tool list, after the
+system prompt, and after the engine's message breakpoints (the last two
+user-role messages), at most the row's checkpoint limit — the latest message
+breakpoints win when it cuts. A model without a row (including those where
+AWS says "Converse doesn't support explicit caching for this model") gets
+none.
+
+**Tier defaults come from a preference list per tier, resolved per region.**
+A fresh `settings.json` holds no Bedrock tier ids (it used to pin
+`us.anthropic.claude-sonnet-4-6` on all four, which existing installs keep as
+stored picks). `get_bedrock_tier_default(kodo_dir, region, tier)` takes the
+first base model of `TIER_PREFERENCES[tier]` (Haiku for low, Sonnet for
+medium, Opus for high, Fable for max, newest first) that the region can call,
+through its best id there: the `global.` profile, else a geographic profile,
+else the bare id. With a fetched catalog for the region "can call" means the
+catalog lists the id; before the first fetch it means the card's regional
+availability table says so. No preferred model → the catalog's first model.
+`resolve_bedrock_tier_model` (`kodo/runtime/_llm_selection.py`) applies
+CLOUD_CATALOG.md's D2 to the region's catalog: a stored pick runs when the
+region's catalog lists it (hidden models included) or nothing has been
+fetched yet, else the tier default with a once-per-process warning — so a
+`us.` profile does not follow the user to an EU region. A tier no longer
+borrows another tier's pick. The "one model for all" pick follows the same
+rule. `hello.ack` (`bedrock_tier_defaults`), `config.reload.ack` and
+`bedrock.models.refresh.ack` (`tier_defaults`) carry the region's defaults.
+There is no Auto-mode toggle for this vendor.
 
 
 **All nine cloud plugins share one retry/backoff core**, `kodo/llms/
@@ -1276,8 +1319,8 @@ prices a catalogued `usage.model` by its own `CloudPricing` — the highest
 tier whose threshold the call's whole prompt (input + cache reads + cache
 writes) exceeds — and any other id by the `PRICES` prefix rules of the vendor
 whose `MODEL_PREFIX` it starts with (a retired model in an old session log,
-Meta's `-contributor` rewrite). Bedrock has neither half of that — no reported cost and no
-pricing table — and so always costs `$0.0`; see §3b. (Before OpenAI existed as a real vendor, `Usage.usd_cost`
+Meta's `-contributor` rewrite). Bedrock reports no cost either, and is priced
+from AWS's Price List for the catalog's region; see §3b. (Before OpenAI existed as a real vendor, `Usage.usd_cost`
 was hardcoded straight to Anthropic's pricing table for every plugin — a
 latent bug that only ever mattered once a second paid vendor shipped, fixed
 alongside this one.) A local model, or any model id matching no known cloud
@@ -2646,7 +2689,7 @@ payload unconditionally rather than derived from an installed-model registry.
 | `deepseek` | `deepseek_reasoning_effort` | low, high, max | `high` | top-level `reasoning_effort`, alongside `extra_body.thinking.type`, clamped to each model's API-listed `effort.supported_levels`; omitted for a model that lists none |
 | `kimi` | `kimi_reasoning_effort` | low, high, max | `max` | top-level `reasoning_effort` for models whose API entry reports `reasoning_efforts` (the K3 series); `extra_body.thinking.type: "enabled"` for the rest — see §3 |
 | `openrouter` | `openrouter_reasoning_effort` | low, medium, high, max | `medium` | `reasoning.effort`, clamped per model to its `supported_efforts` — see §3a |
-| `bedrock` | `bedrock_effort` | low, medium, high, xhigh, max | `high` | `additionalModelRequestFields.output_config.effort` + `thinking.type: "adaptive"`, **Claude models only** — see §3b |
+| `bedrock` | `bedrock_effort` | low, medium, high, xhigh, max | `high` | per model from Kōdo's Bedrock table: adaptive effort or a thinking budget (Claude), `reasoningConfig` (Nova 2), `reasoning_effort` (GLM 5.x); nothing for other models — see §3b |
 
 Four rules explain every entry in that table:
 

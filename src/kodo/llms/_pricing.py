@@ -6,9 +6,11 @@ its own :class:`~kodo.llms.cloud_catalog.CloudPricing` (a table price is
 looked up again at call time, so a dated price change takes effect even while
 the catalog is memoised); an id that is in no
 catalog (a retired model in an old session log, Meta's ``-contributor``
-rewrite) by the table of the vendor whose ``model_prefix`` it starts with; any
-other id (a local model, a Bedrock id) costs nothing. A provider-reported cost
-(OpenRouter) wins before this module is consulted at all.
+rewrite) by the table of the vendor whose ``model_prefix`` it starts with; a
+Bedrock model or inference-profile id by its AWS Price List price in the
+Bedrock catalog's region (:func:`kodo.llms.get_bedrock_model`); any other id
+(a local model) costs nothing. A provider-reported cost (OpenRouter) wins
+before this module is consulted at all.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from typing import Protocol
 
 from kodo.project import kodo_user_dir
 
+from ._bedrock_catalog import get_bedrock_model
 from ._cloud_registry import find_cloud_vendor, get_cloud_entry
 from .cloud_catalog import CATALOG_VENDORS, UsageLike, catalog_source
 
@@ -63,6 +66,11 @@ def compute_cost(usage: _PricedUsage, kodo_dir: Path | None = None) -> float:
                 if current is not None:
                     return current.cost(usage)
             return entry.pricing.cost(usage)
+    # Before the prefix rules: a Bedrock id such as "qwen.qwen3-…" starts with
+    # Alibaba's "qwen" prefix and would otherwise be priced (as nothing) there.
+    bedrock = get_bedrock_model(directory, usage.model)
+    if bedrock is not None:
+        return bedrock.pricing.cost(usage) if bedrock.pricing is not None else 0.0
     for candidate in CATALOG_VENDORS:
         source = catalog_source(candidate)
         if source is not None and usage.model.startswith(source.model_prefix):

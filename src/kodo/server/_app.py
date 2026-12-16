@@ -57,6 +57,7 @@ from kodo.llms import (
     detect_vram_gb,
     get_active_profile,
     get_bedrock_catalog,
+    get_bedrock_tier_default,
     get_cloud_catalog_status,
     get_cloud_deprecated_model_ids,
     get_cloud_registry,
@@ -693,19 +694,49 @@ def _bedrock_catalog_payload(kodo_dir: Path, region: str) -> list[dict[str, obje
     ``[]`` both before the first fetch *and* whenever the cache holds a
     different region's catalog — the client treats an empty list as "ask for a
     refresh", which is what makes a region change re-populate the picker with
-    no extra invalidation message (see kodo.llms._bedrock_catalog).
+    no extra invalidation message (see kodo.llms._bedrock_catalog). Models
+    Kōdo cannot drive are left out. ``pricing`` is the base tier of this id's
+    price in *region*, USD per million tokens; ``None`` means "price unknown".
     """
-    return [
-        {
-            "id": m.id,
-            "name": m.name,
-            "provider": m.provider,
-            "context_length": m.context_length,
-            "inference_profile": m.inference_profile,
-            "supports_streaming": m.supports_streaming,
-        }
-        for m in get_bedrock_catalog(kodo_dir, region)
-    ]
+    out: list[dict[str, object]] = []
+    for m in get_bedrock_catalog(kodo_dir, region):
+        pricing = m.pricing
+        out.append(
+            {
+                "id": m.id,
+                "name": m.name,
+                "provider": m.provider,
+                "context_length": m.context_length,
+                "inference_profile": m.inference_profile,
+                "supports_streaming": m.supports_streaming,
+                "base_model_id": m.base_model_id,
+                "max_output_tokens": m.max_output_tokens,
+                "pricing": (
+                    {
+                        "input": pricing.base.input,
+                        "output": pricing.base.output,
+                        "cache_write": pricing.base.cache_write,
+                        "cache_read": pricing.base.cache_read,
+                    }
+                    if pricing is not None
+                    else None
+                ),
+                "thinking_tiers": list(m.thinking_tiers),
+                "thinking_default": m.thinking_default,
+                "tool_use": m.tool_use,
+                "prompt_caching": m.prompt_caching,
+            }
+        )
+    return out
+
+
+def _bedrock_region(settings: Mapping[str, object] | None) -> str:
+    return str((settings or {}).get("bedrock_region", "") or DEFAULT_BEDROCK_REGION)
+
+
+def _bedrock_tier_defaults_payload(kodo_dir: Path, region: str) -> dict[str, str]:
+    """The model each Bedrock effort tier runs in *region* when the user picked none."""
+    return {tier: get_bedrock_tier_default(kodo_dir, region, tier) for tier in CLOUD_TIERS}
 
 
 def _llama_payload(settings: dict[str, object] | None = None) -> dict[str, object]:
@@ -723,9 +754,9 @@ def _llama_payload(settings: dict[str, object] | None = None) -> dict[str, objec
         # Same deal, per-region and credential-gated -- see
         # kodo.llms._bedrock_catalog's module docstring for why this one has
         # no background refresh loop behind it.
-        "bedrock_catalog": _bedrock_catalog_payload(
-            kodo_dir,
-            str((settings or {}).get("bedrock_region", DEFAULT_BEDROCK_REGION)),
+        "bedrock_catalog": _bedrock_catalog_payload(kodo_dir, _bedrock_region(settings)),
+        "bedrock_tier_defaults": _bedrock_tier_defaults_payload(
+            kodo_dir, _bedrock_region(settings)
         ),
         **_local_registry_payload(),
         "llama_installed": llama is not None,
@@ -2084,6 +2115,10 @@ def _make_config_reload_handler(config: Config) -> HandlerFn:
                 {
                     "type": "config.reload.ack",
                     "cloud_registry": _cloud_registry_payload(kodo_user_dir(), settings),
+                    # bedrock_region moves Bedrock's tier defaults.
+                    "bedrock_tier_defaults": _bedrock_tier_defaults_payload(
+                        kodo_user_dir(), _bedrock_region(settings)
+                    ),
                 }
             )
         except Exception as exc:  # noqa: BLE001
@@ -2796,6 +2831,7 @@ async def _handle_bedrock_models_refresh(req: Request) -> None:
             "type": "bedrock.models.refresh.ack",
             "models": _bedrock_catalog_payload(kodo_dir, region),
             "region": region,
+            "tier_defaults": _bedrock_tier_defaults_payload(kodo_dir, region),
         }
     )
 

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from kodo.llms import CATALOG_VENDORS, get_cloud_tier_default
+from kodo.llms import CATALOG_VENDORS, get_bedrock_tier_default, get_cloud_tier_default
 from kodo.runtime import CLOUD_TIERS
 from kodo.server import Config
 
@@ -89,14 +90,24 @@ def test_cloud_concurrency_default_present() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_fresh_settings_hold_no_tier_ids_for_catalog_vendors(_temp_home: Path) -> None:
+def test_fresh_settings_hold_no_tier_ids_for_catalog_vendors_or_bedrock(_temp_home: Path) -> None:
     Config.from_args([])
     written = json.loads((_temp_home / ".kodo" / "etc" / "settings.json").read_text("utf-8"))
     cloud = written["models"]["cloud"]
-    for vendor in CATALOG_VENDORS:
+    for vendor in (*CATALOG_VENDORS, "bedrock"):
         assert not cloud.get(vendor), vendor
     assert cloud["openrouter"]["high"] == "openrouter/auto"
-    assert cloud["bedrock"]["high"]
+
+
+def test_default_settings_fill_bedrock_tiers_with_the_regions_defaults(_temp_home: Path) -> None:
+    defaults = Config.default_settings()
+    region = str(defaults["bedrock_region"])
+    bedrock = cast(dict[str, dict[str, str]], cast(dict[str, object], defaults["models"])["cloud"])[
+        "bedrock"
+    ]
+    for tier in ("low", "medium", "high", "max"):
+        assert bedrock[tier] == get_bedrock_tier_default(_temp_home / ".kodo", region, tier)
+        assert bedrock[tier], tier
 
 
 @pytest.mark.parametrize("vendor", CATALOG_VENDORS)

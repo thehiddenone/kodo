@@ -9,8 +9,10 @@ the per-tier model ids in `src/kodo/server/_config.py` and kodo-vsix
 
 Scope: the seven direct vendors `anthropic`, `openai`, `meta`, `google`,
 `alibaba`, `deepseek`, `kimi`. OpenRouter keeps its own fetched catalog
-(`kodo.llms._openrouter_catalog`, §9). AWS Bedrock keeps its own fetched
-catalog (`kodo.llms._bedrock_catalog`) and is reworked separately.
+(`kodo.llms._openrouter_catalog`, §9). AWS Bedrock keeps its own fetched,
+region-scoped catalog (`kodo.llms._bedrock_catalog`), completed from Kōdo's
+Bedrock table and AWS's Price List (doc/LLM_REGISTRY.md §3b); D1–D4 apply to
+it in that form.
 
 ## 1. Decisions
 

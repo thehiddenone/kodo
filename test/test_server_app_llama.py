@@ -704,7 +704,9 @@ async def test_bedrock_refresh_uses_the_request_credentials_and_default_region(
         "type": "bedrock.models.refresh.ack",
         "models": [],
         "region": DEFAULT_BEDROCK_REGION,
+        "tier_defaults": reply["tier_defaults"],
     }
+    assert set(reply["tier_defaults"]) == {"low", "medium", "high", "max"}
     assert calls == [("k", DEFAULT_BEDROCK_REGION)]
 
 

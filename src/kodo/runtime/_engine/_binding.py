@@ -36,6 +36,7 @@ from kodo.project import kodo_user_dir
 from .._llm_selection import (
     CLOUD_TIERS,
     LlmSelection,
+    resolve_bedrock_tier_model,
     resolve_cloud_tier_model,
     resolve_model_key,
 )
@@ -137,12 +138,17 @@ def _cloud_params(
     rows: dict[str, ParamValue] = {}
     for tier in CLOUD_TIERS:
         default = vendor_defaults.get(tier)
-        value = (
-            resolve_cloud_tier_model(selection.vendor, selection.tiers, tier, kodo_dir, settings)
-            or None
-            if selection.vendor in CATALOG_VENDORS
-            else selection.tiers.get(tier)
-        )
+        if selection.vendor in CATALOG_VENDORS:
+            value = (
+                resolve_cloud_tier_model(
+                    selection.vendor, selection.tiers, tier, kodo_dir, settings
+                )
+                or None
+            )
+        elif selection.vendor == "bedrock":
+            value = resolve_bedrock_tier_model(selection.tiers, tier, kodo_dir, settings) or None
+        else:
+            value = selection.tiers.get(tier)
         rows[f"tier:{tier}"] = ParamValue(
             f"{tier.capitalize()} effort model",
             value,

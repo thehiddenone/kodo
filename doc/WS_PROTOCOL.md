@@ -223,14 +223,18 @@ The server replies with the current world plus local-model status:
       "... ~310 more entries ..."
     ],
     "bedrock_catalog": [
-      { "id": "us.anthropic.claude-opus-5", "name": "US Claude Opus 5",
-        "provider": "Anthropic", "context_length": 200000,
-        "inference_profile": true, "supports_streaming": true },
-      { "id": "anthropic.claude-opus-5", "name": "Claude Opus 5",
-        "provider": "Anthropic", "context_length": 200000,
-        "inference_profile": false, "supports_streaming": true },
+      { "id": "global.anthropic.claude-opus-5-5", "name": "Global Claude Opus 5.5",
+        "provider": "Anthropic", "context_length": 1000000,
+        "inference_profile": true, "supports_streaming": true,
+        "base_model_id": "anthropic.claude-opus-5-5", "max_output_tokens": 128000,
+        "pricing": { "input": 4.0, "output": 20.0, "cache_write": 5.0, "cache_read": 0.2 },
+        "thinking_tiers": ["low", "medium", "high", "xhigh", "max"],
+        "thinking_default": "medium", "tool_use": "supported", "prompt_caching": true },
       "... the rest of the configured region's catalog ..."
     ],
+    "bedrock_tier_defaults": { "low": "global.anthropic.claude-haiku-5-5",
+      "medium": "global.anthropic.claude-sonnet-5-5",
+      "high": "global.anthropic.claude-opus-5-5", "max": "global.anthropic.claude-fable-5-2" },
     "local_registry": [
       { "name": "llamacpp-qwen36-27b-q4-k-xl", "kind": "hardcoded_hf",
         "description": "...", "repo_id": "...", "filename": "...",
@@ -334,22 +338,41 @@ re-fetch is available via `openrouter.models.refresh` (§7.6h).
 `bedrock_catalog` is a **fourth** registry shape — AWS Bedrock's own
 fetched/cached model list for the *currently configured region*
 (doc/LLM_REGISTRY.md §3b), also absent from `cloud_registry`. Each entry is
-`{id, name, provider, context_length, inference_profile, supports_streaming}`.
-Two properties differ from `openrouter_catalog` and matter to clients:
+`{id, name, provider, context_length, inference_profile, supports_streaming,
+base_model_id, max_output_tokens, pricing, thinking_tiers, thinking_default,
+tool_use, prompt_caching}`. Everything after `supports_streaming` comes from
+Kōdo's Bedrock table (AWS's model cards and Price List), not from Bedrock's
+listing APIs:
 
-* **There are no price fields.** Bedrock reports no cost on a response and
-  prices its catalog per-region through a separate AWS API, so kōdo shows
-  Bedrock usage in tokens only.
-* **It is region-scoped, and `[]` is the client's cue to refresh.** The
-  server returns `[]` both before the first fetch *and* whenever its cache
-  holds a different region's catalog, so changing `bedrock_region`
-  (doc/SETTINGS.md §2.2c) empties this field with no separate invalidation
-  message. There is no background refresh loop behind it either — the fetch
-  is a signed AWS call and the server holds no credentials — so a client that
-  sees `[]` and holds Bedrock credentials should send
-  `bedrock.models.refresh` (§7.6i). `context_length` is best-effort (`0` =
-  unknown); `inference_profile` marks a cross-region profile id, which for
-  many models is the only form that can be invoked on demand.
+* `base_model_id` — the foundation model behind a profile id.
+* `context_length` / `max_output_tokens` — the model card's figures; `0` =
+  unknown.
+* `pricing` — this id's base-tier price in the region, USD per million
+  tokens (global rates for a `global.` profile, regional rates otherwise);
+  `null` = price unknown.
+* `thinking_tiers` — the `bedrock_effort` tiers the model takes through
+  Converse; `[]` = Kōdo sends it no reasoning control. `thinking_default` is
+  the model's own default, `""` when AWS states none.
+* `tool_use` — `"supported"` or `"unknown"` (the card says nothing); models
+  documented as `"unsupported"`, and models Converse cannot drive, are left
+  out of the list.
+* `prompt_caching` — whether Kōdo places Converse cache checkpoints for it.
+
+It is **region-scoped, and `[]` is the client's cue to refresh.** The server
+returns `[]` both before the first fetch *and* whenever its cache holds a
+different region's catalog, so changing `bedrock_region` (doc/SETTINGS.md
+§2.2c) empties this field with no separate invalidation message. There is no
+background refresh loop behind it either — the listing is a signed AWS call
+and the server holds no credentials — so a client that sees `[]` and holds
+Bedrock credentials should send `bedrock.models.refresh` (§7.6i).
+`inference_profile` marks a cross-region profile id, which for many models is
+the only form that can be invoked on demand.
+
+`bedrock_tier_defaults` is the model each Bedrock effort tier runs in the
+configured region when the user picked none (doc/LLM_REGISTRY.md §3b) — what
+a picker shows for an unpicked tier. `config.reload.ack` (§7.5) carries it
+again, since `bedrock_region` moves it.
+
 `kind` is one of `hardcoded_hf` / `custom_hf` / `custom_file` /
 `custom_server_url`; `installed` is always present and pre-computed
 server-side per §LLM_REGISTRY.md's installed-state rules — the client never
@@ -2141,7 +2164,8 @@ Tells the server to re-read `~/.kodo/etc/settings.json`. The primary use is mode
 Response:
 
 ```json
-{ "type": "config.reload.ack", "cloud_registry": { "anthropic": { ... }, ... } }
+{ "type": "config.reload.ack", "cloud_registry": { "anthropic": { ... }, ... },
+  "bedrock_tier_defaults": { "low": "...", "medium": "...", "high": "...", "max": "..." } }
 ```
 
 `cloud_registry` is the same object `hello.ack` carries (§4), computed under
@@ -2703,10 +2727,12 @@ behind it.
   "region": "us-east-1" }
 ```
 
-→ `bedrock.models.refresh.ack` `{ "models": [ {"id": "...", "name": "...",
-"provider": "...", "context_length": 0, "inference_profile": false,
-"supports_streaming": true}, "..." ], "region": "us-east-1" }` — same
-per-entry shape as `hello.ack`'s `bedrock_catalog` field.
+→ `bedrock.models.refresh.ack` `{ "models": [ ... ], "region": "us-east-1",
+"tier_defaults": {"low": "...", "medium": "...", "high": "...", "max": "..."} }`
+— same per-entry shape as `hello.ack`'s `bedrock_catalog` field, and
+`tier_defaults` as its `bedrock_tier_defaults`. The same refresh re-reads the
+region's prices from AWS's public Price List; that download needs no
+credentials and fails on its own (the previous or shipped prices stay).
 
 **This is the one command that carries credentials in its payload.**
 `ListFoundationModels` is an authenticated AWS call; the server holds no Bedrock

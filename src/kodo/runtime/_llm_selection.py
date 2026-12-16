@@ -23,7 +23,10 @@ from typing import cast
 
 from kodo.llms import (
     CATALOG_VENDORS,
+    DEFAULT_BEDROCK_REGION,
     LaunchChoice,
+    get_bedrock_listed_ids,
+    get_bedrock_tier_default,
     get_cloud_entry,
     get_cloud_tier_default,
     get_cloud_vendor_display_name,
@@ -35,6 +38,7 @@ __all__ = [
     "CLOUD_TIERS",
     "DEFAULT_LOCAL_MODEL",
     "LlmSelection",
+    "resolve_bedrock_tier_model",
     "resolve_cloud_tier_model",
     "resolve_model_key",
 ]
@@ -107,17 +111,77 @@ def resolve_cloud_tier_model(
     return default or stored
 
 
-def _uniform_pick_usable(vendor: str, model_id: str, kodo_dir: Path) -> bool:
+def _bedrock_region(settings: Mapping[str, object] | None) -> str:
+    raw = (settings or {}).get("bedrock_region")
+    return str(raw) if raw else DEFAULT_BEDROCK_REGION
+
+
+def resolve_bedrock_tier_model(
+    tiers: Mapping[str, object],
+    tier: str,
+    kodo_dir: Path,
+    settings: Mapping[str, object] | None = None,
+) -> str:
+    """The model one effort tier of AWS Bedrock runs on (doc/LLM_REGISTRY.md §3b).
+
+    The catalog rule (doc/CLOUD_CATALOG.md D2), applied to the region's
+    catalog: the stored pick when the region's fetched catalog lists it
+    (hidden models included) or nothing has been fetched for the region yet;
+    otherwise the tier's default for the region
+    (:func:`kodo.llms.get_bedrock_tier_default`), with a once-per-process
+    ``WARNING`` — so a ``us.`` profile left from a US region does not follow
+    the user to an EU one.
+
+    Args:
+        tiers: ``models.cloud.bedrock`` — ``{tier: model_id}``, possibly partial.
+        tier: ``'max'``, ``'high'``, ``'medium'``, or ``'low'``.
+        kodo_dir: User-level ``~/.kodo`` (for the Bedrock catalog).
+        settings: The effective settings (``bedrock_region``); ``None`` means
+            a fresh install's.
+
+    Returns:
+        str: The model id; ``""`` when nothing is stored and no default
+        qualifies.
+    """
+    region = _bedrock_region(settings)
+    raw = tiers.get(tier)
+    stored = str(raw) if raw else ""
+    listed = get_bedrock_listed_ids(kodo_dir, region)
+    if stored and (not listed or stored in listed):
+        return stored
+    default = get_bedrock_tier_default(kodo_dir, region, tier)
+    if stored and ("bedrock", tier, stored) not in _warned_missing_picks:
+        _warned_missing_picks.add(("bedrock", tier, stored))
+        _log.warning(
+            "The bedrock %s-effort model %r is not in the %s catalog; using %r instead",
+            tier,
+            stored,
+            region,
+            default or stored,
+        )
+    return default or stored
+
+
+def _uniform_pick_usable(
+    vendor: str, model_id: str, kodo_dir: Path, settings: Mapping[str, object]
+) -> bool:
     """Whether the "one model for all" pick may run (doc/CLOUD_CATALOG.md §10, D2).
 
-    Always for a vendor without a Kōdo catalog. For a catalog vendor only when
-    its catalog holds the id (deprecated included), or the catalog is empty;
-    otherwise the miss is logged once per process as a ``WARNING`` and the
-    caller resolves the tier as if the shortcut were off.
+    For a catalog vendor only when its catalog holds the id (deprecated
+    included), or the catalog is empty; for Bedrock only when its region's
+    catalog lists the id, or nothing has been fetched for the region; always
+    for OpenRouter. Otherwise the miss is logged once per process as a
+    ``WARNING`` and the caller resolves the tier as if the shortcut were off.
     """
-    if vendor not in CATALOG_VENDORS or get_cloud_entry(vendor, model_id, kodo_dir) is not None:
-        return True
-    if not get_cloud_tier_default(vendor, "medium", kodo_dir):
+    if vendor == "bedrock":
+        listed = get_bedrock_listed_ids(kodo_dir, _bedrock_region(settings))
+        if not listed or model_id in listed:
+            return True
+    elif (
+        vendor not in CATALOG_VENDORS
+        or get_cloud_entry(vendor, model_id, kodo_dir) is not None
+        or not get_cloud_tier_default(vendor, "medium", kodo_dir)
+    ):
         return True
     if (vendor, "all", model_id) not in _warned_missing_picks:
         _warned_missing_picks.add((vendor, "all", model_id))
@@ -140,8 +204,9 @@ def resolve_model_key(settings: Mapping[str, object], capability: str, kodo_dir:
     while its catalog holds that model (else a once-per-process ``WARNING``
     and the tier resolution below). A cloud-catalog vendor then runs
     the stored pick for the capability when its catalog holds it, else the
-    tier's default (:func:`resolve_cloud_tier_model`). OpenRouter and Bedrock
-    fall back through the other tiers (``medium`` first). A bare capability
+    tier's default (:func:`resolve_cloud_tier_model`); Bedrock does the same
+    against its region's catalog (:func:`resolve_bedrock_tier_model`).
+    OpenRouter falls back through the other tiers (``medium`` first). A bare capability
     name is returned only for a vendor kodo does not know.
 
     Args:
@@ -167,9 +232,13 @@ def resolve_model_key(settings: Mapping[str, object], capability: str, kodo_dir:
     uniform_vendor = _dict(_dict(models_map.get("cloud_uniform", {})).get(vendor, {}))
     if uniform_vendor.get("enabled"):
         uniform_model_id = uniform_vendor.get("model_id")
-        if uniform_model_id and _uniform_pick_usable(vendor, str(uniform_model_id), kodo_dir):
+        if uniform_model_id and _uniform_pick_usable(
+            vendor, str(uniform_model_id), kodo_dir, settings
+        ):
             return str(uniform_model_id)
     vendor_map = _dict(_dict(models_map.get("cloud", {})).get(vendor, {}))
+    if vendor == "bedrock":
+        return resolve_bedrock_tier_model(vendor_map, capability, kodo_dir, settings) or capability
     if vendor in CATALOG_VENDORS:
         return (
             resolve_cloud_tier_model(vendor, vendor_map, capability, kodo_dir, settings)

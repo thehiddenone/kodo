@@ -16,7 +16,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from kodo.llms import CATALOG_VENDORS, get_cloud_tier_default
+from kodo.llms import (
+    CATALOG_VENDORS,
+    DEFAULT_BEDROCK_REGION,
+    get_bedrock_tier_default,
+    get_cloud_tier_default,
+)
 from kodo.project import WorkspaceLayout, kodo_user_dir
 from kodo.runtime import CLOUD_TIERS
 from kodo.titling import DEFAULT_HOUSEKEEPER_LLM_ID
@@ -65,24 +70,12 @@ _DEFAULT_USER_SETTINGS: dict[str, object] = {
                 "high": "openrouter/auto",
                 "max": "openrouter/auto",
             },
-            # Bedrock is the other fetched-catalog vendor
-            # (kodo/llms/_bedrock_catalog.py), and unlike OpenRouter it has
-            # no router pseudo-model to fall back on -- every Converse call
-            # names a concrete model or inference profile. So all four tiers
-            # start on one broadly-available cross-region Claude profile and
-            # are meant to be re-pointed from the Cloud AI Settings picker
-            # once the catalog has been fetched for the user's region. The
-            # "us." prefix is a cross-region inference profile: many Bedrock
-            # models reject on-demand invocation by bare model id and require
-            # one (doc/LLM_REGISTRY.md §3b), and a profile id that doesn't
-            # exist in the configured region simply errors on first use, the
-            # same way a missing API key does for every other vendor.
-            "bedrock": {
-                "low": "us.anthropic.claude-sonnet-4-6",
-                "medium": "us.anthropic.claude-sonnet-4-6",
-                "high": "us.anthropic.claude-sonnet-4-6",
-                "max": "us.anthropic.claude-sonnet-4-6",
-            },
+            # Bedrock has no entry either: a tier with no stored pick runs
+            # its default for the configured region — the first model of
+            # the tier's preference list the region's catalog (or, before
+            # the first fetch, the model card's regional availability)
+            # offers, through its global profile when there is one
+            # (kodo.llms.get_bedrock_tier_default, doc/LLM_REGISTRY.md §3b).
         },
         # Per-vendor "use one model for every effort level" shortcut -- an
         # alternative to the four-tier map above, not a replacement for it.
@@ -305,9 +298,10 @@ class Config:
 
         A session's change element lists a cloud card's tier models only when
         they differ from these (doc/SESSION_LLM_BINDING.md §4). The shipped
-        defaults hold no tier ids for the cloud-catalog vendors, so each of
-        their tiers is filled with the tier's resolved default model
-        (:func:`kodo.llms.get_cloud_tier_default`, doc/CLOUD_CATALOG.md §10).
+        defaults hold no tier ids for the cloud-catalog vendors or Bedrock, so
+        each of their tiers is filled with the tier's resolved default model
+        (:func:`kodo.llms.get_cloud_tier_default`, doc/CLOUD_CATALOG.md §10;
+        :func:`kodo.llms.get_bedrock_tier_default` for the default region).
 
         Returns:
             dict[str, object]: A deep copy of the shipped defaults with the
@@ -321,6 +315,10 @@ class Config:
             cloud[vendor] = {
                 tier: get_cloud_tier_default(vendor, tier, kodo_dir) for tier in CLOUD_TIERS
             }
+        region = str(settings.get("bedrock_region") or DEFAULT_BEDROCK_REGION)
+        cloud["bedrock"] = {
+            tier: get_bedrock_tier_default(kodo_dir, region, tier) for tier in CLOUD_TIERS
+        }
         return settings
 
 

@@ -71,9 +71,9 @@ def get_context_window(model_key: str, kodo_dir: Path, choice: LaunchChoice | No
         return openrouter_model.context_length
 
     # Bedrock's own APIs report no context window at all, so this is the
-    # best-effort per-family figure kodo.llms._bedrock_catalog attaches, and
-    # 0 (unknown) for an unrecognised family — which lands on the default
-    # below, same as any other unknown key.
+    # model card's figure from Kōdo's Bedrock table, and 0 (unknown) for a
+    # model no card describes — which lands on the default below, same as any
+    # other unknown key.
     bedrock_model = get_bedrock_model(kodo_dir, model_key)
     if bedrock_model is not None and bedrock_model.context_length > 0:
         return bedrock_model.context_length

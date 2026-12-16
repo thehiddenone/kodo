@@ -17,14 +17,18 @@ from typing import Any
 
 import pytest
 
-from kodo.llms._interface import (
+from kodo.llms import (
+    Message,
     ThinkingDelta,
+    ThinkingSignature,
     TokenDelta,
     ToolCallArgDelta,
     ToolCallEvent,
     TurnEnd,
 )
-from kodo.llms.bedrock._bedrock import BedrockPlugin, _map_stop_reason
+from kodo.llms.bedrock import BedrockModelFacts, BedrockPlugin, bedrock_model_facts
+from kodo.llms.bedrock._bedrock import _map_stop_reason
+from kodo.toolspecs import READ_FILE
 
 _CREDENTIALS = "bedrock-api-key-test"
 
@@ -470,7 +474,7 @@ async def test_missing_metadata_leaves_zero_usage() -> None:
 async def test_system_prompt_goes_in_its_own_field() -> None:
     plugin = _plugin([{"messageStop": {"stopReason": "end_turn"}}])
     await _collect(plugin, system="Be terse.")
-    assert _client(plugin).request["system"] == [{"text": "Be terse."}]
+    assert _client(plugin).request["system"][0] == {"text": "Be terse."}
 
 
 @pytest.mark.asyncio
@@ -488,34 +492,263 @@ async def test_no_tools_omits_tool_config() -> None:
     assert "toolConfig" not in _client(plugin).request
 
 
-@pytest.mark.asyncio
-async def test_thinking_level_reaches_additional_model_request_fields() -> None:
-    plugin = _plugin([{"messageStop": {"stopReason": "end_turn"}}])
-    await _collect(plugin, model="us.anthropic.claude-opus-5", thinking_level="low")
-    fields = _client(plugin).request["additionalModelRequestFields"]
-    assert fields == {"thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}}
+# ---------------------------------------------------------------------------
+# Request shape from Kōdo's Bedrock table
+# ---------------------------------------------------------------------------
+
+
+def _facts(model: str) -> BedrockModelFacts:
+    facts = bedrock_model_facts(model)
+    assert facts is not None, f"this test assumes Kōdo's Bedrock table describes {model}"
+    return facts
+
+
+def _mechanism(model: str) -> str:
+    reasoning = _facts(model).reasoning
+    return reasoning.mechanism if reasoning is not None else ""
+
+
+def _recording_plugin(
+    monkeypatch: pytest.MonkeyPatch, events: list[dict[str, Any]] | None = None
+) -> tuple[BedrockPlugin, _FakeBedrockClient]:
+    client = _FakeBedrockClient(events if events is not None else list(_TURN_END_EVENTS))
+    monkeypatch.setattr("kodo.llms.bedrock._bedrock.bearer_client", lambda *a, **k: client)
+    return BedrockPlugin(_CREDENTIALS, "us-east-1"), client
+
+
+_TOOL = READ_FILE
 
 
 @pytest.mark.asyncio
-async def test_non_claude_model_sends_no_additional_fields() -> None:
-    plugin = _plugin([{"messageStop": {"stopReason": "end_turn"}}])
-    await _collect(plugin, model="amazon.nova-pro-v1:0", thinking_level="max")
-    assert "additionalModelRequestFields" not in _client(plugin).request
-    assert "inferenceConfig" not in _client(plugin).request
+async def test_an_adaptive_model_gets_thinking_and_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = "global.anthropic.claude-opus-5-5"
+    assert _mechanism(model) == "adaptive"
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(plugin, model=model, thinking_level="low")
+    assert client.request["additionalModelRequestFields"] == {
+        "thinking": {"type": "adaptive"},
+        "output_config": {"effort": "low"},
+    }
+    assert "inferenceConfig" not in client.request
 
 
 @pytest.mark.asyncio
-async def test_deep_tier_raises_max_tokens() -> None:
-    plugin = _plugin([{"messageStop": {"stopReason": "end_turn"}}])
-    await _collect(plugin, model="us.anthropic.claude-opus-5", thinking_level="max")
-    assert _client(plugin).request["inferenceConfig"] == {"maxTokens": 32768}
+async def test_a_tier_the_model_lacks_is_clamped_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = "us.anthropic.claude-sonnet-4-6"
+    reasoning = _facts(model).reasoning
+    assert reasoning is not None and "xhigh" not in reasoning.tiers and "high" in reasoning.tiers
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(plugin, model=model, thinking_level="xhigh")
+    assert client.request["additionalModelRequestFields"]["output_config"] == {"effort": "high"}
 
 
 @pytest.mark.asyncio
-async def test_cache_breakpoints_are_ignored() -> None:
-    plugin = _plugin([{"messageStop": {"stopReason": "end_turn"}}])
-    await _collect(plugin, cache_breakpoints=[0, 2])
-    assert "cachePoint" not in json.dumps(_client(plugin).request)
+async def test_a_deep_tier_raises_max_tokens_within_the_model_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = "global.anthropic.claude-opus-5-5"
+    assert _mechanism(model) == "adaptive"
+    ceiling = _facts(model).max_output_tokens
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(plugin, model=model, thinking_level="max")
+    assert client.request["inferenceConfig"] == {"maxTokens": min(64000, ceiling)}
+
+
+@pytest.mark.asyncio
+async def test_a_budget_model_gets_a_budget_below_max_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    assert _mechanism(model) == "budget"
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(plugin, model=model, thinking_level="medium")
+    thinking = client.request["additionalModelRequestFields"]["thinking"]
+    max_tokens = client.request["inferenceConfig"]["maxTokens"]
+    assert thinking["type"] == "enabled"
+    assert 1024 <= thinking["budget_tokens"] < max_tokens <= _facts(model).max_output_tokens
+
+
+@pytest.mark.asyncio
+async def test_nova_2_gets_reasoning_config_and_no_max_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AWS: at high effort Nova 2's maxTokens must be unset."""
+    model = "us.amazon.nova-2-lite-v1:0"
+    assert _mechanism(model) == "nova_reasoning_config"
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(plugin, model=model, thinking_level="max")
+    assert client.request["additionalModelRequestFields"] == {
+        "reasoningConfig": {"type": "enabled", "maxReasoningEffort": "high"}
+    }
+    assert "inferenceConfig" not in client.request
+
+
+@pytest.mark.asyncio
+async def test_a_reasoning_effort_model_gets_the_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = "zai.glm-5.4"
+    reasoning = _facts(model).reasoning
+    assert reasoning is not None and reasoning.mechanism == "reasoning_effort"
+    assert "medium" not in reasoning.tiers and "low" in reasoning.tiers
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(plugin, model=model, thinking_level="medium")
+    assert client.request["additionalModelRequestFields"] == {"reasoning_effort": "low"}
+
+
+@pytest.mark.parametrize(
+    "model", ["amazon.nova-pro-v1:0", "openai.gpt-oss-120b-1:0", "brand.new-v1:0"]
+)
+@pytest.mark.asyncio
+async def test_a_model_with_no_converse_control_gets_no_reasoning_fields(
+    model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facts = bedrock_model_facts(model)
+    assert facts is None or facts.reasoning is None
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(plugin, model=model, thinking_level="max")
+    assert "additionalModelRequestFields" not in client.request
+    assert "inferenceConfig" not in client.request
+
+
+@pytest.mark.asyncio
+async def test_cache_points_follow_the_models_cache_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = "global.anthropic.claude-opus-5-5"
+    cache = _facts(model).prompt_cache
+    assert cache is not None and set(cache.fields) == {"system", "messages", "tools"}
+    assert cache.max_checkpoints == 4
+    plugin, client = _recording_plugin(monkeypatch)
+    messages = [Message(role="user", content=f"turn {i}") for i in range(3)]
+    await _collect(plugin, model=model, messages=messages, tools=[_TOOL], cache_breakpoints=[0, 2])
+    request = client.request
+    assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default"}}
+    assert request["system"][-1] == {"cachePoint": {"type": "default"}}
+    # Three user turns merge into one Converse message, ending with both breakpoints' marks.
+    content = request["messages"][0]["content"]
+    assert content.count({"cachePoint": {"type": "default"}}) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_checkpoint_limit_keeps_the_latest_message_breakpoints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = "global.anthropic.claude-opus-5-5"
+    cache = _facts(model).prompt_cache
+    assert cache is not None and cache.max_checkpoints == 4
+    plugin, client = _recording_plugin(monkeypatch)
+    messages = [
+        Message(role="user" if i % 2 == 0 else "assistant", content=f"turn {i}") for i in range(7)
+    ]
+    await _collect(
+        plugin, model=model, messages=messages, tools=[_TOOL], cache_breakpoints=[0, 2, 4, 6]
+    )
+    marked = [
+        i
+        for i, message in enumerate(client.request["messages"])
+        if {"cachePoint": {"type": "default"}} in message["content"]
+    ]
+    assert marked == [4, 6]
+
+
+@pytest.mark.asyncio
+async def test_nova_caches_system_and_messages_but_not_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = "us.amazon.nova-pro-v1:0"
+    cache = _facts(model).prompt_cache
+    assert cache is not None and "tools" not in cache.fields and "system" in cache.fields
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(
+        plugin,
+        model=model,
+        messages=[Message(role="user", content="hi")],
+        tools=[_TOOL],
+        cache_breakpoints=[0],
+    )
+    assert "cachePoint" not in json.dumps(client.request["toolConfig"])
+    assert client.request["system"][-1] == {"cachePoint": {"type": "default"}}
+
+
+@pytest.mark.asyncio
+async def test_a_model_without_a_cache_row_gets_no_cache_points(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = "openai.gpt-oss-120b-1:0"
+    assert _facts(model).prompt_cache is None
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(
+        plugin,
+        model=model,
+        messages=[Message(role="user", content="hi")],
+        tools=[_TOOL],
+        cache_breakpoints=[0],
+    )
+    assert "cachePoint" not in json.dumps(client.request)
+
+
+# ---------------------------------------------------------------------------
+# Signed reasoning
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_reasoning_signature_is_emitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin, _ = _recording_plugin(
+        monkeypatch,
+        [
+            {
+                "contentBlockDelta": {
+                    "contentBlockIndex": 0,
+                    "delta": {"reasoningContent": {"text": "think"}},
+                }
+            },
+            {
+                "contentBlockDelta": {
+                    "contentBlockIndex": 0,
+                    "delta": {"reasoningContent": {"signature": "sig-1"}},
+                }
+            },
+            {"messageStop": {"stopReason": "end_turn"}},
+        ],
+    )
+    events = await _collect(plugin)
+    assert [e.signature for e in events if isinstance(e, ThinkingSignature)] == ["sig-1"]
+
+
+_SIGNED_TURN = [
+    Message(role="user", content="q"),
+    Message(
+        role="assistant",
+        content=[
+            {"type": "thinking", "thinking": "because", "signature": "sig-1"},
+            {"type": "thinking", "thinking": "unsigned"},
+            {"type": "text", "text": "answer"},
+        ],
+    ),
+    Message(role="user", content="next"),
+]
+
+
+@pytest.mark.asyncio
+async def test_claude_gets_its_signed_reasoning_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = "global.anthropic.claude-opus-5-5"
+    reasoning = _facts(model).reasoning
+    assert reasoning is not None and reasoning.replays_signed_reasoning
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(plugin, model=model, messages=_SIGNED_TURN)
+    assistant = client.request["messages"][1]["content"]
+    assert assistant == [
+        {"reasoningContent": {"reasoningText": {"text": "because", "signature": "sig-1"}}},
+        {"text": "answer"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_other_models_get_no_reasoning_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = "us.amazon.nova-2-lite-v1:0"
+    reasoning = _facts(model).reasoning
+    assert reasoning is not None and not reasoning.replays_signed_reasoning
+    plugin, client = _recording_plugin(monkeypatch)
+    await _collect(plugin, model=model, messages=_SIGNED_TURN)
+    assert client.request["messages"][1]["content"] == [{"text": "answer"}]
 
 
 # ---------------------------------------------------------------------------

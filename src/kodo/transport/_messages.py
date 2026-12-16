@@ -756,11 +756,17 @@ MSG_OPENROUTER_MODELS_REFRESH = "openrouter.models.refresh"
 # server pulling them, since a control-connection handler has no session
 # response channel to pull over.
 #
+# The same refresh also re-reads the region's prices from AWS's public Price
+# List, which needs no credentials and fails independently.
+#
 # Replies ``bedrock.models.refresh.ack`` ``{models: [{id, name, provider,
-# context_length, inference_profile, supports_streaming}], region}``, the same
-# per-model shape hello.ack's ``bedrock_catalog`` field carries. A fetch
-# failure still replies with whatever was already cached for that region
-# (kodo.llms.refresh_bedrock_catalog's own fallback) rather than an error.
+# context_length, inference_profile, supports_streaming, base_model_id,
+# max_output_tokens, pricing, thinking_tiers, thinking_default, tool_use,
+# prompt_caching}], region, tier_defaults}``, the same per-model shape
+# hello.ack's ``bedrock_catalog`` field carries (doc/WS_PROTOCOL.md §7.6i). A
+# fetch failure still replies with whatever was already cached for that
+# region (kodo.llms.refresh_bedrock_catalog's own fallback) rather than an
+# error.
 MSG_BEDROCK_MODELS_REFRESH = "bedrock.models.refresh"
 
 # Client → Server. Control connection only. Re-fetch one direct cloud vendor's

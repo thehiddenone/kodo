@@ -70,18 +70,16 @@ _RUNTIME_CATALOG_FAMILIES: dict[str, CloudThinkingFamily] = {
         tiers=("low", "medium", "high", "max"),
         default="medium",
     ),
-    # Converse does have a top-level `outputConfig.effort` taking exactly
-    # these five tiers (botocore's service model, though not the published
-    # API reference), but it can't carry adaptive thinking on its own -- that
-    # needs `thinking: {"type": "adaptive"}` via `additionalModelRequestFields`,
-    # which Bedrock validates against the target model. So these tiers are
-    # Claude-on-Bedrock's `output_config.effort` scale (https://docs.aws.amazon.com/bedrock/latest/userguide/
-    # claude-messages-adaptive-thinking.html), matching the "anthropic" family,
-    # and `kodo.llms.bedrock._reasoning` sends *nothing* for the families kodo
-    # hasn't verified rather than risking a ValidationException -- so the
-    # control is a documented no-op on non-Claude Bedrock models, which the
-    # client's tier tooltips say out loud. Default `high` is Claude's own
-    # documented default there.
+    # Bedrock's session tiers are the union of what its models accept through
+    # Converse. How each model takes one -- adaptive thinking + effort (Claude
+    # 4.6+), a thinking budget (Claude 4.5 and earlier), Nova 2's
+    # reasoningConfig, GLM's reasoning_effort, or nothing at all -- and which
+    # subset it accepts come from Kōdo's Bedrock table
+    # (kodo.llms.bedrock._catalog_table.REASONING, cited to AWS's model
+    # cards); kodo.llms.bedrock._reasoning clamps the session tier to the
+    # model's subset and sends no field to a model the table gives no row,
+    # since Bedrock rejects a field the target model doesn't define. Default
+    # `high` is Claude's own documented default there.
     "bedrock": CloudThinkingFamily(
         family="bedrock_effort",
         tiers=("low", "medium", "high", "xhigh", "max"),

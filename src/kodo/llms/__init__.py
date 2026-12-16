@@ -6,7 +6,9 @@ from ._bedrock_catalog import (
     DEFAULT_BEDROCK_REGION,
     BedrockModelInfo,
     get_bedrock_catalog,
+    get_bedrock_listed_ids,
     get_bedrock_model,
+    get_bedrock_tier_default,
     refresh_bedrock_catalog,
 )
 from ._cloud_registry import (
@@ -234,7 +236,9 @@ __all__ = [
     "get_local_registry",
     "get_mtp_sidecars",
     "get_bedrock_catalog",
+    "get_bedrock_listed_ids",
     "get_bedrock_model",
+    "get_bedrock_tier_default",
     "get_openrouter_catalog",
     "get_openrouter_model",
     "is_drivable_openrouter_model",

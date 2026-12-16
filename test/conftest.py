@@ -9,7 +9,9 @@ real fetch builds its own source instance pointed at a local server.
 ``live_catalog_vendors`` names the vendors whose source is live. OpenRouter's
 catalog is not one of them: the server's background refresh loop never runs,
 and its on-demand refresh only re-reads the cache (a test of the real fetch
-uses ``openrouter_api``).
+uses ``openrouter_api``). Bedrock's live Price List download is replaced by
+one that fails, so a refresh keeps the shipped price snapshot; a test of the
+prices patches ``kodo.llms._bedrock_catalog.fetch_region_prices`` on top.
 
 OpenRouter: ``test/fixtures/openrouter/models_page{1,2}.json`` are 13 entries
 cut from OpenRouter's own unauthenticated ``GET /api/v1/models`` response,
@@ -28,7 +30,7 @@ parsing case), and one of each kind the drivable filter drops
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from importlib import resources
 from pathlib import Path
 
@@ -36,6 +38,7 @@ import aiohttp
 import pytest
 
 from kodo.llms import OpenRouterModelInfo, get_openrouter_catalog, refresh_openrouter_catalog
+from kodo.llms.bedrock import BedrockModelPrices
 from kodo.llms.cloud_catalog import CATALOG_VENDORS, CloudModelInfo, catalog_source
 
 _OPENROUTER_FIXTURES = Path(__file__).parent / "fixtures" / "openrouter"
@@ -123,6 +126,21 @@ def _no_live_openrouter_fetch() -> Iterator[None]:
             f"{_SERVER_APP}.run_openrouter_catalog_refresh_loop", _no_openrouter_refresh_loop
         )
         patch.setattr(f"{_SERVER_APP}.refresh_openrouter_catalog", _cached_openrouter_catalog)
+        yield
+
+
+def _no_price_list_download(
+    region: str, names: Mapping[str, str], long_context_above: Mapping[str, int]
+) -> dict[str, BedrockModelPrices]:
+    del names, long_context_above
+    raise OSError(f"tests never download the AWS Price List ({region})")
+
+
+@pytest.fixture(autouse=True)
+def _no_live_bedrock_price_fetch() -> Iterator[None]:
+    """Keep a Bedrock refresh from downloading AWS's Price List files."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("kodo.llms._bedrock_catalog.fetch_region_prices", _no_price_list_download)
         yield
 
 
