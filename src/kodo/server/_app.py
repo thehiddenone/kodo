@@ -2909,6 +2909,8 @@ async def _handle_bedrock_token_generate(req: Request) -> None:
         try:
             token = await mint_bedrock_token(profile, region)
         except (BedrockTokenError, OSError) as exc:
+            if isinstance(exc, OSError):  # BedrockTokenError is logged where it is raised
+                _log.warning("Could not start the AWS token helper: %s", exc)
             await req.reply({"type": "bedrock.token.generate.ack", "error": str(exc)})
             return
         await req.reply(

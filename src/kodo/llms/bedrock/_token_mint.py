@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 from collections.abc import Mapping
@@ -26,6 +27,8 @@ import botocore.exceptions
 import botocore.session
 
 __all__ = ["BedrockToken", "BedrockTokenError", "list_bedrock_profiles", "mint_bedrock_token"]
+
+_log = logging.getLogger(__name__)
 
 _CHILD_MODULE = "kodo.llms.bedrock._token_child"
 
@@ -79,15 +82,26 @@ def _child_environment(
     return env
 
 
-def _parse_child_output(stdout: bytes) -> BedrockToken:
+def _stderr_tail(stderr: bytes) -> str:
+    """The last line of the helper's stderr: a traceback's exception line."""
+    lines = stderr.decode(errors="replace").strip().splitlines()
+    return lines[-1] if lines else "(nothing on stderr)"
+
+
+def _parse_child_output(stdout: bytes, stderr: bytes) -> BedrockToken:
     try:
         raw = json.loads(stdout)
     except ValueError as exc:
+        # The helper died before it could report: an interpreter-level crash.
+        # stdout carries the token on success, so only stderr is ever logged.
+        _log.warning("The AWS token helper crashed: %s", _stderr_tail(stderr))
         raise BedrockTokenError("The AWS token helper returned no usable result.") from exc
     if not isinstance(raw, dict):
+        _log.warning("The AWS token helper printed something other than a JSON object")
         raise BedrockTokenError("The AWS token helper returned no usable result.")
     error = raw.get("error")
     if error:
+        _log.warning("Minting a Bedrock token failed: %s", error)
         raise BedrockTokenError(str(error))
     try:
         return BedrockToken(
@@ -96,6 +110,7 @@ def _parse_child_output(stdout: bytes) -> BedrockToken:
             expires_at=float(raw["expires_at"]),
         )
     except (KeyError, TypeError, ValueError) as exc:
+        _log.warning("The AWS token helper's result lacks token, issued_at or expires_at")
         raise BedrockTokenError("The AWS token helper returned no usable result.") from exc
 
 
@@ -123,17 +138,18 @@ async def mint_bedrock_token(profile: str, region: str) -> BedrockToken:
         env=_child_environment(profile, region),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, _ = await asyncio.wait_for(process.communicate(), _MINT_TIMEOUT_SECONDS)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), _MINT_TIMEOUT_SECONDS)
     except TimeoutError as exc:
         process.kill()
         await process.wait()
+        _log.warning("The AWS token helper did not answer within %.0f s", _MINT_TIMEOUT_SECONDS)
         raise BedrockTokenError(
             f"Timed out after {_MINT_TIMEOUT_SECONDS:.0f} s waiting for AWS credentials."
         ) from exc
-    return _parse_child_output(stdout)
+    return _parse_child_output(stdout, stderr)
 
 
 def list_bedrock_profiles() -> list[str]:

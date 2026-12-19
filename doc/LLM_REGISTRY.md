@@ -1044,6 +1044,26 @@ The pieces, in the order a token moves through them:
   credentials need. The Bedrock tab's dropdown offers *Default credential
   chain*, botocore's `available_profiles` (`bedrock.profiles.list`,
   WS_PROTOCOL.md §7.6n), and *Custom*, which enables an edit box for a name.
+* **Checking the AWS setup.** Above that dropdown the tab says whether the
+  machine the server runs on has the AWS CLI and any AWS profile, and offers a
+  fix for each. Kōdo never runs the CLI (botocore does all its AWS calls), but
+  the CLI is how a user signs in (`aws sso login`) and writes profiles
+  (`aws configure`). Neither check blocks anything, since the default chain
+  also works from environment variables or an instance role. Both are
+  kodo-vsix's, with no protocol of their own. The CLI is looked for in the
+  extension host, which is the server's machine and environment (Remote-SSH
+  included): PATH with `shutil.which` semantics, then where AWS's installers
+  write, because a PATH fixed at VS Code's start misses a CLI installed since.
+  "No profiles" is an empty `bedrock.profiles.list` reply, counted only once
+  the reply has arrived. **Install AWS CLI** opens a terminal running AWS's
+  own installer for the OS, so the user answers its administrator prompt:
+  the universal `.pkg` with `installer` on macOS, the x86_64 or aarch64 zip
+  with `aws/install --update` on Linux, the MSI through `msiexec /passive` on
+  Windows. AWS's install guide opens in the browser where there is no
+  installer. With the CLI there and no profile, **Set up with SSO** and
+  **Set up with an access key** run `aws configure sso` and `aws configure`
+  in a terminal. Closing either terminal, opening the tab and **Check again**
+  all re-check (`aws-cli.ts`, `extension/aws-setup.ts`).
 * **Minting.** `bedrock.token.generate` `{profile, region}` makes the server
   spawn `python -m kodo.llms.bedrock._token_child` with `AWS_PROFILE` and
   `AWS_REGION` in that child's environment. A child, because the generator
@@ -1065,7 +1085,7 @@ The pieces, in the order a token moves through them:
   token it was built with can expire underneath it. The client is rebuilt only
   when the token actually changed.
 
-Four invariants the code depends on, each found the hard way:
+Five invariants the code depends on, each found the hard way:
 
 1. **A token is good only for its own profile and region.** AWS accepts a
    short-term key only in the region that generated it, so a stored token whose
@@ -1089,6 +1109,15 @@ Four invariants the code depends on, each found the hard way:
    `create_client` doesn't walk the credential chain (a metadata-service probe on
    every rebuild), and blanks the profile variable so a stale `AWS_PROFILE`
    inherited from VS Code can't fail client creation with `ProfileNotFound`.
+5. **`aws login` needs `botocore[crt]`.** `aws login` writes a `login_session`
+   profile, and botocore's provider for it imports `awscrt`, refusing with
+   "Missing Dependency" without it; hence the `[crt]` extra in
+   `pyproject.toml`. Its STS credentials last about 15 minutes, so with
+   invariant 2 a token minted from them lives minutes, not an hour, and the
+   75% rule mints that often. The helper imports the generator and botocore
+   under its own error handling, so a missing package comes back as `{error}`
+   naming it, and `_token_mint.py` logs every failure with the helper's last
+   stderr line (never stdout, which carries the token).
 
 Nothing mints unattended for a window that isn't using Bedrock
 (`isBedrockInUse`): the catalog auto-fetch runs on every `hello.ack`, and a user

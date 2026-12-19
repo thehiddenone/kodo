@@ -139,3 +139,59 @@ async def test_a_helper_that_never_answers_is_stopped(
     monkeypatch.setattr("kodo.llms.bedrock._token_mint._MINT_TIMEOUT_SECONDS", 0.01)
     with pytest.raises(BedrockTokenError, match="Timed out"):
         await mint_bedrock_token("work", "us-east-1")
+
+
+async def test_an_aws_login_profile_reaches_botocore_login_provider(
+    aws_files: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``login_session`` profile (what ``aws login`` writes) needs ``botocore[crt]``.
+
+    With no cached login the provider asks the user to sign in again; without
+    awscrt it would refuse with "Missing Dependency" before reading anything.
+    """
+    (aws_files / "config").write_text(
+        "[profile signed-in]\n"
+        "login_session = arn:aws:sts::123456789012:assumed-role/Role/session\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("AWS_SHARED_CREDENTIALS_FILE")
+    monkeypatch.setenv("HOME", str(aws_files))  # no ~/.aws/login/cache from this machine
+    with pytest.raises(BedrockTokenError, match="aws login"):
+        await mint_bedrock_token("signed-in", "us-east-1")
+
+
+@pytest.mark.usefixtures("aws_files")
+async def test_a_missing_package_is_named_in_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale environment (a dependency added after it was built) says what is missing."""
+    shadow = tmp_path / "shadow" / "aws_bedrock_token_generator"
+    shadow.mkdir(parents=True)
+    (shadow / "__init__.py").write_text(
+        "raise ModuleNotFoundError(\"No module named 'aws_bedrock_token_generator'\","
+        " name='aws_bedrock_token_generator')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(shadow.parent))
+    with pytest.raises(BedrockTokenError, match="missing the aws_bedrock_token_generator package"):
+        await mint_bedrock_token("work", "us-east-1")
+
+
+@pytest.mark.usefixtures("aws_files")
+async def test_a_crashing_helper_logs_why(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A helper that dies before reporting leaves its last stderr line in the log."""
+    monkeypatch.setattr("kodo.llms.bedrock._token_mint._CHILD_MODULE", "kodo.no_such_module")
+    with pytest.raises(BedrockTokenError, match="no usable result"):
+        await mint_bedrock_token("work", "us-east-1")
+    assert "No module named kodo.no_such_module" in caplog.text
+
+
+@pytest.mark.usefixtures("aws_files")
+async def test_a_failed_mint_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with pytest.raises(BedrockTokenError):
+        await mint_bedrock_token("no-such-profile", "us-east-1")
+    assert "no-such-profile" in caplog.text

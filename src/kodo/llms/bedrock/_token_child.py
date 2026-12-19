@@ -4,6 +4,11 @@ Run as ``python -m kodo.llms.bedrock._token_child``, with the choice of
 credentials carried by the environment: ``AWS_PROFILE`` and ``AWS_REGION``,
 resolved by botocore's default credential chain. Prints one JSON object on
 stdout, ``{token, issued_at, expires_at}`` or ``{error}``, and nothing else.
+
+The generator and botocore are imported inside :func:`_mint`, under the same
+error handling as the mint itself: an environment missing a package then
+reports which one as ``{error}``, where a module-level import would crash with
+nothing on stdout and leave the server only "no usable result".
 """
 
 from __future__ import annotations
@@ -13,9 +18,6 @@ import os
 import sys
 import time
 from datetime import datetime, timedelta
-
-from aws_bedrock_token_generator import provide_token
-from botocore.session import Session
 
 _TOKEN_LIFETIME = timedelta(hours=1)
 
@@ -64,6 +66,9 @@ def _expires_at(credentials: object, issued_at: float) -> float:
 
 
 def _mint(region: str) -> dict[str, object]:
+    from aws_bedrock_token_generator import provide_token
+    from botocore.session import Session
+
     credentials = Session().get_credentials()
     if credentials is None:
         raise RuntimeError("No AWS credentials found for this profile.")
@@ -88,6 +93,11 @@ def main() -> int:
     """
     try:
         result = _mint(os.environ.get("AWS_REGION", ""))
+    except ModuleNotFoundError as exc:
+        result = {
+            "error": f"Kōdo's Python environment is missing the {exc.name or exc} package "
+            "needed to mint AWS tokens. Reinstall Kōdo to repair it."
+        }
     except Exception as exc:  # noqa: BLE001 — every failure is reported the same way
         result = {"error": str(exc) or type(exc).__name__}
     sys.stdout.write(json.dumps(result))
