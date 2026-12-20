@@ -535,6 +535,18 @@ calls:
   message, 49 without one. Sampling: the card's `generation_config` is
   temperature 1.0 and top-p 0.99; ds4-server uses temperature 1, top-p 1 and
   min-p 0.05 with reasoning on. kodo sends no sampling of its own (D7, D28).
+- **D42: DeepSeek V4.1's `max` effort needs no particular context**
+  (correction, 2026-12-20). Since D8 kodo's texts said V4.1 honours `max` only
+  at a context of 393,216 tokens or more and runs it as `high` below that, and
+  `ds4-context` labelled its 384K option "enables Max effort". That was wrong
+  for the pinned DwarfStar: `ds4_think_mode_for_context` (ds4.c:64774-64780)
+  exempts `DS4_MODEL_FAMILY_DEEPSEEK41`, like Mistral 5, so `max` is sent and
+  rendered as effort 100 at any context. The claim is gone from the knob, the
+  thinking-family comment, kodo-vsix's Max description and the docs. The 384K
+  option stays as an ordinary size, so a stored selection of it still
+  resolves. GLM-5.3-Flash keeps its threshold note: the same function does
+  not exempt GLM, so there `max` really runs as `high` below 393,216 tokens
+  (D35).
 
 ## 3. The model files: antirez's ready-made GGUFs
 
@@ -741,7 +753,7 @@ exactly one context knob, its family's. kodo adds no
 
 | knob id | flag | options (default bold) | used by |
 |---|---|---|---|
-| `ds4-context` | `--ctx` | 32K, 64K, **128K**, 256K, 384K (lets `max` effort apply), 1M | DeepSeek V4.1 |
+| `ds4-context` | `--ctx` | 32K, 64K, **128K**, 256K, 384K, 1M | DeepSeek V4.1 |
 | `ds4-context-qwen38` | `--ctx` | 32K, 64K, **128K**, Native (256K) | Qwen3.8-Flash-Next |
 | `ds4-context-glm53` | `--ctx` | 32K, 64K, **128K**, 256K, 384K (lets `max` effort apply), Native (1M) | GLM-5.3-Flash |
 | `ds4-context-mistral5` | `--ctx` | 32K, 64K, **128K**, 256K, 512K, Native (1M) | Mistral 5 Flash Preview |
@@ -805,8 +817,8 @@ ds4-server's parser accepts `none`, `minimal`, `low`, `medium`, `high`,
 | `ds4_ergo_reasoning` (Amazon Ergo) | `off`→`none`, `on`→`high` | no effort text: every enabled level ends the prompt `Assistant<ctrl0><ctrl1>`; `none` adds `<ctrl2>` (an empty reasoning block) | `on` |
 
 ds4's V4.1 effort mapping (`ds4_deepseek41_reasoning_effort_text`): `low` = 50,
-`high` = 75 (the model's default), `max` = 100. `max` applies only when
-`--ctx` ≥ 393216, and below that ds4 runs it as `high`. `medium` exists in
+`high` = 75 (the model's default), `max` = 100, at any context size
+(`ds4_think_mode_for_context` exempts V4.1, D42). `medium` exists in
 ds4's parser but renders no effort line for V4.1, so kodo doesn't offer it.
 Qwen3.8's rendering is `ds4_qwen4_reasoning_effort_text`; the `max` context
 threshold changes nothing there, since `high` and `max` render alike.
@@ -930,7 +942,7 @@ warming. They show the order of magnitude, not a benchmark.
 | 64K | 0.40 | 7.88 | 9.37 | 62.18 | 13.45 | 93.27 |
 | **128K (default)** | 0.79 | 8.24 | 9.37 | 62.18 | 13.45 | 94.02 |
 | 256K | 1.57 | 8.96 | 9.37 | 60.18 | 13.45 | 93.53 |
-| 384K (Max effort) | 2.35 | 9.68 | 9.37 | 59.18 | 13.45 | 94.03 |
+| 384K | 2.35 | 9.68 | 9.37 | 59.18 | 13.45 | 94.03 |
 | 1M | 6.26 | 13.29 | 9.37 | 51.18 | 13.45 | 93.54 |
 
 DwarfStar sizes the automatic budget from Metal's recommended working set

@@ -68,8 +68,7 @@ DS4_CONTEXT_KNOB = LlamaKnob(
         "How many tokens DwarfStar allocates for the conversation. DeepSeek V4.1's compressed "
         "KV cache keeps even long contexts small: on a 128GB Mac the full 1M costs about 11GB "
         "of expert cache compared with 128K. With SSD streaming the expert cache gets whatever "
-        "memory is left, so a smaller context leaves more experts in memory. Reasoning effort "
-        "Max needs at least 384K; below that DwarfStar runs Max requests at High."
+        "memory is left, so a smaller context leaves more experts in memory."
     ),
     kind=KnobKind.DROPDOWN,
     options=(
@@ -111,10 +110,10 @@ DS4_CONTEXT_KNOB = LlamaKnob(
         ),
         KnobOption(
             id="384k",
-            name="384K (enables Max effort)",
+            name="384K",
             description=(
-                "The smallest context at which DwarfStar honours reasoning effort Max (it needs "
-                "393,216 tokens). About 3GB less expert cache than 128K on a 128GB Mac."
+                "A very long session: 2.4GB of KV cache, and about 3GB less expert cache than "
+                "128K on a 128GB Mac."
             ),
             llama_args={"--ctx": "393216"},
         ),

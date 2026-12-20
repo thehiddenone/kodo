@@ -2674,8 +2674,7 @@ setting):
   `_build_thinking_extra_body` sends `{"reasoning_effort": "<tier>"}` (`off`
   as `"none"`) and no `max_tokens` at all (ds4 bounds a reply by its context,
   and DeepSeek asks for at least 256K of output room). ds4 maps `low` to 50,
-  `high` (the default) to 75 and `max` to 100, and runs `max` as `high` unless
-  `--ctx` is at least 393216 (the `ds4-context` knob's 384K option). The family
+  `high` (the default) to 75 and `max` to 100, at any context size. The family
   keys a request *format*, not just a vocabulary, so a llama.cpp entry of the
   same model would need its own slug. See
   `catalog/DeepSeek-V4.1-Flash-1214/README.md`.

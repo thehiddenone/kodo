@@ -136,13 +136,12 @@ MUSE_GLIMMER_REASONING_STRENGTH_FAMILY: frozenset[str] = frozenset({"MuseGlimmer
 #: ``reasoning_effort`` field — not ``chat_template_kwargs``: ds4 renders its
 #: prompts itself, with no Jinja template. DeepSeek V4.1 thinks with a
 #: "Reasoning Effort: N (range 1-100)" system line; ds4-server maps ``low`` to
-#: 50, ``high`` to 75 (the model's default) and ``max`` to 100, and runs
-#: ``max`` as ``high`` unless the server's context is at least 393,216 tokens
-#: (the context knob's 384K option). ``"off"`` is sent as ``"none"``, which
-#: ds4 treats as thinking disabled. ``medium`` is left out: ds4's V4.1 prompt
-#: renders no effort line for it, so it would differ from ``high`` only by
-#: omission. Sends no ``max_tokens``: DeepSeek asks for at least 256K of output
-#: room, and ds4-server bounds a request by its context anyway.
+#: 50, ``high`` to 75 (the model's default) and ``max`` to 100, at any context
+#: size. ``"off"`` is sent as ``"none"``, which ds4 treats as thinking
+#: disabled. ``medium`` is left out: ds4's V4.1 prompt renders no effort line
+#: for it, so it would differ from ``high`` only by omission. Sends no
+#: ``max_tokens``: DeepSeek asks for at least 256K of output room, and
+#: ds4-server bounds a request by its context anyway.
 DS4_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"DeepSeek-V4.1-Flash-1214"})
 
 #: base_llm values of Qwen3.8-Flash-Next served by DwarfStar. The same wire as
@@ -284,7 +283,7 @@ class Ds4ThinkingFamily:
 #: Every DwarfStar thinking family. A family is one row; a base_llm belongs to
 #: at most one row (and to no other thinking family).
 DS4_THINKING_FAMILIES: tuple[Ds4ThinkingFamily, ...] = (
-    # DeepSeek V4.1: low 50, high 75 (default), max 100 (needs --ctx >= 393216).
+    # DeepSeek V4.1: low 50, high 75 (default), max 100.
     Ds4ThinkingFamily(
         name="ds4_reasoning_effort",
         members=DS4_REASONING_EFFORT_FAMILY,

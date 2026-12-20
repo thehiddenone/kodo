@@ -99,9 +99,8 @@ doc/DS4_BACKEND.md §3a.
 
 DeepSeek V4.1 renders `Reasoning Effort: N (range 1-100…)` in its system
 turn. ds4-server takes the request's top-level `reasoning_effort` and maps
-`low` to 50, `high` to 75 (the default) and `max` to 100. `max` needs a context
-of at least 393,216 tokens (otherwise ds4 uses `high`). `none` disables
-thinking. kodo's tiers: `off` (sent as `none`), `low`, `high` (default),
+`low` to 50, `high` to 75 (the default) and `max` to 100, at any context
+size. `none` disables thinking. kodo's tiers: `off` (sent as `none`), `low`, `high` (default),
 `max`. unsloth's guide also names `medium` = 62, but that is an integer level.
 ds4's V4.1 prompt writes no effort line for the named `medium`, so it isn't
 offered.
@@ -111,8 +110,7 @@ offered.
 `context_window` is the native 1048576 (`max_position_embeddings`). The
 launch default is **128K** (`ds4-context`). With SSD streaming, the context
 competes with the expert cache for memory, but V4.1's compressed KV cache
-makes that competition small (see Measured). 384K is offered because it is
-the threshold at which `max` effort applies.
+makes that competition small (see Measured).
 
 **Update 2026-12-19:** the first version of this entry defaulted to 64K,
 following DwarfStar's guide (which starts a 128 GB Mac at 32K for Q2). The
@@ -155,7 +153,7 @@ warming. They show the order of magnitude, not a benchmark.
 | 64K | 0.40 | 7.88 | 9.37 | 62.18 | 13.45 | 93.27 |
 | **128K (default)** | 0.79 | 8.24 | 9.37 | 62.18 | 13.45 | 94.02 |
 | 256K | 1.57 | 8.96 | 9.37 | 60.18 | 13.45 | 93.53 |
-| 384K (Max effort) | 2.35 | 9.68 | 9.37 | 59.18 | 13.45 | 94.03 |
+| 384K | 2.35 | 9.68 | 9.37 | 59.18 | 13.45 | 94.03 |
 | 1M | 6.26 | 13.29 | 9.37 | 51.18 | 13.45 | 93.54 |
 
 DwarfStar sizes the automatic budget from Metal's recommended working set
@@ -195,4 +193,4 @@ cache. That is why the default became **128K**, not the 64K first written: on
   synthetic split model back byte for byte. A real install also checks the
   published SHA-256.
 - The Q2 entry: memory plan, speed, quality.
-- `max` effort at 384K context in a real session.
+- `max` effort in a real session.

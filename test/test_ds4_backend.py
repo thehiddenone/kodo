@@ -32,6 +32,7 @@ from kodo.llms import (
     DS4_ERGO_REASONING_FAMILY,
     DS4_GLM_REASONING_EFFORT_FAMILY,
     DS4_MISTRAL5_REASONING_EFFORT_FAMILY,
+    DS4_REASONING_EFFORT_FAMILY,
     DS4_THINKING_FAMILIES,
     ENGINE_DS4,
     ENGINE_LLAMACPP,
@@ -314,6 +315,21 @@ def test_every_ds4_context_option_sets_the_size_its_id_names() -> None:
         for option in knob.options:
             expected = int(option.id[:-1]) * units[option.id[-1]]
             assert option.llama_args == {"--ctx": str(expected)}, (knob.id, option.id)
+
+
+def test_deepseek_context_knob_promises_no_context_for_max_effort(tmp_path: Path) -> None:
+    """ds4 exempts DeepSeek V4.1 from the 393,216-token Max threshold, so no text claims it."""
+    assert "max" in local_thinking_tiers(next(iter(DS4_REASONING_EFFORT_FAMILY))), (
+        "this test assumes the DeepSeek DwarfStar family offers max; update it if that changes"
+    )
+    entries = [e for e in _ds4_entries(tmp_path) if e.base_llm in DS4_REASONING_EFFORT_FAMILY]
+    assert entries, "this test needs the shipped DeepSeek V4.1 DwarfStar entries"
+    for entry in entries:
+        context = next(k for k in entry.knobs if "--ctx" in knob_owned_flags(k))
+        assert "Max" not in context.description, entry.name
+        for option in context.options:
+            assert "Max" not in option.name, (entry.name, option.id)
+            assert "Max" not in option.description, (entry.name, option.id)
 
 
 def _mistral5_entries(kodo_dir: Path) -> list[object]:
