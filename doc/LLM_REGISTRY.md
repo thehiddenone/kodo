@@ -1670,6 +1670,20 @@ ready-made DwarfStar GGUF (its first shard if split) that `kodo.llms.ds4`
 pins and installs (since 2026-12-20; before, an unsloth quant it rebuilt). kodo adds no `--parallel 1`
 to a ds4 launch.
 
+**Update 2026-12-20 (more DwarfStar families):** the ds4 knob set is now
+`ds4-context` (DeepSeek V4.1's context; its id predates the per-family rule),
+one `ds4-context-<family>` knob per further DwarfStar family
+(`ds4-context-qwen38` for `Qwen38-Flash-Next-DwarfStar`), `ds4-ssd-streaming`,
+`ds4-expert-cache` and `ds4-mtp`. An entry lists exactly one context knob,
+because they all own `--ctx`. `ds4-mtp` (`--mtp --mtp-exact-sampling`, on by
+default) is DwarfStar's built-in MTP, listed only by entries whose GGUF has an
+MTP layer, and those set `"mtp_supported": true` (`offers_builtin_mtp`
+counts it, §4.6). A family's MTP heads (`mtp_sidecars.json`) never attach to a
+ds4 entry. DwarfStar files of a model kodo also ships on llama.cpp live in
+their own family directory (`Qwen38-Flash-Next-DwarfStar` beside
+`Qwen38-Flash-Next`), since the directory decides the thinking family and the
+heads (doc/DS4_BACKEND.md D23–D25).
+
 Every `hardcoded_hf` entry is a JSON file, laid out as
 `<root>/<base_llm>/<name>.json` under one of two roots:
 
@@ -1979,8 +1993,9 @@ whatever token `huggingface_hub` finds itself (`HF_TOKEN`); the extension's
 stored tokens are reachable only on the control connection, so a gated repo
 fails with a clear error.
 
-**MTP heads.** `set_mtp_heads` reads each head's header and refuses a file
-with no MTP layers, a `shared_target_tensors` head (§4.0a, decision 3), and a
+**MTP heads.** `set_mtp_heads` refuses a DwarfStar family outright (its
+entries never get the head picker, doc/DS4_BACKEND.md D23), then reads each
+head's header and refuses a file with no MTP layers, a `shared_target_tensors` head (§4.0a, decision 3), and a
 head of a different architecture from the family's quants. Each head gets
 `llamacpp_version: 11330` (`MTP_HEAD_MIN_LLAMACPP_VERSION`, the b11330 floor).
 Because a user `mtp_sidecars.json` replaces the family's shipped list, the
@@ -2121,6 +2136,11 @@ repo. Two rows needed a judgement: `Gemma4-26B-A4B` takes the date of
 were made from (2026-04-29), which re-released the same model; the
 `Ornith10-*` GGUF repos name no base model, so they take ornith-ai's own
 `Ornith-1.0-9B` / `Ornith-1.0-35B` repos (2026-06-21).
+
+A DwarfStar family of a model kodo also ships on llama.cpp takes the same
+base model's date: `Qwen38-Flash-Next-DwarfStar` is 2026-08-24, like
+`Qwen38-Flash-Next` (both `Qwen/Qwen3.8-Flash-Next`), and is modern for the
+same reason.
 
 **Families the tables don't name.** A family with no date that is not
 superseded is modern: a user catalog family kodo does not ship, and every
@@ -2626,6 +2646,15 @@ setting):
   several thinking blocks this model emits (ggml-org/llama.cpp#32836). See
   `catalog/Inkling-2-Mini/README.md`.
 
+- **The DwarfStar families** (since 2026-12-20 one row each in
+  `DS4_THINKING_FAMILIES`, a `Ds4ThinkingFamily` with members, tiers, default
+  and the `reasoning_effort` value each tier sends). They share one request
+  format, the top-level `reasoning_effort` with no `max_tokens`, and
+  `_build_thinking_extra_body` has one branch for all of them; each model gets
+  its own row because ds4 renders the levels differently per model
+  (doc/DS4_BACKEND.md D26, §6). A new DwarfStar family is a new row plus its
+  kodo-vsix labels.
+
 - **`ds4_reasoning_effort`** (4 tiers: `off`, `low`, `high`, `max`) —
   `DeepSeek-V4.1-Flash-1214` (`DS4_REASONING_EFFORT_FAMILY`, 2026-12-19), the
   first family served by DwarfStar instead of llama-server
@@ -2639,6 +2668,18 @@ setting):
   keys a request *format*, not just a vocabulary, so a llama.cpp entry of the
   same model would need its own slug. See
   `catalog/DeepSeek-V4.1-Flash-1214/README.md`.
+
+- **`ds4_qwen38_reasoning_effort`** (4 tiers: `off`, `low`, `medium`,
+  `xhigh`) — `Qwen38-Flash-Next-DwarfStar`
+  (`DS4_QWEN38_REASONING_EFFORT_FAMILY`, 2026-12-20), Qwen3.8-Flash-Next on
+  DwarfStar. Sent as `none`/`low`/`medium`/`xhigh`. ds4 renders `low` as
+  "Reasoning effort is set to low", `medium` as no effort line (the model's
+  medium), and `high`, `xhigh` and `max` all as "set to xhigh", so the tiers
+  are the three levels of the model's own ladder plus `off`. Default `xhigh`,
+  the model's default; kodo-vsix shows it as High, like
+  `qwen4exp_reasoning_effort`. Not that family: the llama.cpp entries of the
+  same model ride `chat_template_kwargs`, cap `max_tokens` at 8192 and have no
+  `off`. See `catalog/Qwen38-Flash-Next-DwarfStar/README.md`.
 
 - **`muse_glimmer_reasoning_strength`** (4 tiers: `low`, `medium`, `high`,
   `xhigh`) — `MuseGlimmer-30B` (`MUSE_GLIMMER_REASONING_STRENGTH_FAMILY`).
@@ -3108,6 +3149,15 @@ and Qwen38-Flash-Next (its quant
 GGUFs have no `nextn_predict_layers` — the head ships only as the repo's
 `MTP/` standalone files, which since 2026-10-04 reach it through the head
 picker, §4.0a).
+
+**Update 2026-12-20 (DwarfStar):** a ds4 entry's built-in MTP is its own
+`ds4-mtp` knob (`--mtp --mtp-exact-sampling`, default **on**, the maintainer's
+choice), not `spec-decoding-mtp`, and `offers_builtin_mtp` counts either, so
+the invariant is still "`mtp_supported` == offers built-in MTP". Both
+`Qwen38-Flash-Next-DwarfStar` entries have it
+(`qwen4exp.nextn_predict_layers = 1` and the `blk.48.nextn.*` tensors in both
+antirez files, read 2026-12-20). The DeepSeek-V4.1-Flash-1214 entries don't
+(no `nextn_predict_layers` key).
 
 **Which context knob an Ornith entry takes is decided by the GGUF's
 architecture key, not by the family name** — the 35B-A3B and 9B builds of

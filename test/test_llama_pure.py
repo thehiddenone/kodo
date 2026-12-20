@@ -1721,15 +1721,3 @@ async def test_llama_plugin_ensure_running_starts_fails_with_error_event(
     payload = error_env.payload
     assert payload.get("running") is False
     assert payload.get("error") == "model not downloaded"
-
-
-def test_build_thinking_extra_body_ds4_sends_top_level_reasoning_effort() -> None:
-    """DwarfStar renders its own prompts: the tier is the request's reasoning_effort."""
-    from kodo.llms import DS4_REASONING_EFFORT_FAMILY, local_thinking_tiers
-    from kodo.llms.llamacpp._llama import _build_thinking_extra_body
-
-    for base_llm in DS4_REASONING_EFFORT_FAMILY:
-        for tier in local_thinking_tiers(base_llm):
-            extra_body, max_tokens = _build_thinking_extra_body(base_llm, override_tier=tier)
-            assert extra_body == {"reasoning_effort": "none" if tier == "off" else tier}
-            assert max_tokens is None

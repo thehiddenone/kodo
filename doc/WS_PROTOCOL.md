@@ -410,9 +410,11 @@ warning logic.
 `"llamacpp"` (llama-server) for every entry before it, or `"ds4"` for one served
 by DwarfStar's `ds4-server` (doc/DS4_BACKEND.md). A `ds4` entry's
 `llamacpp_version` is always `0`, its `knobs` are DwarfStar's own, and its
-`default_profile_args` are `ds4-server` flags. `local_llm.install` on it builds
-DwarfStar and rebuilds the source quant into DwarfStar's layout, recorded in
-`manager-state.json` like a download (one file, the built GGUF), so progress,
+`default_profile_args` are `ds4-server` flags. Its `mtp_supported` is true
+when it offers DwarfStar's own `ds4-mtp` knob (since 2026-12-20). `local_llm.install`
+on it builds DwarfStar if needed and downloads the pinned ready-made DwarfStar
+GGUF (a split one merged into one file while it downloads), recorded in
+`manager-state.json` like a download (one file), so progress,
 `local_llm.pause` and `local_llm.resume` look the same to the extension.
 kodo-vsix's sidebar reads `engine` to name its button after the engine a click
 starts or stops ("▶ Start DwarfStar", "■ Stop DwarfStar"); a selected model on
@@ -1222,6 +1224,9 @@ Sent once after every `local_llm.*` / `llama_server_override.*` mutation (§7.6)
                       "tiers": ["low", "medium", "high"], "default": "medium" },
     "Qwen38-Flash-Next": { "family": "qwen4exp_reasoning_effort",
                             "tiers": ["low", "medium", "xhigh"], "default": "xhigh" },
+    "Qwen38-Flash-Next-DwarfStar": { "family": "ds4_qwen38_reasoning_effort",
+                                      "tiers": ["off", "low", "medium", "xhigh"],
+                                      "default": "xhigh" },
     "MuseGlimmer-30B": { "family": "muse_glimmer_reasoning_strength",
                           "tiers": ["low", "medium", "high", "xhigh"], "default": "high" },
     "anthropic": { "family": "anthropic_effort",

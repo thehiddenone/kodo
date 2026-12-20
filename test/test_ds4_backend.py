@@ -18,15 +18,20 @@ import shutil
 import subprocess
 import sys
 import urllib.request
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
+from kodo.common import Envelope
 from kodo.llms import (
-    DS4_REASONING_EFFORT_FAMILY,
+    DS4_THINKING_FAMILIES,
     ENGINE_DS4,
     ENGINE_LLAMACPP,
     LlmProfile,
+    Message,
     get_local_registry,
     local_thinking_family,
     resolve_default_profile_args,
@@ -44,16 +49,25 @@ from kodo.llms.ds4 import (
     uninstall_ds4,
 )
 from kodo.llms.llamacpp import (
+    LlamaPlugin,
     LlamaServerConfig,
+    RemoteLlamaEndpoint,
     build_llama_command,
+    missing_mtp_sidecars,
     resolve_llama_launch,
 )
 from kodo.llms.local import DownloadError, FileStatus, LocalModelManager
 from kodo.llms.local_registry import (
     DS4_KNOBS,
+    DS4_MTP_KNOB,
     KNOBS_BY_ID,
+    MTP_DRAFT_MODEL_FLAG,
+    MTP_SIDECARS_FILENAME,
     SHARED_KNOBS,
+    LlamaKnob,
+    knob_owned_flags,
     parse_catalog_entry,
+    user_catalog_dir,
 )
 
 
@@ -67,12 +81,30 @@ def _a_ds4_entry(kodo_dir: Path):  # noqa: ANN202 - LocalLLMEntry
     return entries[0]
 
 
+def _legal_ds4_knobs() -> list[LlamaKnob]:
+    """As many ds4 knobs as one entry may list: the first owner of each flag.
+
+    Several families' context knobs all own ``--ctx``, and an entry may list
+    only one of them, so "every ds4 knob" is not a legal entry.
+    """
+    chosen: list[LlamaKnob] = []
+    owned: set[str] = set()
+    for knob in DS4_KNOBS:
+        flags = knob_owned_flags(knob)
+        if not flags & owned:
+            chosen.append(knob)
+            owned |= flags
+    return chosen
+
+
 def _ds4_body(**overrides: object) -> dict[str, object]:
+    knobs = _legal_ds4_knobs()
     body: dict[str, object] = {
         "repo_id": "test/src",
         "filename": "model-00001-of-00002.gguf",
         "engine": ENGINE_DS4,
-        "knobs": [k.id for k in DS4_KNOBS],
+        "knobs": [k.id for k in knobs],
+        "mtp_supported": DS4_MTP_KNOB in knobs,
     }
     body.update(overrides)
     return body
@@ -112,7 +144,95 @@ def test_every_shipped_ds4_entry_offers_only_ds4_knobs(tmp_path: Path) -> None:
     for entry in _ds4_entries(tmp_path):
         assert {k.id for k in entry.knobs} <= ds4_ids, entry.name
         assert entry.llamacpp_version == 0
-        assert not entry.mtp_supported
+        assert entry.mtp_supported == (DS4_MTP_KNOB in entry.knobs), entry.name
+
+
+def test_every_shipped_ds4_entry_sizes_itself_from_its_pinned_model(tmp_path: Path) -> None:
+    """The card's size and the disk it asks for are the spec's file size, in GB."""
+    for entry in _ds4_entries(tmp_path):
+        spec = ds4_model_for(entry.repo_id, entry.filename)
+        assert spec is not None, entry.name
+        gb = round(spec.size / 1e9)
+        assert entry.size_hint == f"{gb} GB", entry.name
+        assert f"{gb}GB of free disk" in entry.gpu_tip, entry.name
+
+
+def test_every_shipped_ds4_entry_has_one_context_knob_within_its_native_window(
+    tmp_path: Path,
+) -> None:
+    for entry in _ds4_entries(tmp_path):
+        owners = [k for k in entry.knobs if "--ctx" in knob_owned_flags(k)]
+        assert len(owners) == 1, entry.name
+        sizes = [int(o.llama_args["--ctx"]) for o in owners[0].options if "--ctx" in o.llama_args]
+        assert sizes and max(sizes) <= entry.context_window, entry.name
+
+
+def test_ds4_context_knobs_are_per_family(tmp_path: Path) -> None:
+    """A context knob's texts quote one model, so two families never share one."""
+    family_by_knob: dict[str, str] = {}
+    for entry in _ds4_entries(tmp_path):
+        for knob in entry.knobs:
+            if "--ctx" in knob_owned_flags(knob):
+                assert family_by_knob.setdefault(knob.id, entry.base_llm) == entry.base_llm
+
+
+def test_every_ds4_context_knob_is_used_by_a_shipped_entry(tmp_path: Path) -> None:
+    used = {k.id for e in _ds4_entries(tmp_path) for k in e.knobs}
+    for knob in DS4_KNOBS:
+        assert knob.id in used, knob.id
+
+
+def test_the_ds4_mtp_knob_drafts_with_exact_sampling_and_is_on_by_default() -> None:
+    on = DS4_MTP_KNOB.option("on")
+    off = DS4_MTP_KNOB.option("off")
+    assert on is not None and off is not None
+    assert on.llama_args == {"--mtp": "", "--mtp-exact-sampling": ""}
+    assert off.llama_args == {}
+    assert DS4_MTP_KNOB.default_option == "on"
+
+
+def test_a_ds4_entry_with_built_in_mtp_launches_with_it(tmp_path: Path) -> None:
+    entries = [e for e in _ds4_entries(tmp_path) if e.mtp_supported]
+    assert entries, "this test needs a shipped ds4 entry with built-in MTP"
+    for entry in entries:
+        args = resolve_default_profile_args(tmp_path, entry)
+        assert "--mtp" in args and "--mtp-exact-sampling" in args, entry.name
+        assert "--spec-type" not in args, "llama.cpp's MTP flag does not exist on ds4-server"
+
+
+def test_a_ds4_entry_without_mtp_layers_never_drafts(tmp_path: Path) -> None:
+    entries = [e for e in _ds4_entries(tmp_path) if not e.mtp_supported]
+    assert entries, "this test needs a shipped ds4 entry without MTP layers"
+    for entry in entries:
+        assert "--mtp" not in resolve_default_profile_args(tmp_path, entry), entry.name
+
+
+def test_a_ds4_entry_claiming_mtp_without_the_ds4_knob_is_refused() -> None:
+    knobs = [k.id for k in _legal_ds4_knobs() if k is not DS4_MTP_KNOB]
+    with pytest.raises(ValueError, match="'ds4-mtp' knob"):
+        parse_catalog_entry(_ds4_body(knobs=knobs, mtp_supported=True), base_llm="Fam", name="e")
+
+
+def test_a_ds4_entry_with_the_mtp_knob_must_say_mtp_supported() -> None:
+    with pytest.raises(ValueError, match="'ds4-mtp' knob"):
+        parse_catalog_entry(_ds4_body(mtp_supported=False), base_llm="Fam", name="e")
+
+
+def test_a_ds4_family_never_gets_a_llama_cpp_mtp_head(tmp_path: Path) -> None:
+    """A head list written for a DwarfStar family (it can't load heads) changes nothing."""
+    entry = next((e for e in _ds4_entries(tmp_path) if e.mtp_supported), None)
+    assert entry is not None, "this test needs a shipped ds4 entry with built-in MTP"
+    heads = user_catalog_dir(tmp_path) / entry.base_llm / MTP_SIDECARS_FILENAME
+    heads.parent.mkdir(parents=True)
+    heads.write_text(
+        json.dumps(
+            {"q8_0": {"repo_id": "acme/heads", "filename": "mtp.gguf", "quant_type": "Q8_0"}}
+        )
+    )
+    served = get_local_registry(tmp_path)[entry.name]
+    assert [k.id for k in served.knobs] == [k.id for k in entry.knobs]
+    assert MTP_DRAFT_MODEL_FLAG not in resolve_default_profile_args(tmp_path, served)
+    assert missing_mtp_sidecars(served, tmp_path) == ()
 
 
 def test_a_ds4_file_starts_from_ds4_base_args_not_llama_ones() -> None:
@@ -230,11 +350,117 @@ def test_a_ds4_command_has_no_llama_server_only_flags(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_every_ds4_family_is_a_shipped_ds4_family(tmp_path: Path) -> None:
+def test_every_ds4_thinking_family_names_shipped_ds4_families(tmp_path: Path) -> None:
     ds4_families = {e.base_llm for e in _ds4_entries(tmp_path)}
-    assert ds4_families >= DS4_REASONING_EFFORT_FAMILY
-    for family in DS4_REASONING_EFFORT_FAMILY:
-        assert local_thinking_family(family) == "ds4_reasoning_effort"
+    for family in DS4_THINKING_FAMILIES:
+        assert family.members, family.name
+        assert family.members <= ds4_families, family.name
+        for base_llm in family.members:
+            assert local_thinking_family(base_llm) == family.name
+
+
+def test_every_shipped_ds4_family_has_a_ds4_thinking_family(tmp_path: Path) -> None:
+    """A ds4 model in a llama.cpp family would be sent chat_template_kwargs, which ds4 ignores."""
+    ds4_names = {family.name for family in DS4_THINKING_FAMILIES}
+    for entry in _ds4_entries(tmp_path):
+        assert local_thinking_family(entry.base_llm) in ds4_names, entry.name
+
+
+class _NullSink:
+    async def send(self, env: Envelope) -> None:
+        return None
+
+
+@pytest.fixture
+async def ds4_server(tmp_path: Path) -> AsyncIterator[list[dict[str, object]]]:
+    """An attached endpoint serving every shipped ds4 entry; yields each request body.
+
+    The plugin attaches to it as a headless kodo attaches to a server running
+    elsewhere (``RemoteLlamaEndpoint``), so what is checked is the request the
+    plugin really sends.
+    """
+    bodies: list[dict[str, object]] = []
+    names = [e.name for e in _ds4_entries(tmp_path)]
+
+    async def models(_request: web.Request) -> web.Response:
+        return web.json_response({"data": [{"id": name} for name in names]})
+
+    async def props(_request: web.Request) -> web.Response:
+        return web.json_response({})
+
+    async def completions(request: web.Request) -> web.StreamResponse:
+        bodies.append(await request.json())
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        chunk = {"choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": "stop"}]}
+        await response.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        await response.write(b"data: [DONE]\n\n")
+        await response.write_eof()
+        return response
+
+    app = web.Application()
+    app.router.add_get("/v1/models", models)
+    app.router.add_get("/props", props)
+    app.router.add_post("/v1/chat/completions", completions)
+    server = TestServer(app)
+    await server.start_server()
+    RemoteLlamaEndpoint.configure(f"http://127.0.0.1:{server.port}")
+    try:
+        yield bodies
+    finally:
+        RemoteLlamaEndpoint.configure(None)
+        await server.close()
+
+
+async def _sent_body(kodo_dir: Path, model: str, tier: str, bodies: list[dict[str, object]]):  # noqa: ANN202
+    plugin = LlamaPlugin(sink=_NullSink(), kodo_dir=kodo_dir)
+    async for _ in plugin.stream_query(
+        stream_id="s1",
+        model=model,
+        system="",
+        messages=[Message(role="user", content="hello")],
+        tools=[],
+        cache_breakpoints=[],
+        thinking_level=tier,
+    ):
+        pass
+    return bodies[-1]
+
+
+def _one_entry_per_ds4_thinking_member(kodo_dir: Path) -> Iterator[tuple[object, str]]:
+    assert DS4_THINKING_FAMILIES
+    for family in DS4_THINKING_FAMILIES:
+        assert family.members, family.name
+        for base_llm in sorted(family.members):
+            entry = next(e for e in _ds4_entries(kodo_dir) if e.base_llm == base_llm)
+            yield family, entry.name
+
+
+async def test_every_ds4_tier_is_sent_as_top_level_reasoning_effort(
+    tmp_path: Path, ds4_server: list[dict[str, object]]
+) -> None:
+    """DwarfStar renders its own prompts: the tier is the request's reasoning_effort.
+
+    Every DwarfStar family, through its table row: the row's wire value at the
+    top level, never ``chat_template_kwargs``, and no ``max_tokens``.
+    """
+    for family, model in _one_entry_per_ds4_thinking_member(tmp_path):
+        for tier in family.tiers:
+            body = await _sent_body(tmp_path, model, tier, ds4_server)
+            assert body["reasoning_effort"] == family.wire_value(tier), (model, tier)
+            assert "chat_template_kwargs" not in body, (model, tier)
+            assert "max_tokens" not in body, (model, tier)
+
+
+async def test_a_tier_from_another_family_sends_the_ds4_familys_default(
+    tmp_path: Path, ds4_server: list[dict[str, object]]
+) -> None:
+    """A stale session value (another family's tier) sends the model's default."""
+    stale = "unlimited"
+    for family, model in _one_entry_per_ds4_thinking_member(tmp_path):
+        assert stale not in family.tiers, family.name
+        body = await _sent_body(tmp_path, model, stale, ds4_server)
+        assert body["reasoning_effort"] == family.wire_value(family.default_tier), model
 
 
 # ---------------------------------------------------------------------------

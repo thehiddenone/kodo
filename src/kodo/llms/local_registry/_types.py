@@ -227,23 +227,24 @@ class LocalLLMEntry:
             with this LLM. ``0`` means any version will work.
         mtp_supported: Whether this entry's GGUF is verified to carry
             Multi-Token Prediction layers (the GGUF's own
-            ``<arch>.nextn_predict_layers`` metadata key) that llama.cpp can
-            drive as a built-in speculative-decoding draft model. This is
-            the single source of truth for MTP support — never inferred
+            ``<arch>.nextn_predict_layers`` metadata key is above 0) and the
+            entry offers them as a built-in speculative-decoding draft. This
+            is the single source of truth for MTP support — never inferred
             from the entry's or repo's name, since a GGUF branded
             ``-MTP-GGUF`` can still have had the layers stripped by its own
             quantization pipeline, and one that isn't branded can still
             carry them (see :mod:`._knobs_mtp`). When ``True``, the entry
-            must list :data:`~._knobs_mtp.MTP_SPEC_DECODE_KNOB` in
-            ``knobs``, and when ``False`` it must not — enforced at import
-            time by
+            must list its engine's built-in MTP knob in ``knobs`` — on
+            llama.cpp :data:`~._knobs_mtp.MTP_SPEC_DECODE_KNOB`, on DwarfStar
+            :data:`~._knobs_ds4.DS4_MTP_KNOB` (doc/DS4_BACKEND.md D25) — and
+            when ``False`` it must list neither — enforced at import time by
             :func:`~kodo.llms.local_registry._catalog._validate_catalog`, so
             the flag can never silently drift from what's actually wired.
-            As served, a family with standalone MTP heads
+            As served, a llama.cpp family with standalone MTP heads
             (:mod:`._mtp_sidecars`) has that checkbox replaced by a head
             picker, which offers a *Built-in* option exactly when this is
-            ``True``. ``hardcoded_hf`` only — always ``False`` for every
-            other kind.
+            ``True``; a DwarfStar entry never gets heads. ``hardcoded_hf``
+            only — always ``False`` for every other kind.
         engine: Which local inference engine runs it:
             ``"llamacpp"`` (llama-server, the default) or ``"ds4"``
             (DwarfStar's ds4-server, doc/DS4_BACKEND.md). A ds4 entry's

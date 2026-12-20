@@ -21,6 +21,8 @@ import pytest
 
 from kodo.llms.llamacpp import LlamaServerConfig, build_llama_command
 from kodo.llms.local_registry import (
+    DS4_MTP_KNOB,
+    DS4_THINKING_FAMILIES,
     FAMILY_RELEASE_DATES,
     GPT_OSS_REASONING_EFFORT_FAMILY,
     INKLING_REASONING_EFFORT_FAMILY,
@@ -258,13 +260,18 @@ def test_every_shipped_entry_has_a_valid_knob_set() -> None:
 
 
 def test_every_shipped_entry_with_mtp_support_declares_the_spec_decoding_knob() -> None:
-    """``mtp_supported`` and the knob's presence must never disagree (the real catalog)."""
+    """``mtp_supported`` and the knob's presence must never disagree (the real catalog).
+
+    The knob is the engine's own: llama.cpp's ``spec-decoding-mtp`` or
+    DwarfStar's ``ds4-mtp``.
+    """
     from kodo.llms.local_registry._catalog import _HARDCODED_LOCAL_MODELS
     from kodo.llms.local_registry._knobs_mtp import MTP_SPEC_DECODE_KNOB
 
     assert _HARDCODED_LOCAL_MODELS
+    mtp_knob_ids = {MTP_SPEC_DECODE_KNOB.id, DS4_MTP_KNOB.id}
     for entry in _HARDCODED_LOCAL_MODELS:
-        has_knob = any(knob.id == MTP_SPEC_DECODE_KNOB.id for knob in entry.knobs)
+        has_knob = any(knob.id in mtp_knob_ids for knob in entry.knobs)
         assert entry.mtp_supported == has_knob, entry.name
 
 
@@ -908,6 +915,7 @@ def test_no_thinking_slug_outlives_the_shipped_catalog() -> None:
         | QWEN4_REASONING_EFFORT_FAMILY
         | INKLING_REASONING_EFFORT_FAMILY
         | MUSE_GLIMMER_REASONING_STRENGTH_FAMILY
+        | frozenset().union(*(family.members for family in DS4_THINKING_FAMILIES))
         | frozenset(QWEN_TIER_TOKEN_BUDGETS)
     )
     assert not tiered - shipped
@@ -937,9 +945,13 @@ def _one_slug_catalog(monkeypatch: pytest.MonkeyPatch, slug: str) -> None:
         "QWEN4_REASONING_EFFORT_FAMILY",
         "INKLING_REASONING_EFFORT_FAMILY",
         "MUSE_GLIMMER_REASONING_STRENGTH_FAMILY",
-        "DS4_REASONING_EFFORT_FAMILY",
     ):
         monkeypatch.setattr(_catalog, table, frozenset({slug}))
+    monkeypatch.setattr(
+        _catalog,
+        "DS4_THINKING_FAMILIES",
+        tuple(replace(family, members=frozenset({slug})) for family in DS4_THINKING_FAMILIES),
+    )
     monkeypatch.setattr(_catalog, "QWEN_TIER_TOKEN_BUDGETS", {slug: {"low": 1}})
     _set_release_dates(monkeypatch, {slug: date(2026, 6, 1)})
     monkeypatch.setattr(f"{_ERAS}.SUPERSEDED_FAMILIES", frozenset())
@@ -961,7 +973,6 @@ def test_validate_catalog_accepts_thinking_tables_that_match_the_catalog(
         "QWEN4_REASONING_EFFORT_FAMILY",
         "INKLING_REASONING_EFFORT_FAMILY",
         "MUSE_GLIMMER_REASONING_STRENGTH_FAMILY",
-        "DS4_REASONING_EFFORT_FAMILY",
     ],
 )
 def test_validate_catalog_rejects_a_thinking_family_slug_no_entry_has(
@@ -970,6 +981,19 @@ def test_validate_catalog_rejects_a_thinking_family_slug_no_entry_has(
     """A renamed family must not leave its old slug tiering nothing."""
     _one_slug_catalog(monkeypatch, "Fake-1B")
     monkeypatch.setattr(_catalog, table, frozenset({"Fake-1B", "Renamed-Away-2B"}))
+    with pytest.raises(ValueError, match="Renamed-Away-2B"):
+        _catalog._validate_catalog()
+
+
+@pytest.mark.parametrize("row", range(len(DS4_THINKING_FAMILIES)))
+def test_validate_catalog_rejects_a_ds4_thinking_slug_no_entry_has(
+    row: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every DwarfStar thinking row is checked, not just the first one."""
+    _one_slug_catalog(monkeypatch, "Fake-1B")
+    rows = list(_catalog.DS4_THINKING_FAMILIES)
+    rows[row] = replace(rows[row], members=frozenset({"Fake-1B", "Renamed-Away-2B"}))
+    monkeypatch.setattr(_catalog, "DS4_THINKING_FAMILIES", tuple(rows))
     with pytest.raises(ValueError, match="Renamed-Away-2B"):
         _catalog._validate_catalog()
 

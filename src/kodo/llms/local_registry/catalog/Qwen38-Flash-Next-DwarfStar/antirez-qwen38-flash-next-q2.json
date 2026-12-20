@@ -1,0 +1,25 @@
+{
+  "description": "Qwen 3.8 Flash Next Q2 by antirez (DwarfStar)",
+  "repo_id": "antirez/qwen3.8-flash-next-gguf",
+  "filename": "Qwen3.8-Flash-Next-Q2.gguf",
+  "quant_author": "antirez",
+  "quant_type": "IQ2_XXS-Q2_K",
+  "size_hint": "147 GB",
+  "llm_author": "Alibaba Cloud",
+  "license_name": "Qwen Community License 1.0",
+  "license_url": "https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE",
+  "gpu_tip": "Apple Silicon only: kodo runs this model on DwarfStar's Metal backend with SSD streaming, which has no NVIDIA or Windows path in kodo yet. The model needs 147GB of free disk.",
+  "mac_tip": "DwarfStar's Q2 pack, published by its author from Ivan Fioravanti's quantization: IQ2_XXS gate/up and Q2_K down routed experts, Q8_0 dense layers, the built-in MTP layer, and Qwen's original 95GB n-gram table, which DwarfStar reads row by row from disk instead of loading. One 147GB file. With SSD streaming DwarfStar keeps 6.3GB of dense weights in memory and caches the experts: on a 128GB Mac at the default 128K context it plans about 56GB and caches every expert (DwarfStar's startup plan, measured by kodo). DwarfStar names this file the starting option for 64GB Macs. Keep the file on the internal SSD.",
+  "context_window": 262144,
+  "min_memory": 64,
+  "memory": 64,
+  "mtp_supported": true,
+  "engine": "ds4",
+  "knobs": [
+    "ds4-context-qwen38",
+    "ds4-ssd-streaming",
+    "ds4-expert-cache",
+    "ds4-mtp"
+  ],
+  "knob_defaults": {}
+}

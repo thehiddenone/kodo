@@ -1,12 +1,13 @@
 """Which ready-made DwarfStar models kodo ships, and how one gets installed.
 
 DwarfStar loads only GGUFs in its own layout. kodo ships the files DwarfStar's
-author publishes for it (``antirez/deepseek-v4.1-flash-gguf``), pinned to one
-repo commit, so nothing is converted or quantized on the user's machine
-(doc/DS4_BACKEND.md §3). A single-file model is an ordinary download. A split
-one is merged back into one file while it downloads (:mod:`._merge`),
-recorded through the model manager (``LocalModelManager.produce_model``) so its
-progress, pause, resume and uninstall work like any download.
+author publishes for it (``antirez/deepseek-v4.1-flash-gguf``,
+``antirez/qwen3.8-flash-next-gguf``), each repo pinned to one commit, so
+nothing is converted or quantized on the user's machine (doc/DS4_BACKEND.md
+§3). A single-file model is an ordinary download. A split one is merged back
+into one file while it downloads (:mod:`._merge`), recorded through the model
+manager (``LocalModelManager.produce_model``) so its progress, pause, resume
+and uninstall work like any download.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from ._spec import Ds4ModelSpec
 __all__ = [
     "ANTIREZ_DS41_1214_MXFP4",
     "ANTIREZ_DS41_1214_Q2",
+    "ANTIREZ_QWEN38_FLASH_NEXT_Q2",
+    "ANTIREZ_QWEN38_FLASH_NEXT_Q4",
     "ds4_model_for",
     "install_ds4_model",
 ]
@@ -59,8 +62,46 @@ ANTIREZ_DS41_1214_MXFP4 = Ds4ModelSpec(
     sha256="07a977bdf3306897096716567312682c7fa89a4592b65e292c78a4dce2b08a0e",
 )
 
+_ANTIREZ_QWEN38_REPO = "antirez/qwen3.8-flash-next-gguf"
+#: The repo commit the files are read at (2026-09-14). Their sizes and SHA-256s
+#: are the ones the pinned DwarfStar's ``download_model.sh`` checks.
+_ANTIREZ_QWEN38_REVISION = "d600fe1a43d2e1cdcadb85144ce3142f66f9eefe"
+
+#: Qwen3.8-Flash-Next in DwarfStar's Q2: IQ2_XXS routed gate/up and Q2_K down
+#: experts (rows padded from 640 to 768, imatrix-calibrated), Q8_0 dense, a
+#: Q4_K/MXFP4 MTP layer and Qwen's original BF16 n-gram table. Main and MTP
+#: tensors by Ivan Fioravanti (ivanfioravanti/Qwen3.8-Flash-Next-DS4-IQ2).
+#: One file.
+ANTIREZ_QWEN38_FLASH_NEXT_Q2 = Ds4ModelSpec(
+    repo_id=_ANTIREZ_QWEN38_REPO,
+    revision=_ANTIREZ_QWEN38_REVISION,
+    files=("Qwen3.8-Flash-Next-Q2.gguf",),
+    output_filename="Qwen3.8-Flash-Next-Q2.gguf",
+    size=147_207_127_040,
+    sha256="b1b93fa69aca5f187b0fb813aca8f3ec1beb5cf8cf0bd38cf041b93e0b6ccac9",
+)
+
+#: Qwen3.8-Flash-Next in DwarfStar's Q4: Q4_K routed gate/up and MXFP4 down
+#: experts in all 49 layers (MTP included), Q8_0 dense and the original BF16
+#: n-gram table. Main and MTP tensors by Ivan Fioravanti
+#: (ivanfioravanti/Qwen3.8-Flash-Next-DS4-Q4). One file.
+ANTIREZ_QWEN38_FLASH_NEXT_Q4 = Ds4ModelSpec(
+    repo_id=_ANTIREZ_QWEN38_REPO,
+    revision=_ANTIREZ_QWEN38_REVISION,
+    files=("Qwen3.8-Flash-Next-Q4.gguf",),
+    output_filename="Qwen3.8-Flash-Next-Q4.gguf",
+    size=177_280_286_720,
+    sha256="680944460a8cbe93ba8b6d7b6107213ffb7e22320bd913000e563ca0a0f25a8a",
+)
+
 _MODELS: dict[tuple[str, str], Ds4ModelSpec] = {
-    (spec.repo_id, spec.files[0]): spec for spec in (ANTIREZ_DS41_1214_Q2, ANTIREZ_DS41_1214_MXFP4)
+    (spec.repo_id, spec.files[0]): spec
+    for spec in (
+        ANTIREZ_DS41_1214_Q2,
+        ANTIREZ_DS41_1214_MXFP4,
+        ANTIREZ_QWEN38_FLASH_NEXT_Q2,
+        ANTIREZ_QWEN38_FLASH_NEXT_Q4,
+    )
 }
 
 #: Parallel range requests per merge. One Hugging Face stream gives about

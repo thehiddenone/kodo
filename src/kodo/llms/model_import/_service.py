@@ -31,6 +31,7 @@ from pathlib import Path, PurePosixPath
 
 from kodo.llms.local import GgufMetadata, ShardResolutionError, detect_shard_group
 from kodo.llms.local_registry import (
+    ENGINE_LLAMACPP,
     MTP_HEAD_MIN_LLAMACPP_VERSION,
     MTP_SIDECARS_FILENAME,
     MTP_SPEC_DECODE_KNOB,
@@ -609,7 +610,8 @@ class LocalCatalogService:
             offers, which ids were added, and the picker knob ids.
 
         Raises:
-            ModelImportError: The family has no entries, a head is malformed,
+            ModelImportError: The family has no entries, runs on DwarfStar
+                rather than llama.cpp, a head is malformed,
                 not a self-contained MTP head of the family's architecture, or
                 collides with a listed head.
         """
@@ -619,6 +621,13 @@ class LocalCatalogService:
         if not family:
             raise ModelImportError(
                 f"no catalog entry has base_llm {base_llm!r}; add the family's quants first"
+            )
+        if any(e.engine != ENGINE_LLAMACPP for e in family):
+            # Heads are llama.cpp draft models; a DwarfStar entry never gets the
+            # picker (attach_mtp_sidecars), so a written list would do nothing.
+            raise ModelImportError(
+                f"{base_llm} runs on DwarfStar, which can't load llama.cpp MTP heads; "
+                "its built-in MTP is the ds4-mtp knob"
             )
         if not heads:
             raise ModelImportError("'heads' must list at least one head")

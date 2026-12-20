@@ -87,7 +87,9 @@ from .cloud_catalog import (
 )
 from .local_registry import (
     BASE_LLAMA_ARGS,
+    DS4_QWEN38_REASONING_EFFORT_FAMILY,
     DS4_REASONING_EFFORT_FAMILY,
+    DS4_THINKING_FAMILIES,
     DS4_THINKING_OFF_TIER,
     ENGINE_DS4,
     ENGINE_LLAMACPP,
@@ -104,6 +106,7 @@ from .local_registry import (
     RESERVED_LLAMA_ARGS,
     SHARED_KNOBS,
     UNLIMITED_THINKING_TIER,
+    Ds4ThinkingFamily,
     KnobKind,
     KnobOption,
     LaunchChoice,
@@ -114,6 +117,7 @@ from .local_registry import (
     add_local_entry,
     add_profile,
     clear_llama_server_override_path,
+    ds4_thinking_family,
     get_active_profile,
     get_knob_selections,
     get_launch_choice,
@@ -151,8 +155,12 @@ from .local_registry import (
 
 __all__ = [
     "BASE_LLAMA_ARGS",
+    "DS4_QWEN38_REASONING_EFFORT_FAMILY",
     "DS4_REASONING_EFFORT_FAMILY",
+    "DS4_THINKING_FAMILIES",
     "DS4_THINKING_OFF_TIER",
+    "Ds4ThinkingFamily",
+    "ds4_thinking_family",
     "ENGINE_DS4",
     "ENGINE_LLAMACPP",
     "BEDROCK_REGIONS",

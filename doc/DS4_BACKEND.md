@@ -9,11 +9,17 @@
 > (D18–D22, §3): a Q2 file that downloads as is, and the MXFP4 reference
 > build, whose nine shards are merged into one file while they download. The
 > unsloth entries, the converter and the quantizer library were removed.
+> **Since 2026-12-20 (fourth round) a second DwarfStar family ships:**
+> Qwen3.8-Flash-Next (`Qwen38-Flash-Next-DwarfStar`, antirez's Q2 and Q4), with
+> the groundwork further DwarfStar families reuse: per-family context knobs, a
+> `ds4-mtp` knob for built-in MTP, and table-driven ds4 thinking families
+> (D23–D32).
 > Related:
 > [LLM_REGISTRY.md](LLM_REGISTRY.md) §4 (catalog entries, knobs),
 > [LOCAL_INFERENCE.md](LOCAL_INFERENCE.md) (the managed local server),
 > [LOCAL_MODEL_MANAGER.md](LOCAL_MODEL_MANAGER.md) (downloads),
-> `catalog/DeepSeek-V4.1-Flash-1214/README.md` (the model).
+> `catalog/DeepSeek-V4.1-Flash-1214/README.md` and
+> `catalog/Qwen38-Flash-Next-DwarfStar/README.md` (the models).
 
 ## Contents
 
@@ -45,6 +51,13 @@ change makes the engine a property of a catalog entry (`"engine": "ds4"`) and
 teaches the install, launch and request paths the second one, while keeping
 everything around them (the managed-server singleton, the session lease, the
 download records, the vsix model cards) shared.
+
+The DwarfStar families kodo ships:
+
+| family | model | entries | since |
+|---|---|---|---|
+| `DeepSeek-V4.1-Flash-1214` | DeepSeek V4.1 Flash 1214 (748B-A16B) | Q2, MXFP4 | 2026-12-19 |
+| `Qwen38-Flash-Next-DwarfStar` | Qwen3.8-Flash-Next (125B-A6B plus a 51B n-gram table, built-in MTP) | Q2, Q4 | 2026-12-20 |
 
 ## 2. Decisions
 
@@ -189,9 +202,129 @@ somewhere". The maintainer made D18 and D19 after the comparison in §3a.
   two raw parts) and the older 1017 checkpoint's files. They are different
   checkpoints from the one this family names, so they are not wired.
 
+The fourth round (2026-12-20) added more DwarfStar models. The maintainer's
+request: "add additional models for ds4 backend:
+antirez/qwen3.8-flash-next-gguf, antirez/glm-5.3-flash-gguf,
+antirez/mistral-5-flash-gguf, antirez/ergo-gguf", one commit per model, then
+"work on your own, use your best judgement, document decisions". The
+maintainer decided the MTP question ("ds4-mtp knob, default on"). Qwen3.8 came
+first, so its change carries the shared groundwork (D23–D28).
+
+- **D23: one family directory per model, never mixed with llama.cpp
+  entries.** The directory (`base_llm`) decides the thinking family and gets
+  the directory's `mtp_sidecars.json`, so DwarfStar files of a model kodo
+  already ships on llama.cpp get their own slug: `Qwen38-Flash-Next-DwarfStar`
+  beside the unsloth `Qwen38-Flash-Next`. Each new slug has an `_eras.py`
+  date, its base model's repo creation date (2026-08-24 here, the same as the
+  llama.cpp family). As a second guard, `attach_mtp_sidecars` and the MTP head
+  download skip ds4 entries entirely: heads are llama.cpp draft models that
+  `ds4-server` can't load, so a user `mtp_sidecars.json` in a ds4 family
+  changes nothing instead of breaking the catalog. The Model Importer's
+  `set_mtp_heads` refuses a ds4 family, so it never writes such a file or
+  reports a head picker that no entry offers.
+- **D24: one context knob per family.** `ds4-context` stays DeepSeek's (its
+  texts quote V4.1, and stored selections are keyed by its id). Each further
+  family gets `ds4-context-<family>` (`ds4-context-qwen38`), with options
+  sized from that model's KV cost and native length and texts about that
+  model. All of them own `--ctx`, so an entry lists exactly one, and a test
+  checks every option fits the entries' `context_window`. Qwen3.8's knob
+  stops at its native 256K, because DwarfStar runs longer contexts only with
+  the `DS4_QWEN4_YARN_FACTOR` environment variable, which a knob can't set.
+  No option below 32K: at DwarfStar's default 8192-token prefill chunk the
+  buffers dominate (9.2 GiB at 32K against 8.1 GiB estimated at 8K), so a
+  smaller context buys almost nothing. A prefill-chunk knob was not added
+  (§8). The default is 128K, as for DeepSeek: the measured plans (§7) cache
+  every expert on 128 GB at all four options (for Q2, every trunk expert),
+  so the longest session that still keeps them all cached on the
+  recommended machine wins.
+- **D25: a `ds4-mtp` knob, on by default** (the maintainer's decision).
+  A CHECKBOX whose `on` passes `--mtp --mtp-exact-sampling`. DwarfStar's
+  default acceptance at non-zero temperature is "opportunistic" (it accepts a
+  draft that matches the greedy token, which changes what is sampled);
+  `--mtp-exact-sampling` keeps the target distribution, which DwarfStar
+  recommends for non-zero temperature (docs/SPECULATIVE_DECODING.md). Only
+  entries whose GGUF has `nextn_predict_layers > 0` list it (Qwen3.8 yes,
+  DeepSeek V4.1 no). `offers_builtin_mtp` counts it, so those entries carry
+  `"mtp_supported": true` and the invariant stays "`mtp_supported` == offers
+  built-in MTP"; the mismatch error names `ds4-mtp` for a ds4 entry. No other
+  reader of `mtp_supported` reaches a ds4 entry: head pickers and head
+  downloads skip it (D23), `--spec-type` is a llama.cpp knob a ds4 entry
+  can't list, `kodo-memcheck` refuses ds4 entries, and kodo-vsix doesn't read
+  the field (it renders the checkbox generically).
+- **D26: ds4 thinking families are table rows.** Each DwarfStar model renders
+  reasoning effort its own way, so each gets its own family with honest
+  tiers, all on the same wire: the top-level `reasoning_effort`, never
+  `chat_template_kwargs`, never `max_tokens`. `DS4_THINKING_FAMILIES` holds
+  one `Ds4ThinkingFamily` row per family (name, members, tiers, default,
+  the value each tier sends; a row whose parts don't fit is refused), and
+  `local_thinking_family`/`_tiers`/`_default_tier`, `_build_thinking_extra_body`
+  and the import-time slug check read the table instead of naming
+  `ds4_reasoning_effort`. DeepSeek's row is unchanged (`off`/`low`/`high`/`max`
+  → `none`/`low`/`high`/`max`, default `high`); a test pins that. Qwen3.8's
+  row is `ds4_qwen38_reasoning_effort`: `off`/`low`/`medium`/`xhigh` →
+  `none`/`low`/`medium`/`xhigh`, default `xhigh` (§6). The ds4 families also
+  joined the generic thinking-lookup tests, which had omitted them.
+- **D27: the shared knobs' texts are model-neutral.** `ds4-ssd-streaming` and
+  `ds4-expert-cache` serve every DwarfStar family, so their descriptions no
+  longer assume DeepSeek or a 128 GB Mac (the expert cache's automatic mode
+  now says it caches every expert when they fit). Ids, options and defaults
+  are unchanged. Model specifics go in each entry's `mac_tip` and its family
+  README.
+- **D28: sampling stays per request (D7 holds).** ds4-server has no sampling
+  flags. Each family README records the card's sampling against ds4-server's
+  defaults for that architecture (for Qwen3.8: card top-p 0.95, top-k 20,
+  min-p 0; ds4 top-p 1, top-k off, min-p 0.05). A session's sampling
+  overrides reach ds4 per request.
+- **D29: every DwarfStar-runnable main-model file of the repo ships.** For
+  Qwen3.8 that is Q2 and Q4, each one file, installed by the ordinary
+  `download_model` at the pinned revision with Hugging Face's LFS size. The
+  SHA-256s are the LFS values, equal to the ones the pinned DwarfStar's
+  `download_model.sh` checks. The pinned DwarfStar (`dd23541a2df7`) already
+  supports both, so the pin doesn't move.
+- **D30: entry conventions.** File names `antirez-<model>-<quant>.json`;
+  `quant_author` "antirez" (the repo owner; the Qwen3.8 `mac_tip` and README
+  credit Ivan Fioravanti's main and MTP quantization); `llm_author` reuses the
+  catalog's string for the vendor ("Alibaba Cloud"); `gpu_tip` starts "Apple
+  Silicon only…"; `size_hint` is the file size in decimal GB, and a test
+  checks it and the `gpu_tip` disk figure against the spec. Spec constants
+  live in `kodo.llms.ds4._models` (`ANTIREZ_QWEN38_FLASH_NEXT_Q2`, `_Q4`).
+- **D31: memory and streaming defaults from DwarfStar's guidance plus a
+  measured startup plan.** The memory plans were read with sparse stand-in
+  files (the real header, zeros after it, §7), which gives memory, never
+  speed. On 128 GB both Qwen3.8 packs cache every expert with SSD streaming
+  on, so `ds4-ssd-streaming` keeps its default, on: after warm-up it serves
+  from memory like a resident run, and the same default runs on 64 GB.
+  `min_memory` is 64 for both, not the 32 GiB DwarfStar also ran them on:
+  those runs used `--prefill-chunk 128`/`1024`, which kodo doesn't set, and
+  at the default chunk the 32K buffers alone are 9.2 GiB. `memory` is 64 for
+  Q2 (DwarfStar's "starting option for 64 GB Macs") and 128 for Q4
+  (DwarfStar: "Fits 128 GB Macs"). The 64 GB cache figures are estimates:
+  DwarfStar's automatic budget reads physical memory, so
+  `--simulate-used-memory 64` didn't change the plan.
+- **D32: licences and credits from the base repo.** `license_name` and
+  `license_url` are the base model's ("Qwen Community License 1.0",
+  `Qwen/Qwen3.8-Flash-Next` LICENSE, as the unsloth entries). Each README
+  notes notable commercial terms in a line (Qwen: a separate license for a
+  model-as-a-service or "AI Work Assistant" business).
+
 ## 3. The model files: antirez's ready-made GGUFs
 
-Both entries read `antirez/deepseek-v4.1-flash-gguf` at commit
+**Update 2026-12-20:** Qwen3.8-Flash-Next's files are two single GGUFs from
+`antirez/qwen3.8-flash-next-gguf` at commit
+`d600fe1a43d2e1cdcadb85144ce3142f66f9eefe` (2026-09-14), specs
+`ANTIREZ_QWEN38_FLASH_NEXT_Q2` and `ANTIREZ_QWEN38_FLASH_NEXT_Q4`:
+
+| entry | file | bytes | SHA-256 (HF LFS = `download_model.sh`) |
+|---|---|---|---|
+| `antirez-qwen38-flash-next-q2` | `Qwen3.8-Flash-Next-Q2.gguf` | 147,207,127,040 | `b1b93fa6…cac9` |
+| `antirez-qwen38-flash-next-q4` | `Qwen3.8-Flash-Next-Q4.gguf` | 177,280,286,720 | `68094446…5a8a` |
+
+Both hold the trunk, the MTP layer and Qwen's original BF16 n-gram table
+(95.37 GiB, read row by row from disk). Q2 has IQ2_XXS gate/up and padded
+Q2_K down experts (MTP layer Q4_K/MXFP4), Q4 has Q4_K gate/up and MXFP4 down
+in all 49 layers. Details: the family README.
+
+The DeepSeek entries below read `antirez/deepseek-v4.1-flash-gguf` at commit
 `430c6440ef58ddb561e43d8e7b13ecc0e4a8cc2a` (2026-12-16). Their specs are
 `ANTIREZ_DS41_1214_Q2` and `ANTIREZ_DS41_1214_MXFP4` in
 `kodo.llms.ds4._models`.
@@ -318,24 +451,30 @@ and that the spec is pinned to a commit).
 Its `base_llama_args` are layered over `DS4_BASE_ARGS` (`--ctx 131072`), not
 llama.cpp's. Its knobs may only be DwarfStar's, and a llama.cpp entry may not
 list them (`engine_allows_knob`, checked in `validate_catalog_entry`).
-`llamacpp_version` must be 0 and `mtp_supported` false. kodo adds no
+`llamacpp_version` must be 0. `mtp_supported` is true exactly when the entry
+lists `ds4-mtp` (D25; before 2026-12-20 it had to be false). An entry lists
+exactly one context knob, its family's. kodo adds no
 `--parallel` (ds4-server serves one session unless `--batched-session`).
 
-| knob id | flag | options (default bold) |
-|---|---|---|
-| `ds4-context` | `--ctx` | 32K, 64K, **128K**, 256K, 384K (lets `max` effort apply), 1M |
-| `ds4-ssd-streaming` | `--ssd-streaming` | **on**, off (fully resident) |
-| `ds4-expert-cache` | `--ssd-streaming-cache-experts` | **automatic**, 32/48/64/80 GB |
+| knob id | flag | options (default bold) | used by |
+|---|---|---|---|
+| `ds4-context` | `--ctx` | 32K, 64K, **128K**, 256K, 384K (lets `max` effort apply), 1M | DeepSeek V4.1 |
+| `ds4-context-qwen38` | `--ctx` | 32K, 64K, **128K**, Native (256K) | Qwen3.8-Flash-Next |
+| `ds4-ssd-streaming` | `--ssd-streaming` | **on**, off (fully resident) | all |
+| `ds4-expert-cache` | `--ssd-streaming-cache-experts` | **automatic**, 32/48/64/80 GB | all |
+| `ds4-mtp` | `--mtp --mtp-exact-sampling` | off, **on** | entries whose GGUF has an MTP layer (Qwen3.8) |
 
 User-defined profiles still open the llama.cpp flag catalog in the profile
 editor. A profile for a ds4 entry must be written with ds4 flags by hand.
 
-Shipped entries (all `catalog/DeepSeek-V4.1-Flash-1214/`):
+Shipped entries:
 
-| entry | download | on disk | spec |
-|---|---|---|---|
-| `antirez-deepseek-v41-flash-1214-q2` | 365.7 GB, one file | 365.7 GB | `ANTIREZ_DS41_1214_Q2` |
-| `antirez-deepseek-v41-flash-1214-mxfp4` | 501.6 GB, 9 shards merged on the fly | 501.6 GB | `ANTIREZ_DS41_1214_MXFP4` |
+| family | entry | download | on disk | spec | memory (min / recommended) |
+|---|---|---|---|---|---|
+| `DeepSeek-V4.1-Flash-1214` | `antirez-deepseek-v41-flash-1214-q2` | 365.7 GB, one file | 365.7 GB | `ANTIREZ_DS41_1214_Q2` | 64 / 128 GB |
+| `DeepSeek-V4.1-Flash-1214` | `antirez-deepseek-v41-flash-1214-mxfp4` | 501.6 GB, 9 shards merged on the fly | 501.6 GB | `ANTIREZ_DS41_1214_MXFP4` | 64 / 128 GB |
+| `Qwen38-Flash-Next-DwarfStar` | `antirez-qwen38-flash-next-q2` | 147.2 GB, one file | 147.2 GB | `ANTIREZ_QWEN38_FLASH_NEXT_Q2` | 64 / 64 GB |
+| `Qwen38-Flash-Next-DwarfStar` | `antirez-qwen38-flash-next-q4` | 177.3 GB, one file | 177.3 GB | `ANTIREZ_QWEN38_FLASH_NEXT_Q4` | 64 / 128 GB |
 
 ## 6. Launch and requests
 
@@ -350,17 +489,31 @@ and no MTP head or reasoning budget. `LlamaServerConfig.engine` makes
 only after loading and seeding the expert cache.
 
 Requests use the same OpenAI client. `_build_thinking_extra_body` sends
-`{"reasoning_effort": "none" | "low" | "high" | "max"}` and **no** `max_tokens`
-for the ds4 family. ds4-server bounds a request by its context, and DeepSeek
-asks for at least 256K of output room. ds4-server ignores request keys it
+`{"reasoning_effort": <the tier's value>}` and **no** `max_tokens` for every
+ds4 family (D26); the value comes from the family's row in
+`DS4_THINKING_FAMILIES`, `off` always going out as `"none"`. ds4-server bounds
+a request by its context, and the models want long outputs (DeepSeek asks for
+at least 256K of output room). ds4-server ignores request keys it
 doesn't know and honours temperature, top-p, min-p, top-k and presence
 penalty. It streams reasoning as `reasoning_content` and tool calls in OpenAI
 form (it parses DeepSeek's DSML tool blocks itself).
+
+ds4-server's parser accepts `none`, `minimal`, `low`, `medium`, `high`,
+`xhigh` and `max` for every model, plus the integer strings `"0"` to `"100"`
+(`ds4_think_mode_parse_level`), which kodo never sends; anything else is HTTP
+400. Each model renders the names its own way:
+
+| family (row) | tiers → sent | how ds4 renders them | default |
+|---|---|---|---|
+| `ds4_reasoning_effort` (DeepSeek V4.1) | `off`→`none`, `low`, `high`, `max` | "Reasoning Effort: N": `low` 50, `high` 75, `max` 100; `medium` renders no line, so it isn't offered | `high` |
+| `ds4_qwen38_reasoning_effort` (Qwen3.8-Flash-Next) | `off`→`none`, `low`, `medium`, `xhigh` | `low` → "set to low"; `medium` → no line (the model's medium); `high`/`xhigh`/`max` → "set to xhigh"; `none` → empty think block | `xhigh` (shown as High) |
 
 ds4's V4.1 effort mapping (`ds4_deepseek41_reasoning_effort_text`): `low` = 50,
 `high` = 75 (the model's default), `max` = 100. `max` applies only when
 `--ctx` ≥ 393216, and below that ds4 runs it as `high`. `medium` exists in
 ds4's parser but renders no effort line for V4.1, so kodo doesn't offer it.
+Qwen3.8's rendering is `ds4_qwen4_reasoning_effort_text`; the `max` context
+threshold changes nothing there, since `high` and `max` render alike.
 
 Adoption across a kodo restart reads `engine` from the runtime file and
 rebuilds the config with DwarfStar's binary. `kodo-llama-server` passes the
@@ -368,7 +521,23 @@ entry's engine through. `kodo-memcheck` refuses ds4 entries.
 
 ## 7. Measured on a 128 GB Mac
 
-Measured 2026-12-19 on an Apple M5 Max with 128 GB RAM (40-core GPU, internal
+**Qwen3.8-Flash-Next (2026-12-20), memory plans only.** Same machine,
+DwarfStar `dd23541a2df7`, kodo's default argv (`--ssd-streaming --mtp
+--mtp-exact-sampling`), on sparse stand-in files (each file truncated to its
+full size, its real header fetched by HTTP range at `d600fe1a`, zeros after
+it). ds4-server loaded each, printed its plan and answered `/v1/models`
+within 1 s; zero weights say nothing about speed.
+
+| file | 32K | 64K | **128K** | 256K | expert cache (all four) |
+|---|---|---|---|---|---|
+| Q2 | 51.07 GiB | 52.61 | 55.69 | 61.86 | 34.10 GiB, all 24,576 trunk experts |
+| Q4 | 81.54 | 83.08 | 86.16 | 92.33 | 63.40 GiB, all 25,088 experts |
+
+Resident dense weights are 6.32 GiB, the graph reserve (KV plus buffers)
+9.22/10.77/13.85/20.01 GiB, staging 1.42 (Q2) or 2.59 GiB (Q4). The plans
+were identical without `--mtp`. Per-context breakdown: the family README.
+
+**DeepSeek V4.1.** Measured 2026-12-19 on an Apple M5 Max with 128 GB RAM (40-core GPU, internal
 SSD), DwarfStar `dd23541a2df7`, SSD streaming, automatic expert cache, with
 kodo's converted UD-Q4_K_XL file (removed by D18). That file had the MXFP4
 entry's layout, size and expert format, differing only in 30 small tensors
@@ -425,13 +594,29 @@ cache. That is why the default became **128K**, not the 64K first written: on
 - **The startup purge** deletes a retired ds4 entry's built file like any
   download, but a stray `~/.kodo/ds4/` build stays until the next install
   replaces it.
-- **Neither antirez download has been run end to end through kodo yet**
-  (366 GB and 502 GB). The merge is verified by the header identity check
-  in §3b, by tests that split a synthetic model like `gguf-split` and merge
-  it back byte for byte (in memory and over HTTP range requests), and, on a
-  real install, by the published SHA-256.
-- **The Q2 entry is unmeasured**: memory plan, speed and quality on a 128 GB
-  or 64 GB Mac.
+- **Neither DeepSeek antirez download has been run end to end through kodo
+  yet** (366 GB and 502 GB); nor have the two Qwen3.8 ones (147 GB and
+  177 GB, see the Qwen3.8 bullet below). The MXFP4 merge is verified by the
+  header identity check in §3b, by tests that split a synthetic model like
+  `gguf-split` and merge it back byte for byte (in memory and over HTTP
+  range requests), and, on a real install, by the published SHA-256.
+- **The DeepSeek Q2 entry (`antirez-deepseek-v41-flash-1214-q2`) is
+  unmeasured**: memory plan, speed and quality on a 128 GB or 64 GB Mac.
+- **Qwen3.8-Flash-Next is measured only as memory plans** (sparse files):
+  no speed, quality, real download or kodo session yet, and its 64 GB
+  figures are estimates. Whether `ds4-mtp` (default on) pays off under SSD
+  streaming on Apple Silicon, for Q2 especially, whose MTP experts are
+  restaged on every call, is not known; an entry's `knob_defaults` can turn
+  it off if not.
+- **No prefill-chunk knob.** DwarfStar's guide starts small Macs with
+  `--prefill-chunk 1024` or less, which shrinks the context buffers several
+  times over (Qwen3.8 at 128K: about 5.8 GiB instead of 13.85). kodo always
+  runs DwarfStar's default (8192 for Qwen3.8), which is why the Qwen3.8
+  entries' floor is 64 GB rather than the 32 GiB DwarfStar ran them on.
+- **Contexts past a model's native length** that DwarfStar runs only with an
+  environment variable (`DS4_QWEN4_YARN_FACTOR` for Qwen3.8) can't be
+  offered: a knob option sets flags, not environment variables.
+- **Vision** for Qwen3.8 (`--vision` with ggml-org's mmproj) is not wired.
 - **unsloth's quants can't run on DwarfStar as published** (§3a). A future
   unsloth-only quant would need a converter again; git history before D18
   has one.

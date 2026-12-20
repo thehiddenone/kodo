@@ -104,6 +104,9 @@ FAMILY_RELEASE_DATES: dict[str, date] = {
     "Qwen38-9B-Distill": date(2026, 8, 15),
     # Qwen/Qwen3.8-Flash-Next
     "Qwen38-Flash-Next": date(2026, 8, 24),
+    # Qwen/Qwen3.8-Flash-Next — the same base model as Qwen38-Flash-Next, in
+    # antirez's DwarfStar files (antirez/qwen3.8-flash-next-gguf)
+    "Qwen38-Flash-Next-DwarfStar": date(2026, 8, 24),
     # Qwen/Qwen4-35B-A3B
     "Qwen4-35B-A3B": date(2026, 12, 3),
 }

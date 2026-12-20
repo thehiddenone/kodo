@@ -187,8 +187,11 @@ def missing_mtp_sidecars(entry: LocalLLMEntry, kodo_dir: Path) -> tuple[str, ...
 
     Returns:
         tuple[str, ...]: Head ids (``mtp_sidecars.json`` keys), most precise
-        first. Empty when the family has no heads or all are downloaded.
+        first. Empty when the family has no heads or all are downloaded, and
+        for a DwarfStar entry, which never drafts with a head.
     """
+    if entry.engine == ENGINE_DS4:
+        return ()
     manager = get_local_model_manager(kodo_dir)
     return tuple(
         sidecar.id
@@ -217,6 +220,8 @@ async def download_mtp_sidecars(
     Raises:
         LocalModelError: Naming every head that failed, after all were tried.
     """
+    if entry.engine == ENGINE_DS4:
+        return
     manager = get_local_model_manager(kodo_dir)
     failures: list[str] = []
     for sidecar in get_mtp_sidecars(kodo_dir, entry.base_llm):
@@ -437,7 +442,8 @@ def _resolve_ds4_launch(
 
     ``ds4-server`` with the entry's resolved ds4 flags plus ``--chdir`` at the
     source tree, where it compiles its Metal kernels. No llama.cpp binary
-    override, MTP head or reasoning budget applies.
+    override, MTP head or reasoning budget applies; built-in MTP is the
+    ``ds4-mtp`` knob's own flags.
 
     Raises:
         RuntimeError: If DwarfStar is not built, or built from another commit

@@ -44,7 +44,7 @@ from ._catalog_files import (
 from ._eras import validate_family_eras
 from ._mtp_sidecars import MTP_SIDECARS_FILENAME, MtpSidecar
 from ._thinking import (
-    DS4_REASONING_EFFORT_FAMILY,
+    DS4_THINKING_FAMILIES,
     GPT_OSS_REASONING_EFFORT_FAMILY,
     INKLING_REASONING_EFFORT_FAMILY,
     MUSE_GLIMMER_REASONING_STRENGTH_FAMILY,
@@ -293,7 +293,7 @@ def _validate_catalog() -> None:
         | QWEN4EXP_REASONING_EFFORT_FAMILY
         | QWEN4_REASONING_EFFORT_FAMILY
         | INKLING_REASONING_EFFORT_FAMILY
-        | DS4_REASONING_EFFORT_FAMILY
+        | frozenset().union(*(family.members for family in DS4_THINKING_FAMILIES))
         | MUSE_GLIMMER_REASONING_STRENGTH_FAMILY
         | frozenset(QWEN_TIER_TOKEN_BUDGETS)
     )

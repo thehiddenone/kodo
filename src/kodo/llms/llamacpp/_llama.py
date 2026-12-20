@@ -22,7 +22,6 @@ import openai
 
 from kodo.common import Envelope, MessageSink
 from kodo.llms import (
-    DS4_THINKING_OFF_TIER,
     QWEN4_THINKING_OFF_TIER,
     QWEN_TIER_TOKEN_BUDGETS,
     UNLIMITED_THINKING_TIER,
@@ -38,6 +37,7 @@ from kodo.llms import (
     ToolSpec,
     TurnEnd,
     Usage,
+    ds4_thinking_family,
     get_local_registry,
     local_thinking_default_tier,
     local_thinking_family,
@@ -115,7 +115,9 @@ def _build_thinking_extra_body(
         and real answer content even at the tier's full budget (see doc/
         LOCAL_INFERENCE.md §2a) — except ``UNLIMITED_THINKING_TIER``, which
         sends ``thinking_budget_tokens: -1`` and ``None`` here (no
-        ``max_tokens`` at all). Families with no numeric budget (GPT-OSS,
+        ``max_tokens`` at all). Every DwarfStar family
+        (:data:`~kodo.llms.DS4_THINKING_FAMILIES`) sends the tier's top-level
+        ``reasoning_effort`` and ``None``. Families with no numeric budget (GPT-OSS,
         Qwen3.8-Flash-Next, Qwen4-35B-A3B, Inkling 2 Mini, Muse Glimmer) or no
         thinking family at all get the flat ``_DEFAULT_MAX_TOKENS``.
     """
@@ -149,12 +151,15 @@ def _build_thinking_extra_body(
         max_tokens = budget + _QWEN_MAX_TOKENS_HEADROOM if budget >= 0 else _DEFAULT_MAX_TOKENS
         return extra_body, max_tokens
 
-    if family == "ds4_reasoning_effort":
+    ds4_family = ds4_thinking_family(family)
+    if ds4_family is not None:
         # DwarfStar renders its own prompts (no Jinja), so the level is the
         # request's top-level reasoning_effort, which ds4-server parses itself;
-        # "none" is its thinking-off value. No max_tokens: ds4-server bounds a
-        # request by its context, and DeepSeek wants >= 256K of output room.
-        return {"reasoning_effort": "none" if tier == DS4_THINKING_OFF_TIER else tier}, None
+        # each family's row says which value each tier sends ("none" is its
+        # thinking-off value). No max_tokens: ds4-server bounds a request by
+        # its context, and the models want long outputs (DeepSeek asks for
+        # >= 256K of output room, Qwen3.8's card for 256K of reasoning).
+        return {"reasoning_effort": ds4_family.wire_value(tier)}, None
 
     # The template-argument families (gpt_oss_reasoning_effort,
     # qwen4exp_reasoning_effort, qwen4_reasoning_effort,

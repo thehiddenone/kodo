@@ -19,6 +19,7 @@ import pytest
 
 from kodo.llms.local import GgufMetadata
 from kodo.llms.local_registry import (
+    ENGINE_DS4,
     MTP_HEAD_MIN_LLAMACPP_VERSION,
     MTP_SIDECARS_FILENAME,
     builtin_catalog_entries,
@@ -456,6 +457,18 @@ async def test_heads_for_a_family_with_no_entries_are_refused(
 ) -> None:
     with pytest.raises(ModelImportError, match="add the family's quants first"):
         await service.set_mtp_heads(_FAMILY, [_HEAD])
+
+
+async def test_heads_for_a_dwarfstar_family_are_refused(
+    service: LocalCatalogService, hub: _FakeHub, tmp_path: Path
+) -> None:
+    # ds4-server can't load llama.cpp draft heads, and a DwarfStar entry never
+    # gets the head picker, so writing a list for one would silently do nothing.
+    family = next(e.base_llm for e in builtin_catalog_entries() if e.engine == ENGINE_DS4)
+    with pytest.raises(ModelImportError, match="runs on DwarfStar"):
+        await service.set_mtp_heads(family, [_HEAD])
+    assert not (user_catalog_dir(tmp_path) / family / MTP_SIDECARS_FILENAME).exists()
+    assert hub.header_reads == 0
 
 
 async def test_a_head_that_borrows_the_targets_tensors_is_refused(

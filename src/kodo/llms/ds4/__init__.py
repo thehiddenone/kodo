@@ -25,6 +25,8 @@ from ._merge import DS4_ALIGNMENT, Ds4ShardMerger, MergeProgress
 from ._models import (
     ANTIREZ_DS41_1214_MXFP4,
     ANTIREZ_DS41_1214_Q2,
+    ANTIREZ_QWEN38_FLASH_NEXT_Q2,
+    ANTIREZ_QWEN38_FLASH_NEXT_Q4,
     ds4_model_for,
     install_ds4_model,
 )
@@ -34,6 +36,8 @@ from ._spec import Ds4ModelSpec
 __all__ = [
     "ANTIREZ_DS41_1214_MXFP4",
     "ANTIREZ_DS41_1214_Q2",
+    "ANTIREZ_QWEN38_FLASH_NEXT_Q2",
+    "ANTIREZ_QWEN38_FLASH_NEXT_Q4",
     "DS4_ALIGNMENT",
     "DS4_COMMIT",
     "DS4_TARBALL_SHA256",

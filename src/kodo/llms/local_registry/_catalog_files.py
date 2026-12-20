@@ -38,8 +38,8 @@ fails loudly instead of silently leaving the field at its default.
 One file name is reserved: ``<root>/<base_llm>/mtp_sidecars.json`` is not an
 entry but the family's list of standalone MTP heads (format:
 :mod:`._mtp_sidecars`), read by :func:`scan_mtp_sidecars`. A family with heads
-gets the head-picker knob on every entry (:func:`attach_mtp_sidecars`)
-without any entry file naming it.
+gets the head-picker knob on every llama.cpp entry (:func:`attach_mtp_sidecars`)
+without any entry file naming it; DwarfStar entries never get one.
 """
 
 from __future__ import annotations
@@ -59,6 +59,7 @@ from ._engines import (
     engine_base_args,
 )
 from ._knobs import LlamaKnob, validate_knobs
+from ._knobs_ds4 import DS4_MTP_KNOB
 from ._knobs_mtp import (
     MTP_BUILTIN_OPTION_ID,
     MTP_SPEC_DECODE_KNOB,
@@ -241,12 +242,13 @@ def _entry_from_catalog_json(raw: object, *, base_llm: str, name: str) -> LocalL
 def offers_builtin_mtp(knobs: tuple[LlamaKnob, ...]) -> bool:
     """Whether *knobs* let the user draft with the GGUF's own MTP layers.
 
-    Either the built-in checkbox (:data:`~._knobs_mtp.MTP_SPEC_DECODE_KNOB`)
-    or a head picker with a *Built-in* option
-    (:func:`~._knobs_mtp.make_mtp_head_knob`).
+    On llama.cpp either the built-in checkbox
+    (:data:`~._knobs_mtp.MTP_SPEC_DECODE_KNOB`) or a head picker with a
+    *Built-in* option (:func:`~._knobs_mtp.make_mtp_head_knob`); on DwarfStar
+    its own checkbox (:data:`~._knobs_ds4.DS4_MTP_KNOB`).
     """
     return any(
-        knob.id == MTP_SPEC_DECODE_KNOB.id
+        knob.id in (MTP_SPEC_DECODE_KNOB.id, DS4_MTP_KNOB.id)
         or (is_mtp_head_knob(knob) and knob.option(MTP_BUILTIN_OPTION_ID) is not None)
         for knob in knobs
     )
@@ -265,7 +267,8 @@ def validate_catalog_entry(entry: LocalLLMEntry) -> None:
        value is one of that knob's options.
     4. Every knob exists on the entry's engine (:func:`~._engines.engine_allows_knob`):
        a DwarfStar entry lists only ds4 knobs, a llama.cpp entry none. A
-       DwarfStar entry also has no MTP and no ``llamacpp_version``.
+       DwarfStar entry also has no ``llamacpp_version``; its built-in MTP is
+       the ``ds4-mtp`` knob, so check 2 holds for it with that knob.
 
     Raises:
         ValueError: On the first failed check.
@@ -281,10 +284,11 @@ def validate_catalog_entry(entry: LocalLLMEntry) -> None:
         raise ValueError(f"{entry.name}: a ds4 entry has no llamacpp_version")
     has_mtp_knob = offers_builtin_mtp(entry.knobs)
     if entry.mtp_supported != has_mtp_knob:
+        mtp_knob = DS4_MTP_KNOB if entry.engine == ENGINE_DS4 else MTP_SPEC_DECODE_KNOB
         raise ValueError(
             f"{entry.name}: mtp_supported={entry.mtp_supported!r} but "
             f"{'lists' if has_mtp_knob else 'does not list'} the "
-            f"{MTP_SPEC_DECODE_KNOB.id!r} knob — the two must agree"
+            f"{mtp_knob.id!r} knob — the two must agree"
         )
     by_id = {knob.id: knob for knob in entry.knobs}
     for knob_id, selection in entry.knob_defaults.items():
@@ -309,6 +313,10 @@ def attach_mtp_sidecars(entry: LocalLLMEntry, sidecars: tuple[MtpSidecar, ...]) 
     ``knob_defaults`` value for the checkbox carries over (``"on"`` becomes
     the *Built-in* option).
 
+    A DwarfStar entry is returned unchanged: heads are llama.cpp draft models
+    (``--model-draft``), which ``ds4-server`` can't load, and its built-in MTP
+    is its own ``ds4-mtp`` knob.
+
     Args:
         entry: A catalog entry as its file declares it.
         sidecars: Its family's heads, in display order. Empty leaves *entry*
@@ -317,7 +325,7 @@ def attach_mtp_sidecars(entry: LocalLLMEntry, sidecars: tuple[MtpSidecar, ...]) 
     Returns:
         LocalLLMEntry: The entry to serve.
     """
-    if not sidecars:
+    if not sidecars or entry.engine != ENGINE_LLAMACPP:
         return entry
     picker = make_mtp_head_knob(entry.base_llm, sidecars, builtin=entry.mtp_supported)
     knobs = list(entry.knobs)

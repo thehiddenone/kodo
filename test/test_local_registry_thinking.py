@@ -11,6 +11,8 @@ from __future__ import annotations
 import pytest
 
 from kodo.llms.local_registry import (
+    DS4_THINKING_FAMILIES,
+    DS4_THINKING_OFF_TIER,
     GPT_OSS_REASONING_EFFORT_FAMILY,
     INKLING_REASONING_EFFORT_FAMILY,
     MUSE_GLIMMER_REASONING_STRENGTH_FAMILY,
@@ -19,6 +21,8 @@ from kodo.llms.local_registry import (
     QWEN_REASONING_BUDGET_FAMILY,
     QWEN_TIER_TOKEN_BUDGETS,
     UNLIMITED_THINKING_TIER,
+    Ds4ThinkingFamily,
+    ds4_thinking_family,
     local_thinking_default_tier,
     local_thinking_family,
     local_thinking_tiers,
@@ -33,6 +37,8 @@ _FAMILIES: tuple[tuple[frozenset[str], str, str], ...] = (
     (QWEN4_REASONING_EFFORT_FAMILY, "qwen4_reasoning_effort", "high"),
     (INKLING_REASONING_EFFORT_FAMILY, "inkling_reasoning_effort", "high"),
     (MUSE_GLIMMER_REASONING_STRENGTH_FAMILY, "muse_glimmer_reasoning_strength", "high"),
+    # The DwarfStar families: one row each in DS4_THINKING_FAMILIES.
+    *((family.members, family.name, family.default_tier) for family in DS4_THINKING_FAMILIES),
 )
 
 _CASES: tuple[tuple[str, str, str], ...] = tuple(
@@ -94,8 +100,81 @@ def test_qwen_budget_tiers_end_unlimited_and_have_budgets_for_the_rest(base_llm:
         QWEN4_REASONING_EFFORT_FAMILY,
         INKLING_REASONING_EFFORT_FAMILY,
         MUSE_GLIMMER_REASONING_STRENGTH_FAMILY,
+        *(family.members for family in DS4_THINKING_FAMILIES),
     ],
 )
 def test_effort_families_have_no_unlimited_tier(members: frozenset[str]) -> None:
     for base_llm in members:
         assert UNLIMITED_THINKING_TIER not in local_thinking_tiers(base_llm), base_llm
+
+
+# ---------------------------------------------------------------------------
+# DwarfStar families: one table row each
+# ---------------------------------------------------------------------------
+
+#: Every name ds4-server's ``reasoning_effort`` parser accepts for any model
+#: (parse_reasoning_effort_name in the pinned ds4_server.c). It also accepts the
+#: integer strings "0" to "100" (ds4_think_mode_parse_level in ds4.c), which no
+#: tier sends; anything else is answered with HTTP 400.
+_DS4_ACCEPTED_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+
+
+def test_every_ds4_row_is_found_by_its_name() -> None:
+    for family in DS4_THINKING_FAMILIES:
+        assert ds4_thinking_family(family.name) is family
+
+
+@pytest.mark.parametrize("family", [None, "", "qwen4exp_reasoning_effort"])
+def test_a_non_ds4_family_has_no_ds4_row(family: str | None) -> None:
+    assert ds4_thinking_family(family) is None
+
+
+@pytest.mark.parametrize("family", DS4_THINKING_FAMILIES, ids=lambda f: f.name)
+def test_a_ds4_family_starts_off_and_sends_only_values_ds4_accepts(
+    family: Ds4ThinkingFamily,
+) -> None:
+    assert family.tiers[0] == DS4_THINKING_OFF_TIER
+    assert family.wire_value(DS4_THINKING_OFF_TIER) == "none"
+    values = [family.wire_value(tier) for tier in family.tiers]
+    assert set(values) <= _DS4_ACCEPTED_EFFORTS, family.name
+    assert len(set(values)) == len(values), "two tiers that send the same value are one tier"
+
+
+def test_deepseek_on_dwarfstar_keeps_its_tiers_wire_values_and_default() -> None:
+    """The table refactor must not change what DeepSeek V4.1 sends."""
+    family = ds4_thinking_family("ds4_reasoning_effort")
+    assert family is not None
+    assert family.tiers == ("off", "low", "high", "max")
+    assert [family.wire_value(t) for t in family.tiers] == ["none", "low", "high", "max"]
+    assert family.default_tier == "high"
+
+
+def test_qwen38_on_dwarfstar_offers_the_levels_ds4_renders_differently() -> None:
+    """ds4 renders high, xhigh and max the same for Qwen3.8, and medium as no effort line."""
+    family = ds4_thinking_family("ds4_qwen38_reasoning_effort")
+    assert family is not None
+    assert family.tiers == ("off", "low", "medium", "xhigh")
+    assert [family.wire_value(t) for t in family.tiers] == ["none", "low", "medium", "xhigh"]
+    assert family.default_tier == "xhigh"
+
+
+@pytest.mark.parametrize(
+    ("tiers", "default", "wire_values"),
+    [
+        (("off", "off"), "off", ("none", "none")),
+        (("off", "low"), "off", ("none",)),
+        (("off", "low"), "high", ("none", "low")),
+    ],
+    ids=["repeated-tier", "missing-wire-value", "default-not-a-tier"],
+)
+def test_an_inconsistent_ds4_row_is_refused(
+    tiers: tuple[str, ...], default: str, wire_values: tuple[str, ...]
+) -> None:
+    with pytest.raises(ValueError):
+        Ds4ThinkingFamily(
+            name="fake",
+            members=frozenset({"Fake-1B"}),
+            tiers=tiers,
+            default_tier=default,
+            wire_values=wire_values,
+        )

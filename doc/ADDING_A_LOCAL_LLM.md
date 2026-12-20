@@ -23,6 +23,16 @@
 > (DS4_BACKEND.md §3b). unsloth's llama.cpp-layout quants don't run on
 > DwarfStar as published (§3a), and the converter that rebuilt them was
 > removed (D18).
+>
+> **Update 2026-12-20:** the second DwarfStar family is
+> `catalog/Qwen38-Flash-Next-DwarfStar/`. A DwarfStar family gets its own
+> directory, never shared with llama.cpp entries of the same model (the
+> directory decides the thinking family and the MTP heads), its own
+> `ds4-context-<family>` knob in `_knobs_ds4.py` (every context knob owns
+> `--ctx`, so an entry lists one), its own row in `DS4_THINKING_FAMILIES`
+> (`_thinking.py`) plus its kodo-vsix tier labels, and an `_eras.py` date.
+> When its GGUF has an MTP layer (`nextn_predict_layers` > 0) the entry lists
+> `ds4-mtp` and sets `"mtp_supported": true` (DS4_BACKEND.md D23–D26).
 
 A working guide to adding a new local model family to kodo's shipped catalog,
 or more quants to an existing family. It holds the rules and traps that came

@@ -20,6 +20,8 @@ import pytest
 
 from kodo.llms.local_registry import (
     BUILTIN_CATALOG_DIR,
+    DS4_MTP_KNOB,
+    ENGINE_LLAMACPP,
     MTP_DRAFT_MODEL_FLAG,
     MTP_SIDECARS_FILENAME,
     LlamaKnob,
@@ -68,9 +70,14 @@ def _family(kodo_dir: Path, base_llm: str) -> list[LocalLLMEntry]:
 
 
 def _family_without_shipped_heads(kodo_dir: Path, *, built_in_mtp: bool) -> str:
-    """A shipped family with no heads whose entries all have — or all lack — built-in MTP."""
+    """A llama.cpp family with no heads whose entries all have — or all lack — built-in MTP.
+
+    Heads are llama.cpp draft models, so DwarfStar families never qualify.
+    """
     by_family: dict[str, set[bool]] = {}
     for entry in get_local_registry(kodo_dir).values():
+        if entry.engine != ENGINE_LLAMACPP:
+            continue
         if entry.base_llm and entry.base_llm not in _SHIPPED_HEAD_FAMILIES:
             by_family.setdefault(entry.base_llm, set()).add(entry.mtp_supported)
     family = next(
@@ -134,7 +141,7 @@ def test_mtp_supported_always_matches_a_built_in_option(kodo_dir: Path) -> None:
     """Every served entry, headed family or not: the flag and the UI never disagree."""
     for entry in get_local_registry(kodo_dir).values():
         picker = _picker(entry)
-        offers_built_in = any(k.id == _CHECKBOX_ID for k in entry.knobs) or (
+        offers_built_in = any(k.id in (_CHECKBOX_ID, DS4_MTP_KNOB.id) for k in entry.knobs) or (
             picker is not None and picker.option("builtin") is not None
         )
         assert entry.mtp_supported == offers_built_in, entry.name

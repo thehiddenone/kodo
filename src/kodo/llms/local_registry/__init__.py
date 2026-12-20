@@ -137,7 +137,7 @@ from ._knobs import (
     validate_knobs,
 )
 from ._knobs_context import make_yarn_context_knob
-from ._knobs_ds4 import DS4_BASE_ARGS, DS4_KNOBS
+from ._knobs_ds4 import DS4_BASE_ARGS, DS4_KNOBS, DS4_MTP_KNOB
 from ._knobs_mtp import MTP_DRAFT_MODEL_FLAG, MTP_SPEC_DECODE_KNOB, mtp_head_knob_id
 from ._knobs_shared import BASE_LLAMA_ARGS, SHARED_KNOBS
 from ._knobs_table import KNOBS_BY_ID, context_knob_architectures
@@ -168,7 +168,9 @@ from ._profiles import (
 )
 from ._reserved import RESERVED_LLAMA_ARGS, strip_reserved_llama_args
 from ._thinking import (
+    DS4_QWEN38_REASONING_EFFORT_FAMILY,
     DS4_REASONING_EFFORT_FAMILY,
+    DS4_THINKING_FAMILIES,
     DS4_THINKING_OFF_TIER,
     GPT_OSS_REASONING_EFFORT_FAMILY,
     INKLING_REASONING_EFFORT_FAMILY,
@@ -181,6 +183,8 @@ from ._thinking import (
     REASONING_BUDGET_MESSAGE,
     RESERVED_REASONING_CAP_ARGS,
     UNLIMITED_THINKING_TIER,
+    Ds4ThinkingFamily,
+    ds4_thinking_family,
     local_thinking_default_tier,
     local_thinking_family,
     local_thinking_tiers,
@@ -191,7 +195,10 @@ __all__ = [
     "BASE_LLAMA_ARGS",
     "DS4_BASE_ARGS",
     "DS4_KNOBS",
+    "DS4_MTP_KNOB",
+    "DS4_QWEN38_REASONING_EFFORT_FAMILY",
     "DS4_REASONING_EFFORT_FAMILY",
+    "DS4_THINKING_FAMILIES",
     "DS4_THINKING_OFF_TIER",
     "ENGINE_DS4",
     "ENGINE_LLAMACPP",
@@ -220,6 +227,7 @@ __all__ = [
     "SHARED_KNOBS",
     "SUPERSEDED_FAMILIES",
     "UNLIMITED_THINKING_TIER",
+    "Ds4ThinkingFamily",
     "KnobKind",
     "KnobOption",
     "LlamaKnob",
@@ -234,6 +242,7 @@ __all__ = [
     "clear_llama_server_override_path",
     "context_knob_architectures",
     "delete_user_catalog_entry",
+    "ds4_thinking_family",
     "entry_to_catalog_json",
     "get_active_profile",
     "get_knob_selections",

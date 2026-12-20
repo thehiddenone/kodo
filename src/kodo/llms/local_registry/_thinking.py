@@ -1,13 +1,24 @@
 """Thinking-tier families: base_llm -> which reasoning-tiering mechanism (if
 any) that model's GGUF supports. See doc/LLM_REGISTRY.md and
 doc/LOCAL_INFERENCE.md for the llama.cpp mechanism each one rides on.
+
+The DwarfStar (``ds4``) families all ride one mechanism, the request's
+top-level ``reasoning_effort``, but each model renders the levels differently,
+so each has its own tiers. They are rows of :data:`DS4_THINKING_FAMILIES`
+(:class:`Ds4ThinkingFamily`) rather than code branches: adding a DwarfStar
+model's family is one row (doc/DS4_BACKEND.md §6).
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 __all__ = [
+    "DS4_QWEN38_REASONING_EFFORT_FAMILY",
     "DS4_REASONING_EFFORT_FAMILY",
+    "DS4_THINKING_FAMILIES",
     "DS4_THINKING_OFF_TIER",
+    "Ds4ThinkingFamily",
     "GPT_OSS_REASONING_EFFORT_FAMILY",
     "INKLING_REASONING_EFFORT_FAMILY",
     "MUSE_GLIMMER_REASONING_STRENGTH_FAMILY",
@@ -19,6 +30,7 @@ __all__ = [
     "REASONING_BUDGET_MESSAGE",
     "UNLIMITED_THINKING_TIER",
     "RESERVED_REASONING_CAP_ARGS",
+    "ds4_thinking_family",
     "local_thinking_default_tier",
     "local_thinking_family",
     "local_thinking_tiers",
@@ -116,8 +128,8 @@ INKLING_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Inkling-2-Mini"})
 #: default is ``high``.
 MUSE_GLIMMER_REASONING_STRENGTH_FAMILY: frozenset[str] = frozenset({"MuseGlimmer-30B"})
 
-#: base_llm values served by DwarfStar's ``ds4-server`` (doc/DS4_BACKEND.md),
-#: which take the reasoning level as the request's own top-level
+#: base_llm values of DeepSeek V4.1 served by DwarfStar's ``ds4-server``
+#: (doc/DS4_BACKEND.md), which take the reasoning level as the request's own top-level
 #: ``reasoning_effort`` field — not ``chat_template_kwargs``: ds4 renders its
 #: prompts itself, with no Jinja template. DeepSeek V4.1 thinks with a
 #: "Reasoning Effort: N (range 1-100)" system line; ds4-server maps ``low`` to
@@ -129,6 +141,19 @@ MUSE_GLIMMER_REASONING_STRENGTH_FAMILY: frozenset[str] = frozenset({"MuseGlimmer
 #: omission. Sends no ``max_tokens``: DeepSeek asks for at least 256K of output
 #: room, and ds4-server bounds a request by its context anyway.
 DS4_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"DeepSeek-V4.1-Flash-1214"})
+
+#: base_llm values of Qwen3.8-Flash-Next served by DwarfStar. The same wire as
+#: :data:`DS4_REASONING_EFFORT_FAMILY` (top-level ``reasoning_effort``, no
+#: ``max_tokens``), but Qwen3.8's own three-level ladder: ds4 renders ``low``
+#: as "Reasoning effort is set to low…", ``medium`` as no effort line (the
+#: model's medium), ``high``/``xhigh``/``max`` all as "…set to xhigh…", and
+#: ``none`` as an empty think block. So kodo offers ``off``, ``low``,
+#: ``medium`` and ``xhigh`` (the model's default) and nothing that would only
+#: repeat another tier. Not :data:`QWEN4EXP_REASONING_EFFORT_FAMILY` (the
+#: llama.cpp Qwen3.8 family): that one rides ``chat_template_kwargs``, caps
+#: ``max_tokens`` and has no ``off``. Not ``qwen4_reasoning_effort``: its
+#: ``off`` is a value ds4-server rejects with HTTP 400.
+DS4_QWEN38_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Qwen38-Flash-Next-DwarfStar"})
 
 #: The Qwen family's top tier, and the only one with no budget at all: it sends
 #: ``thinking_budget_tokens: -1`` and no ``max_tokens``, so llama-server
@@ -154,9 +179,89 @@ _QWEN4_TIERS: tuple[str, ...] = (QWEN4_THINKING_OFF_TIER, "low", "high", "xhigh"
 _MUSE_GLIMMER_TIERS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
 _INKLING_TIERS: tuple[str, ...] = ("low", "medium", "high", "max")
 
-#: The :data:`DS4_REASONING_EFFORT_FAMILY` tier that disables thinking.
+#: The tier that disables thinking in every DwarfStar family; it goes on the
+#: wire as ``"none"``.
 DS4_THINKING_OFF_TIER = "off"
-_DS4_TIERS: tuple[str, ...] = (DS4_THINKING_OFF_TIER, "low", "high", "max")
+
+
+@dataclass(frozen=True)
+class Ds4ThinkingFamily:
+    """One DwarfStar thinking family: its members, tiers, default and wire values.
+
+    ds4-server renders its prompts itself (no Jinja template) and reads the
+    level from the request's top-level ``reasoning_effort``. Its parser
+    accepts ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh`` and
+    ``max``, plus the integer strings ``"0"`` to ``"100"``
+    (``ds4_think_mode_parse_level``), for every model, and answers anything
+    else with HTTP 400. Each model renders the names its own way, so a
+    family's tiers are the levels that render differently for its model.
+
+    Attributes:
+        name: The family id served in ``thinking_families`` (kodo-vsix keys
+            its tier names and descriptions by it).
+        members: The catalog ``base_llm`` slugs in the family.
+        tiers: Tier slugs, lowest intensity first.
+        default_tier: The tier a session starts at: the model's own default.
+        wire_values: The ``reasoning_effort`` value each tier sends, in the
+            order of *tiers*.
+
+    Raises:
+        ValueError: If the tiers repeat, *wire_values* doesn't match them one
+            to one, or *default_tier* isn't one of them.
+    """
+
+    name: str
+    members: frozenset[str]
+    tiers: tuple[str, ...]
+    default_tier: str
+    wire_values: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        """Refuse a row whose tiers, wire values and default don't fit together."""
+        if len(set(self.tiers)) != len(self.tiers):
+            raise ValueError(f"{self.name}: repeated tiers {self.tiers}")
+        if len(self.wire_values) != len(self.tiers):
+            raise ValueError(f"{self.name}: one wire value per tier, got {self.wire_values}")
+        if self.default_tier not in self.tiers:
+            raise ValueError(f"{self.name}: default {self.default_tier!r} is not a tier")
+
+    def wire_value(self, tier: str) -> str:
+        """The ``reasoning_effort`` value *tier* sends.
+
+        Args:
+            tier (str): One of :attr:`tiers`.
+
+        Returns:
+            str: What ds4-server receives.
+
+        Raises:
+            ValueError: If *tier* is not one of :attr:`tiers`.
+        """
+        return self.wire_values[self.tiers.index(tier)]
+
+
+#: Every DwarfStar thinking family. A family is one row; a base_llm belongs to
+#: at most one row (and to no other thinking family).
+DS4_THINKING_FAMILIES: tuple[Ds4ThinkingFamily, ...] = (
+    # DeepSeek V4.1: low 50, high 75 (default), max 100 (needs --ctx >= 393216).
+    Ds4ThinkingFamily(
+        name="ds4_reasoning_effort",
+        members=DS4_REASONING_EFFORT_FAMILY,
+        tiers=(DS4_THINKING_OFF_TIER, "low", "high", "max"),
+        default_tier="high",
+        wire_values=("none", "low", "high", "max"),
+    ),
+    # Qwen3.8-Flash-Next: low, medium, xhigh (the model's default).
+    Ds4ThinkingFamily(
+        name="ds4_qwen38_reasoning_effort",
+        members=DS4_QWEN38_REASONING_EFFORT_FAMILY,
+        tiers=(DS4_THINKING_OFF_TIER, "low", "medium", "xhigh"),
+        default_tier="xhigh",
+        wire_values=("none", "low", "medium", "xhigh"),
+    ),
+)
+
+_DS4_FAMILIES_BY_NAME: dict[str, Ds4ThinkingFamily] = {f.name: f for f in DS4_THINKING_FAMILIES}
 
 #: Per-base_llm token budget for each finite Qwen-family tier — every tier but
 #: :data:`UNLIMITED_THINKING_TIER`, which has no budget and is deliberately
@@ -339,8 +444,6 @@ _MUSE_GLIMMER_DEFAULT_TIER = "high"
 #: Inkling 2 Mini's chat template defaults ``reasoning_effort`` to 0.9 (its
 #: ``high``) when the field is absent, so kodo starts where the model does.
 _INKLING_DEFAULT_TIER = "high"
-#: DeepSeek V4.1 thinks at 75 (ds4's ``high``) when no effort is given.
-_DS4_DEFAULT_TIER = "high"
 
 #: Injected before the end-of-thinking tag whenever a finite Qwen-family
 #: budget is exhausted (``--reasoning-budget-message``).
@@ -363,6 +466,19 @@ RESERVED_REASONING_CAP_ARGS: tuple[str, ...] = (
 )
 
 
+def ds4_thinking_family(family: str | None) -> Ds4ThinkingFamily | None:
+    """The DwarfStar family row named *family*, if it is one.
+
+    Args:
+        family (str | None): A family id, as :func:`local_thinking_family`
+            returns it.
+
+    Returns:
+        Ds4ThinkingFamily | None: The row, or ``None`` for any other family.
+    """
+    return _DS4_FAMILIES_BY_NAME.get(family) if family is not None else None
+
+
 def local_thinking_family(base_llm: str) -> str | None:
     """Which reasoning-tiering mechanism *base_llm* uses, if any.
 
@@ -373,9 +489,10 @@ def local_thinking_family(base_llm: str) -> str | None:
         str | None: ``"qwen_reasoning_budget"``,
         ``"gpt_oss_reasoning_effort"``, ``"qwen4exp_reasoning_effort"``,
         ``"qwen4_reasoning_effort"``, ``"inkling_reasoning_effort"``,
-        ``"muse_glimmer_reasoning_strength"``, ``"ds4_reasoning_effort"``, or
-        ``None`` (includes every ``custom_*`` entry, whose ``base_llm`` is
-        always ``""``).
+        ``"muse_glimmer_reasoning_strength"``, the name of a
+        :data:`DS4_THINKING_FAMILIES` row (``"ds4_reasoning_effort"``,
+        ``"ds4_qwen38_reasoning_effort"``…), or ``None`` (includes every
+        ``custom_*`` entry, whose ``base_llm`` is always ``""``).
     """
     if base_llm in QWEN_REASONING_BUDGET_FAMILY:
         return "qwen_reasoning_budget"
@@ -389,8 +506,9 @@ def local_thinking_family(base_llm: str) -> str | None:
         return "inkling_reasoning_effort"
     if base_llm in MUSE_GLIMMER_REASONING_STRENGTH_FAMILY:
         return "muse_glimmer_reasoning_strength"
-    if base_llm in DS4_REASONING_EFFORT_FAMILY:
-        return "ds4_reasoning_effort"
+    for ds4_family in DS4_THINKING_FAMILIES:
+        if base_llm in ds4_family.members:
+            return ds4_family.name
     return None
 
 
@@ -416,8 +534,9 @@ def local_thinking_tiers(base_llm: str) -> tuple[str, ...]:
         return _INKLING_TIERS
     if family == "muse_glimmer_reasoning_strength":
         return _MUSE_GLIMMER_TIERS
-    if family == "ds4_reasoning_effort":
-        return _DS4_TIERS
+    ds4_family = ds4_thinking_family(family)
+    if ds4_family is not None:
+        return ds4_family.tiers
     return ()
 
 
@@ -430,7 +549,8 @@ def local_thinking_default_tier(base_llm: str) -> str:
     Returns:
         str: ``"high"`` for the Qwen reasoning-budget family, ``"medium"``
         for GPT-OSS, ``"xhigh"`` for Qwen3.8-Flash-Next, ``"high"`` for
-        Qwen4-35B-A3B, Inkling 2 Mini, Muse Glimmer and DeepSeek V4.1 (ds4), or ``""`` if *base_llm*
+        Qwen4-35B-A3B, Inkling 2 Mini and Muse Glimmer, a DwarfStar family's
+        own :attr:`Ds4ThinkingFamily.default_tier`, or ``""`` if *base_llm*
         has no thinking family.
     """
     family = local_thinking_family(base_llm)
@@ -444,8 +564,9 @@ def local_thinking_default_tier(base_llm: str) -> str:
         return _INKLING_DEFAULT_TIER
     if family == "muse_glimmer_reasoning_strength":
         return _MUSE_GLIMMER_DEFAULT_TIER
-    if family == "ds4_reasoning_effort":
-        return _DS4_DEFAULT_TIER
+    ds4_family = ds4_thinking_family(family)
+    if ds4_family is not None:
+        return ds4_family.default_tier
     if family == "qwen_reasoning_budget":
         return _QWEN_DEFAULT_TIER
     return ""
