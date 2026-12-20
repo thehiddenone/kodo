@@ -697,18 +697,20 @@ MSG_LLAMA_STOP = "llama.stop"
 # from the "Kōdo Settings" panel's DwarfStar section. DwarfStar has no
 # releases: kodo builds pinned commits, one per DwarfStar branch a shipped
 # model needs (``kodo.llms.ds4.DS4_BUILDS``: the main build, and the ergo
-# build only Amazon Ergo needs, D33), from tarballs whose SHA-256s are pinned
-# too, so a commit is the version.
+# build only Amazon Ergo runs on, D33), from tarballs whose SHA-256s are
+# pinned too, so a commit is the version. Installing DwarfStar always installs
+# every pinned build (D43).
 #   ds4.status    {} → ds4.status.ack {installed_commit, pinned_commit,
 #                  up_to_date, problem, builds, all_up_to_date} — the first
 #                  three are the main build's (``installed_commit`` null when
 #                  not built); ``problem`` is "" or why this machine can't
 #                  build it (not an Apple Silicon Mac, no Command Line Tools);
 #                  ``builds`` is one {branch, pinned_commit, installed_commit,
-#                  up_to_date, needed_by} row per pinned build, main first;
-#                  ``all_up_to_date`` covers every wanted build (the main one,
-#                  and any an installed model needs or that is on disk).
-#   ds4.install   {} — bring every wanted build up to its pin, main first, and
+#                  up_to_date, needed_by} row per pinned build, main first
+#                  (``needed_by``, the installed models that run on it, is
+#                  informational); ``all_up_to_date`` is true when every
+#                  pinned build is installed at its pin.
+#   ds4.install   {} — bring every pinned build up to its pin, main first, and
 #                  stream EVT_DS4_INSTALL_PROGRESS on the requesting
 #                  connection across all of them, ending in exactly one
 #                  terminal frame (``percent`` 100 or -1) like
@@ -721,8 +723,8 @@ MSG_LLAMA_STOP = "llama.stop"
 #                  first); models built for DwarfStar stay installed. A
 #                  failure is an EVT_ERROR ``ds4_uninstall_failed`` before
 #                  the ack.
-# ``local_llm.install`` of a DwarfStar model still builds the DwarfStar build
-# it needs when missing, so the panel section is optional.
+# ``local_llm.install`` of a DwarfStar model installs DwarfStar (every pinned
+# build) too when it isn't up to date, so the panel section is optional.
 MSG_DS4_STATUS = "ds4.status"
 MSG_DS4_INSTALL = "ds4.install"
 MSG_DS4_UNINSTALL = "ds4.uninstall"

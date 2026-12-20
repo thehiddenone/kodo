@@ -26,7 +26,7 @@ from huggingface_hub.file_download import HfFileMetadata
 
 from kodo.llms.ds4 import (
     DS4_ALIGNMENT,
-    DS4_COMMIT,
+    DS4_BUILDS,
     ByteSource,
     Ds4ModelSpec,
     Ds4ShardMerger,
@@ -366,18 +366,14 @@ def test_a_shard_that_stays_unreadable_fails_the_plan(cdn: _Cdn, tmp_path: Path)
 
 
 def _install_fake_ds4(kodo_dir: Path) -> None:
-    source = kodo_dir / "ds4" / DS4_COMMIT[:12]
-    source.mkdir(parents=True)
-    (source / "ds4-server").write_text("#!/bin/sh\n")
-    (kodo_dir / "ds4" / "ds4-meta.json").write_text(
-        json.dumps(
-            {
-                "commit": DS4_COMMIT,
-                "source_dir": str(source),
-                "executable": str(source / "ds4-server"),
-            }
+    """DwarfStar installed: every pinned build recorded at its pin (D43)."""
+    for build in DS4_BUILDS:
+        source = kodo_dir / "ds4" / build.short_commit
+        source.mkdir(parents=True)
+        (source / "ds4-server").write_text("#!/bin/sh\n")
+        (source / "kodo-ds4-build.json").write_text(
+            json.dumps({"branch": build.branch, "commit": build.commit})
         )
-    )
 
 
 async def test_installing_a_split_model_records_one_merged_file(cdn: _Cdn, tmp_path: Path) -> None:

@@ -412,7 +412,7 @@ by DwarfStar's `ds4-server` (doc/DS4_BACKEND.md). A `ds4` entry's
 `llamacpp_version` is always `0`, its `knobs` are DwarfStar's own, and its
 `default_profile_args` are `ds4-server` flags. Its `mtp_supported` is true
 when it offers DwarfStar's own `ds4-mtp` knob (since 2026-12-20). `local_llm.install`
-on it builds the DwarfStar build its model needs if missing (§7.6p) and downloads the pinned ready-made DwarfStar
+on it installs DwarfStar (every pinned build, D43) if it isn't up to date (§7.6p) and downloads the pinned ready-made DwarfStar
 GGUF (a split one merged into one file while it downloads), recorded in
 `manager-state.json` like a download (one file), so progress,
 `local_llm.pause` and `local_llm.resume` look the same to the extension.
@@ -3325,7 +3325,9 @@ model needs (`kodo.llms.ds4.DS4_BUILDS`): the **main** build
 (`DS4_MAIN_BUILD`, `DS4_COMMIT`), which every model runs on unless its spec
 names another, and the **ergo** build (`DS4_ERGO_BUILD`, DwarfStar's `ergo`
 branch), which only Amazon Ergo needs. They live side by side under
-`~/.kodo/ds4/<commit[:12]>/`.
+`~/.kodo/ds4/<commit[:12]>/`. Since D43 (2026-12-20) installing DwarfStar
+always installs **every** pinned build, whatever models are installed:
+DwarfStar is up to date only when all of them are at their pins.
 
 ```json
 { "type": "ds4.status" }
@@ -3355,11 +3357,12 @@ branch), which only Amazon Ergo needs. They live side by side under
   Silicon Mac, no Xcode Command Line Tools); the panel then disables Install.
   `builds` (since 2026-12-20) has one row per pinned build, main first, with
   the same three fields per build plus `branch` and `needed_by`: the
-  installed catalog entries that launch on it. A build is *wanted* when it is
-  the main build, an installed model needs it, or it is on disk;
-  `all_up_to_date` is true when every wanted build is at its pin, which is
-  what the panel's Install/Update button should follow.
-- `ds4.install`: brings every wanted build that isn't at its pin up to it,
+  installed catalog entries that launch on it (informational since D43).
+  `all_up_to_date` is true when every pinned build is at its pin (since
+  D43; before, only the main build, builds installed models needed, and
+  builds on disk counted), which is what the panel's Install/Update button
+  follows.
+- `ds4.install`: brings every pinned build that isn't at its pin up to it,
   main first, in one `ds4.install.progress` (§5.12) stream on the requesting
   connection whose percentages span all of them (each build: download
   measured against its pinned tarball size, checksum check, unpack,
@@ -3375,10 +3378,10 @@ branch), which only Amazon Ergo needs. They live side by side under
   `EVT_ERROR` with code `ds4_uninstall_failed` first. Models built for
   DwarfStar stay installed; launching one says to install DwarfStar again.
 
-`local_llm.install` of a DwarfStar model builds the DwarfStar build that
-model needs (the main one, or the ergo one for Amazon Ergo) when it is
-missing (the same lock serializes it with `ds4.install`), so the section is
-optional. Launching a model whose build is missing or at an older commit
+`local_llm.install` of a DwarfStar model installs DwarfStar first when it
+isn't up to date, exactly like `ds4.install`: every pinned build, not only
+the one that model runs on (D43; the same lock serializes it with
+`ds4.install`), so the section is optional. Launching a model whose build is missing or at an older commit
 fails with a message naming the build and pointing here.
 
 ### 7.7 ⟪planned⟫ — standalone rules management, credential push

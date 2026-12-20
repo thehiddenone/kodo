@@ -25,7 +25,8 @@
 > which only DwarfStar's `ergo` branch loads. kodo now builds **one pinned
 > DwarfStar commit per branch a shipped model needs**, side by side under
 > `~/.kodo/ds4/<commit[:12]>/` (D33, §4); every other family stays on the
-> main build (D39–D41).
+> main build (D39–D41). Since D43, installing DwarfStar always installs both
+> builds.
 > Related:
 > [LLM_REGISTRY.md](LLM_REGISTRY.md) §4 (catalog entries, knobs),
 > [LOCAL_INFERENCE.md](LOCAL_INFERENCE.md) (the managed local server),
@@ -179,7 +180,8 @@ make your own decisions, document them":
   `engine` field, now typed in kodo-vsix.
 - **D16: installing a DwarfStar model still installs DwarfStar.** Kept as it
   was. `install_ds4_model` calls the same `install_ds4` as the panel, under
-  one process-wide lock, so the two never build at once.
+  one process-wide lock, so the two never build at once. (Since D43 both
+  call `install_ds4_builds`: every pinned build.)
 - *(Superseded 2026-12-20 by D18.)* **D17: the existing UD-Q4_K_XL build was deleted to test UD-Q2_K_XL end to
   end.** The machine had 348 GB free and Q2 needs 366 GB. The maintainer
   allowed deleting existing DeepSeek quants if needed.
@@ -475,7 +477,8 @@ calls:
   - **Install and launch.** `install_ds4(kodo_dir, progress, build)` and
     `ensure_ds4_installed` take the build (default main);
     `install_ds4_model` builds the spec's build, and only that one (an Ergo
-    user doesn't need the main build). `_resolve_ds4_launch` launches the
+    user doesn't need the main build). *Superseded by D43: every install
+    builds every pinned build.* `_resolve_ds4_launch` launches the
     entry's build (`ds4-server` and `--chdir` from its directory) and refuses
     a missing or out-of-date one with a message naming the entry, the build and
     Kōdo Settings → Local Inference → DwarfStar. The main build's two messages
@@ -489,7 +492,9 @@ calls:
     an installed model needs or that is on disk. Settings → DwarfStar
     **Install/Update** brings every wanted build up to its pin in one progress
     run (main first); **Uninstall** removes every build. The panel lists each
-    extra build that is wanted, with the models that need it.
+    extra build that is wanted, with the models that need it. *Superseded by
+    D43: every pinned build is wanted, and the panel lists every build as
+    `DwarfStar-<branch>: <commit>`.*
   - Rejected: one pin moved to `ergo` (the other families lose DwarfStar's
     newer work); a `ds4_commit` field in the catalog JSON (the spec already
     pins the file, and a user catalog can't add a DwarfStar commit kodo hasn't
@@ -547,6 +552,41 @@ calls:
   resolves. GLM-5.3-Flash keeps its threshold note: the same function does
   not exempt GLM, so there `max` really runs as `high` below 393,216 tokens
   (D35).
+
+- **D43: installing DwarfStar installs every pinned build** (the
+  maintainer's decision, 2026-12-20). Until now a build was *wanted* only
+  when it was the main one, an installed model ran on it, or it was already
+  on disk, so the ergo build appeared and disappeared with Amazon Ergo and a
+  model install built only its own build. Now DwarfStar is one thing to the
+  user: the main and ergo commits are both hardcoded (`DS4_BUILDS`, each with
+  its tarball SHA-256 and size, re-downloaded and re-checked 2026-12-20:
+  `b16525aa…1889` / 16,721,471 bytes and `fd56d16f…4b46` / 18,710,033
+  bytes), and every install brings **both** up to their pins.
+  - `kodo.llms.ds4.install_ds4_builds(kodo_dir, progress, builds=DS4_BUILDS)`
+    is "install DwarfStar": each build not at its pin is downloaded,
+    refused unless its SHA-256 is the pinned one, unpacked and built, in
+    order, as one progress run (only the last build's 100 ends it; nothing
+    to do → a single 100). The builds of the set are never pruned by one
+    another's install (`_prune` keeps the whole set, which only matters for
+    tests' unpinned builds). A checksum failure stops the run; builds already
+    finished stay. `ensure_ds4_installed(kodo_dir, progress)` runs it off the
+    event loop and lost its `build` argument; `install_ds4_model` calls it, so
+    installing any DwarfStar model installs both builds first.
+  - Server: `ds4.install` calls `install_ds4_builds`; `all_up_to_date` is
+    every pinned build at its pin. `needed_by` stays on the wire, only
+    informational (a kodo-vsix from before D43 still shows it). An install
+    from before D43 with only the main build reports `all_up_to_date: false`,
+    so the panel offers Update, which adds the ergo build.
+  - Build labels in progress messages follow the panel's notation,
+    `DwarfStar-main dd23541a2df7`, `DwarfStar-ergo c980180a044d`.
+  - Panel (kodo-vsix `DwarfStarSection.tsx`): one line per build,
+    `DwarfStar-main: <commit>` then `DwarfStar-ergo: <commit>` (12 characters,
+    linked to the commit; "not installed yet" when missing), then
+    "DwarfStar is up to date." when every build is at its pin, or "Please
+    update DwarfStar to the recommended revision." when a build is missing
+    or at another commit.
+  - Cost: an ergo build (~19 MB download, ~15 s `make`) for users who never
+    run Ergo. Rejected: keeping "wanted" builds (the user's call).
 
 ## 3. The model files: antirez's ready-made GGUFs
 
@@ -705,11 +745,11 @@ ignored and the merge restarts.
 `kodo.llms.ds4.install_ds4_model` with the entry's `Ds4ModelSpec`
 (`ds4_model_for(repo_id, filename)`):
 
-1. `ensure_ds4_installed(kodo_dir, progress, spec.build)` (`install_ds4` off
-   the event loop, the same call the settings panel's `ds4.install` makes
-   for each wanted build): if the spec's build (D33; `DS4_MAIN_BUILD` for
-   every model but Ergo, `DS4_ERGO_BUILD` for Ergo) isn't recorded at its
-   pinned commit, download
+1. `ensure_ds4_installed(kodo_dir, progress)` (`install_ds4_builds` off
+   the event loop, the same call the settings panel's `ds4.install` makes):
+   for every pinned build (D43: `DS4_MAIN_BUILD`, which every model but Ergo
+   runs on, and `DS4_ERGO_BUILD`, which Ergo runs on, D33) that isn't
+   recorded at its pinned commit, download
    `https://github.com/antirez/ds4/archive/<commit>.tar.gz`, refuse it unless
    its SHA-256 is the build's pinned one (D12), unpack it to
    `~/.kodo/ds4/<commit[:12]>/`, run `make -j<cpus> ds4-server` and write the
@@ -982,8 +1022,9 @@ cache. That is why the default became **128K**, not the 64K first written: on
 - **CUDA/ROCm DwarfStar builds** and Linux are not supported (D6).
 - **The startup purge** deletes a retired ds4 entry's built file like any
   download, but a stray `~/.kodo/ds4/` build stays until the next build
-  deletes every build kodo no longer pins (D33). An extra build stays when
-  the last model that needs it is uninstalled; Uninstall DwarfStar removes it.
+  deletes every build kodo no longer pins (D33). Every pinned build stays
+  installed whatever models are installed (D43); Uninstall DwarfStar removes
+  them all.
 - **Neither DeepSeek antirez download has been run end to end through kodo
   yet** (366 GB and 502 GB); nor have the two Qwen3.8 ones (147 GB and
   177 GB), the two GLM-5.3-Flash ones (97 GB and 191 GB) or the three

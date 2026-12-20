@@ -13,7 +13,10 @@ The commits are pinned (:mod:`._build`) because DwarfStar changes fast and its
 GGUF layout checks are strict: the model files kodo ships were checked against
 their build's loader (doc/DS4_BACKEND.md §3). Most models run on the ``main``
 build; a model only another DwarfStar branch loads (Amazon Ergo) names its own
-build in its spec, and the builds live side by side (D33).
+build in its spec, and the builds live side by side (D33). Installing DwarfStar
+— from the settings panel or because a model needs it — always installs every
+pinned build (:func:`install_ds4_builds`, D43), so "DwarfStar" is one thing to
+the user: installed means every pinned commit is built.
 
 On disk, each build directory holds its own record (``kodo-ds4-build.json``:
 branch and commit) once ``make`` has succeeded, so a half-built directory is
@@ -55,6 +58,7 @@ __all__ = [
     "find_ds4_install",
     "find_ds4_installs",
     "install_ds4",
+    "install_ds4_builds",
     "uninstall_ds4",
 ]
 
@@ -257,15 +261,15 @@ def _write_records(root: Path, install: Ds4Install) -> None:
         )
 
 
-def _prune(root: Path, keep: Ds4Build) -> None:
+def _prune(root: Path, keep: frozenset[Ds4Build]) -> None:
     """Delete every build directory whose commit kodo no longer pins.
 
-    Pinned builds (:data:`DS4_BUILDS`) and *keep* survive. A pre-D33
+    Pinned builds (:data:`DS4_BUILDS`) and those in *keep* survive. A pre-D33
     ``ds4-meta.json`` that records a deleted build is deleted with it.
     Called with the build lock held, so no other build's temporary
     directory is in use.
     """
-    pinned = {b.short_commit for b in DS4_BUILDS} | {keep.short_commit}
+    pinned = {b.short_commit for b in DS4_BUILDS} | {b.short_commit for b in keep}
     for child in root.iterdir():
         if child.is_dir() and child.name not in pinned:
             shutil.rmtree(child, ignore_errors=True)
@@ -275,7 +279,9 @@ def _prune(root: Path, keep: Ds4Build) -> None:
         legacy_file.unlink(missing_ok=True)
 
 
-def _build_sync(kodo_dir: Path, build: Ds4Build, progress: ProgressFn) -> Ds4Install:
+def _build_sync(
+    kodo_dir: Path, build: Ds4Build, progress: ProgressFn, keep: frozenset[Ds4Build]
+) -> Ds4Install:
     problem = ds4_install_problem()
     if problem:
         raise RuntimeError(problem)
@@ -305,7 +311,7 @@ def _build_sync(kodo_dir: Path, build: Ds4Build, progress: ProgressFn) -> Ds4Ins
     )
     progress(98, "Recording the install")
     _write_records(root, install)
-    _prune(root, build)
+    _prune(root, keep | {build})
     return install
 
 
@@ -340,28 +346,92 @@ def install_ds4(
         OSError: If the files can't be written.
     """
     report = progress if progress is not None else (lambda _pct, msg: _log.info("%s", msg))
+    return _install_one(kodo_dir, build, report, frozenset({build}))
+
+
+def _install_one(
+    kodo_dir: Path, build: Ds4Build, report: ProgressFn, keep: frozenset[Ds4Build]
+) -> Ds4Install:
+    """:func:`install_ds4`, also keeping the builds in *keep* when pruning."""
     with _build_lock:
         install = find_ds4_install(kodo_dir, build)
         if install is None or install.commit != build.commit:
-            install = _build_sync(kodo_dir, build, report)
+            install = _build_sync(kodo_dir, build, report, keep)
         report(100, f"{build.label} is installed")
         return install
 
 
+def install_ds4_builds(
+    kodo_dir: Path,
+    progress: ProgressFn | None = None,
+    builds: tuple[Ds4Build, ...] = DS4_BUILDS,
+) -> tuple[Ds4Install, ...]:
+    """Bring every pinned DwarfStar build up to its pin (D43): what "install DwarfStar" means.
+
+    Builds each of *builds* that isn't installed at its pinned commit, in
+    order, as :func:`install_ds4` does (each tarball checked against its
+    pinned SHA-256); none of *builds* is pruned by another's install. The
+    reports form one run whose percentages span every build that needs
+    work, so only the last one's ``100`` ends it; with nothing to do there
+    is a single ``100``.
+
+    Args:
+        kodo_dir (Path): User-level ``~/.kodo`` directory.
+        progress (ProgressFn | None): ``(percent, message)`` reports; the
+            last one is ``100``.
+        builds (tuple[Ds4Build, ...]): The builds (default: every pinned one,
+            :data:`DS4_BUILDS`).
+
+    Returns:
+        tuple[Ds4Install, ...]: One install per build, in *builds*' order.
+
+    Raises:
+        RuntimeError: If this machine can't build DwarfStar, a tarball fails
+            its checksum, or a download or build failed. Builds finished
+            before the failure stay installed.
+        OSError: If the files can't be written.
+    """
+    report = progress if progress is not None else (lambda _pct, msg: _log.info("%s", msg))
+    todo = [b for b in builds if not _is_current(kodo_dir, b)]
+    count = len(todo)
+    for index, build in enumerate(todo):
+
+        def scaled(pct: int, msg: str, index: int = index) -> None:
+            if pct >= 100 and index < count - 1:
+                pct = 99  # only the last build's 100 ends the run
+            report((index * 100 + max(0, min(pct, 100))) // count, msg)
+
+        _install_one(kodo_dir, build, scaled, frozenset(builds))
+    installs: list[Ds4Install] = []
+    for build in builds:
+        install = find_ds4_install(kodo_dir, build)
+        if install is None or install.commit != build.commit:
+            raise RuntimeError(f"{build.label} is not installed")  # removed meanwhile
+        installs.append(install)
+    if not todo:
+        names = " and ".join(b.label for b in builds)
+        report(100, f"{names} {'is' if len(builds) == 1 else 'are'} installed")
+    return tuple(installs)
+
+
+def _is_current(kodo_dir: Path, build: Ds4Build) -> bool:
+    install = find_ds4_install(kodo_dir, build)
+    return install is not None and install.commit == build.commit
+
+
 async def ensure_ds4_installed(
-    kodo_dir: Path, progress: ProgressFn | None = None, build: Ds4Build = DS4_MAIN_BUILD
-) -> Ds4Install:
-    """:func:`install_ds4` off the event loop.
+    kodo_dir: Path, progress: ProgressFn | None = None
+) -> tuple[Ds4Install, ...]:
+    """:func:`install_ds4_builds` off the event loop: every pinned build, up to date.
 
     Args:
         kodo_dir (Path): User-level ``~/.kodo`` directory.
         progress (ProgressFn | None): ``(percent, message)`` reports.
-        build (Ds4Build): Which build (default: the main one).
 
     Returns:
-        Ds4Install: The pinned build.
+        tuple[Ds4Install, ...]: One install per pinned build, main first.
     """
-    return await asyncio.to_thread(install_ds4, kodo_dir, progress, build)
+    return await asyncio.to_thread(install_ds4_builds, kodo_dir, progress)
 
 
 def uninstall_ds4(kodo_dir: Path) -> None:

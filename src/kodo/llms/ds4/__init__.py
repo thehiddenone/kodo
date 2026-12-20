@@ -2,12 +2,13 @@
 
 DwarfStar is antirez's native inference engine for a few large models
 (https://github.com/antirez/ds4). kodo builds it from source at pinned
-commits, one per DwarfStar branch a shipped model needs (:class:`Ds4Build`,
-:func:`ensure_ds4_installed`), installs the ready-made DwarfStar GGUFs its
-author publishes (:func:`install_ds4_model`; a split one is merged back into
-one file while it downloads, :class:`Ds4ShardMerger`), and launches
-``ds4-server`` through the same managed-server path as llama-server. Full
-design: doc/DS4_BACKEND.md.
+commits, one per DwarfStar branch a shipped model needs, and always installs
+every pinned build together (:class:`Ds4Build`, :func:`install_ds4_builds`).
+It installs the ready-made DwarfStar GGUFs their author publishes
+(:func:`install_ds4_model`; a split one is merged back into one file while
+it downloads, :class:`Ds4ShardMerger`) and launches ``ds4-server`` through
+the same managed-server path as llama-server. Full design:
+doc/DS4_BACKEND.md.
 """
 
 from ._build import (
@@ -27,6 +28,7 @@ from ._installer import (
     find_ds4_install,
     find_ds4_installs,
     install_ds4,
+    install_ds4_builds,
     uninstall_ds4,
 )
 from ._merge import DS4_ALIGNMENT, Ds4ShardMerger, MergeProgress
@@ -83,6 +85,7 @@ __all__ = [
     "find_ds4_install",
     "find_ds4_installs",
     "install_ds4",
+    "install_ds4_builds",
     "install_ds4_model",
     "open_hf_file",
     "read_gguf_header",

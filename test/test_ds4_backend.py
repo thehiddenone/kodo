@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import io
 import json
 import platform
@@ -57,6 +58,7 @@ from kodo.llms.ds4 import (
     find_ds4_install,
     find_ds4_installs,
     install_ds4,
+    install_ds4_builds,
     install_ds4_model,
     uninstall_ds4,
 )
@@ -457,6 +459,12 @@ def test_a_ds4_build_of_another_commit_does_not_launch(tmp_path: Path) -> None:
     _install_fake_ds4(tmp_path, commit="0" * 40)
     with pytest.raises(RuntimeError, match="kodo needs"):
         resolve_llama_launch(_a_ds4_entry(tmp_path), tmp_path)
+
+
+def _record_every_pinned_build(kodo_dir: Path) -> None:
+    """DwarfStar installed: every pinned build at its pin (D43)."""
+    for build in DS4_BUILDS:
+        _record_build(kodo_dir, build.branch, build.commit)
 
 
 def _record_build(kodo_dir: Path, branch: str, commit: str) -> Path:
@@ -891,6 +899,99 @@ def test_an_extra_build_leaves_the_main_builds_record_alone(
     assert exe.is_file()
 
 
+def _serve_tarballs(monkeypatch: pytest.MonkeyPatch, payloads: dict[str, bytes]) -> list[str]:
+    """Serve each commit's tarball by URL; returns the commits fetched, in order."""
+    fetched: list[str] = []
+
+    def urlopen(request: urllib.request.Request, *_a: object, **_k: object) -> io.BytesIO:
+        commit = request.full_url.rsplit("/", 1)[-1].removesuffix(".tar.gz")
+        fetched.append(commit)
+        return io.BytesIO(payloads[commit])
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return fetched
+
+
+def _two_test_builds() -> tuple[tuple[Ds4Build, ...], dict[str, bytes]]:
+    main, main_payload = _a_test_build("main", "a1" * 20)
+    ergo, ergo_payload = _a_test_build("ergo", "b2" * 20)
+    return (main, ergo), {main.commit: main_payload, ergo.commit: ergo_payload}
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_installing_dwarfstar_builds_every_build_in_one_progress_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both builds are downloaded, checked and built; only the last one's 100 ends the run."""
+    builds, payloads = _two_test_builds()
+    fetched = _serve_tarballs(monkeypatch, payloads)
+    made: list[str] = []
+    _fake_make(monkeypatch, made)
+    reports: list[tuple[int, str]] = []
+    installs = install_ds4_builds(tmp_path, lambda p, m: reports.append((p, m)), builds)
+    assert fetched == [b.commit for b in builds]
+    assert made == ["ds4-server", "ds4-server"]
+    assert [(i.branch, i.commit) for i in installs] == [(b.branch, b.commit) for b in builds]
+    percents = [p for p, _m in reports]
+    assert percents == sorted(percents) and percents.count(100) == 1 and percents[-1] == 100
+    for build in builds:
+        assert any(build.label in m for _p, m in reports), build.label
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_installing_dwarfstar_adds_a_missing_build_beside_a_current_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builds, payloads = _two_test_builds()
+    main, ergo = builds
+    kept = _record_build(tmp_path, main.branch, main.commit)
+    fetched = _serve_tarballs(monkeypatch, payloads)
+    _fake_make(monkeypatch, [])
+    reports: list[tuple[int, str]] = []
+    install_ds4_builds(tmp_path, lambda p, m: reports.append((p, m)), builds)
+    assert fetched == [ergo.commit]
+    assert kept.is_file()
+    assert reports[-1][0] == 100 and [p for p, _m in reports].count(100) == 1
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_installing_an_installed_dwarfstar_builds_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builds, payloads = _two_test_builds()
+    for build in builds:
+        _record_build(tmp_path, build.branch, build.commit)
+    fetched = _serve_tarballs(monkeypatch, payloads)
+    reports: list[tuple[int, str]] = []
+    install_ds4_builds(tmp_path, lambda p, m: reports.append((p, m)), builds)
+    assert fetched == []
+    assert [p for p, _m in reports] == [100]
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_a_build_failing_its_checksum_stops_installing_dwarfstar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first build is kept; the tampered second one is refused and never built."""
+    builds, payloads = _two_test_builds()
+    main, ergo = builds
+    payloads[ergo.commit] = b"tampered"
+    _serve_tarballs(monkeypatch, payloads)
+    made: list[str] = []
+    _fake_make(monkeypatch, made)
+    with pytest.raises(RuntimeError, match="checksum"):
+        install_ds4_builds(tmp_path, None, builds)
+    assert made == ["ds4-server"]
+    assert [i.commit for i in find_ds4_installs(tmp_path)] == [main.commit]
+
+
+def test_dwarfstar_installs_by_default_every_pinned_build_including_a_second_branch() -> None:
+    """The default set is the pinned main build plus every other pinned branch (D43)."""
+    defaults = inspect.signature(install_ds4_builds).parameters["builds"].default
+    assert defaults == DS4_BUILDS
+    assert {b.branch for b in DS4_BUILDS} >= {"main", "ergo"}
+
+
 def test_uninstalling_dwarfstar_removes_every_build(tmp_path: Path) -> None:
     _install_fake_ds4(tmp_path)
     for build in DS4_BUILDS:
@@ -984,7 +1085,7 @@ async def test_a_single_file_ds4_model_downloads_at_its_pinned_commit(
     ]
     assert single, "this test needs a shipped single-file ds4 model"
     spec: Ds4ModelSpec = single[0]
-    _install_fake_ds4(tmp_path)  # DwarfStar already built: nothing to build
+    _record_every_pinned_build(tmp_path)  # DwarfStar already built: nothing to build
     calls: list[tuple[str, str, str, str, str | None]] = []
 
     async def download(
@@ -1024,14 +1125,19 @@ async def test_a_ds4_model_is_not_downloaded_where_dwarfstar_cannot_be_built(
         await install_ds4_model(LocalModelManager(tmp_path / "models"), "m", spec, tmp_path)
 
 
-async def test_a_ds4_model_installs_on_the_build_its_spec_names(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("on_main_build", [True, False])
+async def test_a_ds4_model_downloads_without_building_once_every_build_is_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_main_build: bool
 ) -> None:
-    """With its own build installed, a model on another build downloads without building."""
-    entry = _entries_on_another_build(tmp_path)[0]
-    spec = ds4_model_for(entry.repo_id, entry.filename)
-    assert spec is not None and not spec.is_split, "this test assumes a single-file model"
-    _record_build(tmp_path, spec.build.branch, spec.build.commit)
+    entries = _ds4_entries(tmp_path)
+    if not on_main_build:
+        entries = _entries_on_another_build(tmp_path)
+    specs = [ds4_model_for(e.repo_id, e.filename) for e in entries]
+    singles = [(e, s) for e, s in zip(entries, specs, strict=True) if s and not s.is_split]
+    assert singles, "this test needs a single-file model on the wanted build"
+    entry, spec = singles[0]
+    assert (spec.build == DS4_MAIN_BUILD) is on_main_build
+    _record_every_pinned_build(tmp_path)
     monkeypatch.setattr(sys, "platform", "linux")  # any build attempt would fail
 
     async def download(_self: LocalModelManager, model_id: str, *_a: object, **_k: object) -> str:
@@ -1042,21 +1148,32 @@ async def test_a_ds4_model_installs_on_the_build_its_spec_names(
     assert await install_ds4_model(manager, entry.name, spec, tmp_path) == entry.name
 
 
-async def test_the_main_build_does_not_stand_in_for_a_models_own_build(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("on_main_build", [True, False])
+async def test_installing_a_ds4_model_installs_every_dwarfstar_build_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_main_build: bool
 ) -> None:
-    entry = _entries_on_another_build(tmp_path)[0]
+    """A model on the main build still needs the ergo build installed, and vice versa (D43)."""
+    entries = _ds4_entries(tmp_path)
+    if not on_main_build:
+        entries = _entries_on_another_build(tmp_path)
+    entry = next(
+        e
+        for e in entries
+        if (ds4_build_for(e.repo_id, e.filename) == DS4_MAIN_BUILD) is on_main_build
+    )
     spec = ds4_model_for(entry.repo_id, entry.filename)
     assert spec is not None
-    _install_fake_ds4(tmp_path)  # the main build only
+    own = _record_build(tmp_path, spec.build.branch, spec.build.commit)  # only the model's own
     monkeypatch.setattr(sys, "platform", "linux")
 
     async def download(*_a: object, **_k: object) -> None:
-        raise AssertionError("nothing may be downloaded without the model's DwarfStar build")
+        raise AssertionError("nothing may be downloaded before every DwarfStar build is installed")
 
     monkeypatch.setattr(LocalModelManager, "download_model", download)
+    monkeypatch.setattr(LocalModelManager, "produce_model", download)
     with pytest.raises(DownloadError, match="Apple Silicon"):
         await install_ds4_model(LocalModelManager(tmp_path / "models"), "m", spec, tmp_path)
+    assert own.is_file()
 
 
 # ---------------------------------------------------------------------------

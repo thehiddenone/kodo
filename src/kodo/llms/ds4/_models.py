@@ -254,11 +254,11 @@ async def install_ds4_model(
     token: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> ModelRecord:
-    """Build the DwarfStar *spec* needs if missing, then download *spec* as *model_id*.
+    """Install DwarfStar if it isn't up to date, then download *spec* as *model_id*.
 
-    Installing a DwarfStar model therefore installs its DwarfStar build too
-    (:attr:`Ds4ModelSpec.build`): the main build, exactly like the settings
-    panel's "Install DwarfStar", or the other branch's build it names. Calling this again
+    Installing a DwarfStar model therefore installs DwarfStar too, exactly
+    like the settings panel's "Install DwarfStar": every pinned build (D43),
+    so *spec*'s own build (:attr:`Ds4ModelSpec.build`) is among them. Calling this again
     resumes an interrupted download: a single file continues from its
     ``.part`` file, a merge from the journal beside its partial output.
 
@@ -279,7 +279,7 @@ async def install_ds4_model(
     """
     say = log if log is not None else (lambda _msg: None)
     try:
-        await ensure_ds4_installed(kodo_dir, lambda _pct, msg: say(msg), spec.build)
+        await ensure_ds4_installed(kodo_dir, lambda _pct, msg: say(msg))
     except (RuntimeError, OSError) as exc:
         raise DownloadError(str(exc)) from exc
     if not spec.is_split:

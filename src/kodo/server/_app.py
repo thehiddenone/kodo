@@ -102,7 +102,7 @@ from kodo.llms.ds4 import (
     ds4_model_for,
     find_ds4_install,
     find_ds4_installs,
-    install_ds4,
+    install_ds4_builds,
     install_ds4_model,
     uninstall_ds4,
 )
@@ -2497,8 +2497,8 @@ def _ds4_builds_payload(kodo_dir: Path) -> list[dict[str, object]]:
     """One row per pinned DwarfStar build (``DS4_BUILDS``, main first) for ``ds4.*`` replies.
 
     ``needed_by`` lists the installed catalog entries that launch on the build
-    (doc/DS4_BACKEND.md D33), so the settings panel can say why an extra
-    build is there and ``ds4.install`` knows which ones to bring up to date.
+    (doc/DS4_BACKEND.md D33). It is informational only since D43 (every
+    pinned build is installed regardless); a kodo-vsix from before D43 shows it.
     """
     needed: dict[Ds4Build, list[str]] = {build: [] for build in DS4_BUILDS}
     for entry in get_local_registry(kodo_dir).values():
@@ -2520,17 +2520,10 @@ def _ds4_builds_payload(kodo_dir: Path) -> list[dict[str, object]]:
     return rows
 
 
-def _ds4_build_wanted(row: dict[str, object]) -> bool:
-    """Whether ``ds4.install`` keeps this build current: the main build always; another
-    build while an installed model needs it or it is already on disk."""
-    return bool(
-        row["branch"] == DS4_MAIN_BUILD.branch or row["needed_by"] or row["installed_commit"]
-    )
-
-
 def _ds4_status_payload() -> dict[str, object]:
     """The ``ds4.status`` body. The top-level commit fields are the main build's (the
-    pre-D33 wire, which a shipped kodo-vsix reads); ``builds`` adds every pinned build."""
+    pre-D33 wire, which a shipped kodo-vsix reads); ``builds`` adds every pinned build,
+    and ``all_up_to_date`` is DwarfStar's state: every pinned build at its pin (D43)."""
     kodo_dir = kodo_user_dir()
     builds = _ds4_builds_payload(kodo_dir)
     main = builds[0]
@@ -2540,7 +2533,7 @@ def _ds4_status_payload() -> dict[str, object]:
         "up_to_date": main["up_to_date"],
         "problem": ds4_install_problem(),
         "builds": builds,
-        "all_up_to_date": all(row["up_to_date"] for row in builds if _ds4_build_wanted(row)),
+        "all_up_to_date": all(row["up_to_date"] for row in builds),
     }
 
 
@@ -2559,27 +2552,21 @@ async def _stop_ds4_server(req: Request) -> None:
 
 
 async def _handle_ds4_install(req: Request) -> None:
-    """``ds4.install``: bring every wanted DwarfStar build up to its pin (D33).
+    """``ds4.install``: bring every pinned DwarfStar build up to its pin (D33, D43).
 
-    The main build always, and each other pinned build an installed model
-    needs or that is already on disk, one after another, streaming one
-    ``ds4.install.progress`` run whose percentages span all of them.
+    The main build and the ergo build, always both, one after another,
+    streaming one ``ds4.install.progress`` run whose percentages span all of
+    them (:func:`kodo.llms.ds4.install_ds4_builds`).
     """
     kodo_dir = kodo_user_dir()
-    builds = {row["branch"]: row for row in _ds4_builds_payload(kodo_dir)}
-    todo = [
-        build
-        for build in DS4_BUILDS
-        if _ds4_build_wanted(builds[build.branch]) and not builds[build.branch]["up_to_date"]
-    ]
-    if not todo:
-        wanted = [b.label for b in DS4_BUILDS if _ds4_build_wanted(builds[b.branch])]
+    if all(row["up_to_date"] for row in _ds4_builds_payload(kodo_dir)):
+        names = " and ".join(b.label for b in DS4_BUILDS)
         await req.connection.send(
             Envelope.make_event(
                 EVT_DS4_INSTALL_PROGRESS,
                 {
                     "percent": 100,
-                    "message": f"{' and '.join(wanted)} {'is' if len(wanted) == 1 else 'are'} "
+                    "message": f"{names} {'is' if len(DS4_BUILDS) == 1 else 'are'} "
                     "already installed",
                     "up_to_date": True,
                 },
@@ -2593,14 +2580,7 @@ async def _handle_ds4_install(req: Request) -> None:
         await _stop_ds4_server(req)
 
     def work(progress_cb: Callable[[int, str], None]) -> None:
-        count = len(todo)
-        for index, build in enumerate(todo):
-
-            def scaled(pct: int, msg: str, index: int = index) -> None:
-                # Only the last build's 100 ends the stream.
-                progress_cb((index * 100 + max(0, min(pct, 100))) // count, msg)
-
-            install_ds4(kodo_dir, scaled, build)
+        install_ds4_builds(kodo_dir, progress_cb)
 
     await _stream_llamacpp_progress(req, work, event=EVT_DS4_INSTALL_PROGRESS, what="DwarfStar")
 

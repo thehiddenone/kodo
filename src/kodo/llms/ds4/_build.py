@@ -5,7 +5,8 @@ Ergo exists only on DwarfStar's ``ergo`` branch, which lacks months of ``main``
 (doc/DS4_BACKEND.md D33). So kodo pins one commit per *branch* it needs
 (:data:`DS4_BUILDS`): every model runs on :data:`DS4_MAIN_BUILD` unless its
 :class:`~kodo.llms.ds4.Ds4ModelSpec` names another build. Each build lives in
-its own ``~/.kodo/ds4/<commit[:12]>/`` directory, side by side.
+its own ``~/.kodo/ds4/<commit[:12]>/`` directory, side by side, and installing
+DwarfStar always installs every pinned build (D43).
 
 The branch is a build's identity across pin moves: a ``main`` build of an
 older commit is the ``main`` build, out of date, and an install replaces it.
@@ -73,10 +74,8 @@ class Ds4Build:
 
     @property
     def label(self) -> str:
-        """str: How messages name it, e.g. ``DwarfStar ergo c980180a044d``."""
-        if self.branch == "main":
-            return f"DwarfStar {self.short_commit}"
-        return f"DwarfStar {self.branch} {self.short_commit}"
+        """str: How messages name it, like the settings panel: ``DwarfStar-ergo c980180a044d``."""
+        return f"DwarfStar-{self.branch} {self.short_commit}"
 
 
 #: The DwarfStar build every model runs on unless its spec names another
