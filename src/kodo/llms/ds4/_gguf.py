@@ -1,11 +1,11 @@
-"""Just enough GGUF to rewrite one model's layout: a full header reader and record encoders.
+"""Just enough GGUF to re-lay out a split DwarfStar file: a full header reader and a record encoder.
 
 :mod:`kodo.llms.local`'s reader summarizes a header for the catalog (it cuts long
-strings and skips the tensor directory). The DwarfStar converter needs the
-opposite: every metadata value verbatim, and every tensor's name, shape, type
-and offset, so it can plan a byte-exact rewrite. Reads go through a plain
-``(start, end) -> bytes`` callable, so the same parser serves an HTTP range
-reader, a local file and a test buffer.
+strings and skips the tensor directory). The shard merger needs the opposite:
+every metadata record's raw bytes, so it can copy them verbatim, and every
+tensor's name, shape, type and offset, so it can plan a byte-exact layout.
+Reads go through a plain ``(start, end) -> bytes`` callable, so the same parser
+serves an HTTP range reader, a local file and a test buffer.
 
 Spec: https://github.com/ggml-org/ggml/blob/master/docs/gguf.md (version 3,
 little-endian only).
@@ -18,34 +18,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 __all__ = [
-    "GGML_TYPE_BF16",
     "GGML_TYPE_F16",
     "GGML_TYPE_F32",
     "GGML_TYPE_I8",
-    "GGML_TYPE_IQ2_S",
-    "GGML_TYPE_IQ2_XS",
     "GGML_TYPE_IQ2_XXS",
-    "GGML_TYPE_IQ3_S",
-    "GGML_TYPE_IQ3_XXS",
     "GGML_TYPE_MXFP4",
-    "GGML_TYPE_MXFP8_UNSLOTH",
     "GGML_TYPE_Q2_K",
-    "GGML_TYPE_Q4_0",
-    "GGML_TYPE_Q4_K",
-    "GGML_TYPE_Q5_K",
-    "GGML_TYPE_Q6_K",
     "GGML_TYPE_Q8_0",
-    "GGUF_ARRAY",
-    "GGUF_BOOL",
-    "GGUF_FLOAT32",
-    "GGUF_INT32",
     "GGUF_STRING",
     "GGUF_UINT32",
     "GGUF_UINT64",
     "ByteFetcher",
     "GgufHeader",
+    "GgufRecord",
     "GgufTensor",
-    "encode_array",
     "encode_kv",
     "read_gguf_header",
     "tensor_nbytes",
@@ -64,44 +50,22 @@ GGUF_UINT64 = 10
 
 GGML_TYPE_F32 = 0
 GGML_TYPE_F16 = 1
-GGML_TYPE_Q4_0 = 2
 GGML_TYPE_Q8_0 = 8
 GGML_TYPE_Q2_K = 10
-GGML_TYPE_Q4_K = 12
-GGML_TYPE_Q5_K = 13
-GGML_TYPE_Q6_K = 14
 GGML_TYPE_IQ2_XXS = 16
-GGML_TYPE_IQ2_XS = 17
-GGML_TYPE_IQ3_XXS = 18
-GGML_TYPE_IQ3_S = 21
-GGML_TYPE_IQ2_S = 22
 GGML_TYPE_I8 = 24
-GGML_TYPE_BF16 = 30
 GGML_TYPE_MXFP4 = 39
-#: unsloth's own type 43: one E8M0 scale byte followed by 32 E4M3 bytes. Mainline
-#: llama.cpp gives the same number to a scale-less F8_E4M3 (one byte per value),
-#: which is why it refuses unsloth's MXFP8 Engram table.
-GGML_TYPE_MXFP8_UNSLOTH = 43
 
-#: ggml type -> (values per block, bytes per block) for the types this module meets.
+#: ggml type -> (values per block, bytes per block) for the types DwarfStar's
+#: DeepSeek V4.1 files use (the Engram table is raw bytes, stored as I8).
 _BLOCKS: dict[int, tuple[int, int]] = {
     GGML_TYPE_F32: (1, 4),
     GGML_TYPE_F16: (1, 2),
-    GGML_TYPE_Q4_0: (32, 18),
     GGML_TYPE_Q8_0: (32, 34),
     GGML_TYPE_Q2_K: (256, 84),
-    GGML_TYPE_Q4_K: (256, 144),
-    GGML_TYPE_Q5_K: (256, 176),
-    GGML_TYPE_Q6_K: (256, 210),
     GGML_TYPE_IQ2_XXS: (256, 66),
-    GGML_TYPE_IQ2_XS: (256, 74),
-    GGML_TYPE_IQ3_XXS: (256, 98),
-    GGML_TYPE_IQ3_S: (256, 110),
-    GGML_TYPE_IQ2_S: (256, 82),
     GGML_TYPE_I8: (1, 1),
-    GGML_TYPE_BF16: (1, 2),
     GGML_TYPE_MXFP4: (32, 17),
-    GGML_TYPE_MXFP8_UNSLOTH: (32, 33),
 }
 
 _SCALARS: dict[int, str] = {
@@ -123,14 +87,14 @@ _MAX_HEADER = 256 << 20
 
 
 def tensor_nbytes(ggml_type: int, dims: tuple[int, ...]) -> int:
-    """Bytes a tensor of *ggml_type* and *dims* occupies.
+    """The size of a tensor's data.
 
     Args:
-        ggml_type (int): The ggml type id.
-        dims (tuple[int, ...]): The GGUF dimensions, fastest-varying first.
+        ggml_type (int): Its ggml type id.
+        dims (tuple[int, ...]): Its dimensions, fastest-varying first.
 
     Returns:
-        int: The tensor's size in bytes.
+        int: Its size in bytes, without alignment padding.
 
     Raises:
         ValueError: If the type is not one this module knows, or the first
@@ -170,16 +134,33 @@ class GgufTensor:
 
 
 @dataclass(frozen=True)
+class GgufRecord:
+    """One metadata key/value record exactly as stored.
+
+    Attributes:
+        key: The metadata key.
+        kind: Its GGUF value type.
+        raw: The whole encoded record (key, type and value).
+    """
+
+    key: str
+    kind: int
+    raw: bytes
+
+
+@dataclass(frozen=True)
 class GgufHeader:
     """A parsed GGUF header.
 
     Attributes:
         metadata: Every key/value pair, values decoded (arrays as lists).
+        records: Every metadata record's raw bytes, in file order.
         tensors: The tensor directory, in file order.
         data_start: Absolute offset of the data section.
     """
 
     metadata: dict[str, object]
+    records: tuple[GgufRecord, ...]
     tensors: tuple[GgufTensor, ...]
     data_start: int
 
@@ -244,9 +225,13 @@ def _parse(buf: bytes) -> GgufHeader:
         raise ValueError("only GGUF version 3 is supported")
     n_tensors, n_kv = cur.u64(), cur.u64()
     metadata: dict[str, object] = {}
+    records: list[GgufRecord] = []
     for _ in range(n_kv):
+        start = cur.pos
         key = cur.string()
-        metadata[key] = cur.value(cur.u32())
+        kind = cur.u32()
+        metadata[key] = cur.value(kind)
+        records.append(GgufRecord(key, kind, buf[start : cur.pos]))
     tensors: list[GgufTensor] = []
     for _ in range(n_tensors):
         name = cur.string()
@@ -258,7 +243,9 @@ def _parse(buf: bytes) -> GgufHeader:
     if not isinstance(alignment, int) or alignment <= 0:
         raise ValueError("invalid general.alignment")
     data_start = (cur.pos + alignment - 1) // alignment * alignment
-    return GgufHeader(metadata=metadata, tensors=tuple(tensors), data_start=data_start)
+    return GgufHeader(
+        metadata=metadata, records=tuple(records), tensors=tuple(tensors), data_start=data_start
+    )
 
 
 def read_gguf_header(fetch: ByteFetcher) -> GgufHeader:
@@ -307,20 +294,3 @@ def encode_kv(key: str, kind: int, value: object) -> bytes:
     if kind == GGUF_STRING:
         return head + _encode_string(str(value))
     return head + struct.pack("<" + _SCALARS[kind], value)
-
-
-def encode_array(key: str, element: int, values: list[object]) -> bytes:
-    """Encode one array key/value record.
-
-    Args:
-        key (str): The metadata key.
-        element (int): The GGUF type of each element.
-        values (list[object]): The elements.
-
-    Returns:
-        bytes: The encoded record.
-    """
-    head = _encode_string(key) + struct.pack("<IIQ", GGUF_ARRAY, element, len(values))
-    if element == GGUF_STRING:
-        return head + b"".join(_encode_string(str(v)) for v in values)
-    return head + struct.pack(f"<{len(values)}{_SCALARS[element]}", *values)

@@ -1,11 +1,13 @@
 # DeepSeek-V4.1-Flash-1214 — catalog notes
 
 Added 2026-12-19. Base model `deepseek-ai/DeepSeek-V4.1-Flash-1214` (MIT,
-DeepSeek, repo created 2026-12-12), quantized by unsloth in
-`unsloth/DeepSeek-V4.1-Flash-1214-GGUF` (created 2026-12-14, files as of repo
-commit `d84dcdef7b153330554f89c54070152486b12b8f`, 2026-12-15). It is the
-first catalog family that runs on **DwarfStar** (`"engine": "ds4"`) instead of
-llama.cpp. The engine, the conversion and every design decision are in
+DeepSeek, repo created 2026-12-12). Since 2026-12-20 the shipped files are
+antirez's ready-made DwarfStar GGUFs in `antirez/deepseek-v4.1-flash-gguf`
+(repo commit `430c6440ef58ddb561e43d8e7b13ecc0e4a8cc2a`, 2026-12-16). The first
+version shipped unsloth's quants from `unsloth/DeepSeek-V4.1-Flash-1214-GGUF`
+(repo commit `d84dcdef7b153330554f89c54070152486b12b8f`), rebuilt at install. It
+is the first catalog family that runs on **DwarfStar** (`"engine": "ds4"`)
+instead of llama.cpp. The engine, the conversion and every design decision are in
 [doc/DS4_BACKEND.md](../../../../../../doc/DS4_BACKEND.md). This file records
 the model-specific facts and choices.
 
@@ -17,10 +19,17 @@ unsloth on 128 GB mac, use DwarfStar (ds4) with Metal SSD Streaming, add this
 as a new back end." The work was to proceed without questions, so the choices
 below are recorded with their reasons.
 
+On 2026-12-20, reviewing it: "conversion after download is not super user
+friendly, we need a ready-to-use model somewhere". After the comparison of
+antirez's and unsloth's files (doc/DS4_BACKEND.md §3a), the maintainer chose
+to ship only antirez's files, with the MXFP4 shards merged while they
+download (D18, D19).
+
 ## Architecture, read off the GGUF headers
 
 Read by HTTP range fetch from unsloth's UD-IQ1_S and UD-Q4_K_XL shards
-(identical metadata apart from file type and imatrix keys):
+(identical metadata apart from file type and imatrix keys), and matching
+antirez's files:
 
 - `general.architecture = deepseek41`, `size_label = 748B-A16B`,
   `block_count = 40`, `context_length = 1048576` (YaRN factor 16 over 64K).
@@ -33,11 +42,12 @@ Read by HTTP range fetch from unsloth's UD-IQ1_S and UD-Q4_K_XL shards
   IQ4_NL up to 393 GB at BF16), and both llama.cpp and DwarfStar read it row by
   row from disk instead of loading it.
 - No `nextn_predict_layers` key: the checkpoint's 3 MTP layers are not in the
-  quants. The repo's `dspark-*.gguf` files are DSpark block drafters
+  quants. unsloth's `dspark-*.gguf` files are DSpark block drafters
   (`general.architecture = dflash`), not MTP heads. They are not wired (see
   doc/DS4_BACKEND.md §8).
-- Vision: `mmproj-{BF16,F16}.gguf` exist. They are not wired, because DwarfStar
-  needs its own `--vision` encoder build.
+- Vision: unsloth's `mmproj-{BF16,F16}.gguf` and antirez's
+  `DeepSeek-V4.1-Flash-1214-Vision.gguf` (DwarfStar's `--vision` encoder)
+  exist. Neither is wired.
 
 ## Why DwarfStar and not llama.cpp
 
@@ -52,65 +62,38 @@ format.
 
 ## Shipped entries
 
-Three of unsloth's quants ship, all rebuilt into DwarfStar's layout at install
-(doc/DS4_BACKEND.md §3 and §3a). UD-Q2_K_XL and UD-Q8_K_XL were added the same
-day, on the maintainer's request "add UD-Q2_K_XL, UD-Q8_K_XL … expand
-conversion procedure if needed".
+Two of antirez's files ship, both downloaded ready to run. Specs, pins and
+checksums: `ANTIREZ_DS41_1214_Q2` and `ANTIREZ_DS41_1214_MXFP4` in
+`kodo.llms.ds4._models`. The checksums are the ones the pinned DwarfStar's
+`download_model.sh` checks.
 
-| entry | built file | what runs |
+| entry | download | what runs |
 |---|---|---|
-| UD-Q2_K_XL | 365.7 GB | DwarfStar's Q2 layout: IQ2_XXS gate/up, Q2_K down, Q8_0 dense |
-| UD-Q4_K_XL | 501.6 GB | native MXFP4 experts, unsloth's Q8_0 dense |
-| UD-Q8_K_XL | 501.6 GB | DwarfStar's reference build: MXFP4 experts, Q8_0 and F16 from BF16 |
+| `antirez-deepseek-v41-flash-1214-q2` | one 365.7 GB file | IQ2_XXS gate/up, Q2_K down experts; Q8_0 dense |
+| `antirez-deepseek-v41-flash-1214-mxfp4` | nine shards, merged on the fly into one 501.6 GB file | native MXFP4 experts; Q8_0 dense |
 
-### UD-Q4_K_XL
+Both keep the Engram tables as the checkpoint's own FP8 values and the small
+matrices as F16, which is what DwarfStar requires.
 
-- **Why this quant.** "4 bit quant from unsloth." UD-Q4_K_XL is unsloth's
-  only 4-bit rung that mainline tools can read (UD-Q8_K_XL's MXFP8 Engram
-  needs unsloth's fork). Despite the name, its routed experts are the
-  checkpoint's native **MXFP4** (GGML type 39), and every dense matrix is Q8_0.
-- **What actually runs** is a 501.6 GB DwarfStar GGUF built from it at install
-  (doc/DS4_BACKEND.md §3): the same MXFP4 experts and Q8_0 matrices byte for
-  byte, 70 small tensors as F16, and the Engram tables taken losslessly from
-  unsloth's `engram/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file` instead
-  of the quant's own Q8_0 table. `size_hint` is that built file's size.
+- **MXFP4** is DwarfStar's reference build: the checkpoint's routed experts
+  unchanged. It is byte-identical to what kodo's former UD-Q8_K_XL conversion
+  produced, and differs from the former UD-Q4_K_XL conversion only in 30 small
+  tensors that the Q4 build had rounded through unsloth's Q8_0.
+- **Q2** is DwarfStar's 2-bit recipe, calibrated with antirez's own imatrix
+  (`1214-control.imatrix`). Each expert is 9.49 MiB instead of 18.8 MiB, so
+  the same expert cache holds about twice as many. kodo's former UD-Q2_K_XL
+  conversion followed the same recipe with unsloth's imatrix.
+- **Not shipped**: the repo's original-release Q4 (`DeepSeek-V4.1-Flash-Q4.gguf`,
+  Q4_K experts) and its 1017 files are other checkpoints (D22).
 
-### UD-Q8_K_XL
+### Former entries (2026-12-19 to 2026-12-20)
 
-unsloth's UD-Q8_K_XL keeps the checkpoint's MXFP4 experts and stores every
-other matrix as BF16. DwarfStar loads no BF16 matrix, so at install the dense
-matrices become Q8_0 and the small ones F16, made by DwarfStar's own quantizer
-(`libds4quants`). The result is DwarfStar's own reference conversion: sampled
-tensors were byte-identical to antirez's `DeepSeek-V4.1-Flash-1214-MXFP4-experts`
-release. Its Q8_0 is also byte-identical to the UD-Q4_K_XL's, so the two
-builds differ only in 70 small F16 tensors, exact here and rounded through
-Q8_0 in Q4. Same size, memory and speed as Q4. It exists because it was asked
-for, and because it is the reference build.
-
-### UD-Q2_K_XL
-
-The smaller rung. DwarfStar can't run it as unsloth made it, for three
-reasons:
-
-- most of its expert types (IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S) have no DwarfStar
-  kernels;
-- its 13 Q6_K dense layers aren't a dense type DwarfStar loads;
-- DwarfStar's SSD-streaming expert cache holds one expert size. A sparse-file
-  test of a mixed build showed half the layers bypassing the cache, and its
-  V4.1 path serves 2-bit experts only as IQ2_XXS gate/up with Q2_K down.
-
-So the experts follow DwarfStar's own Q2 recipe. unsloth's IQ2_XXS gate/up
-(layers 2–14) are kept. Every other expert is quantized from the checkpoint's
-native MXFP4 at install, weighted by unsloth's published imatrix
-(`imatrix_unsloth.gguf_file`). The dense layers are unsloth's, with the Q6_K
-ones taken as Q8_0 from the UD-Q4_K_XL shards. Each expert is 9.49 MiB
-instead of 18.8 MiB, so the same expert cache holds about twice as many
-experts. Building it reads about 470 GB and quantizes for about 50 minutes on
-16 cores. The details and rejected variants are in doc/DS4_BACKEND.md §3a.
-
-- **Not shipped**: UD-IQ1_*, UD-IQ2_XXS, UD-IQ3_*, UD-Q3_K_XL. Like Q2, all
-  use expert types DwarfStar can't load, so each would become the same
-  DwarfStar recipe applied to the native weights.
+`unsloth-deepseek-v41-flash-1214-ud-q{2,4,8}-k-xl` streamed unsloth's
+quants and rebuilt them in DwarfStar's layout, requantizing what DwarfStar
+can't load (the 2-bit and 3-bit expert types, BF16, Q6_K). They were removed
+with the converter (doc/DS4_BACKEND.md D18), and the startup purge deletes
+their files. How unsloth's quants differ from antirez's is in
+doc/DS4_BACKEND.md §3a.
 
 ## Thinking: `ds4_reasoning_effort`
 
@@ -145,20 +128,23 @@ A session's sampling overrides reach ds4 per request.
 
 ## Memory and tips
 
-`min_memory` is **64** and `memory` is **128** (GB) for all three. Q2 would
+`min_memory` is **64** and `memory` is **128** (GB) for both. Q2 would
 plausibly run below 64 GB (9.4 GB dense weights plus a smaller cache), but
 that wasn't measured, so it carries the same floor. DwarfStar needs SSD
 streaming for the 4-bit build on anything smaller than a 512 GB Mac. 128 GB is
 where it was built and run. 64 GB ran in emulation at about half the speed.
 `gpu_tip` says plainly that there is no PC path: the entry runs on DwarfStar's
-Metal backend only (doc/DS4_BACKEND.md D6). Disk: the built file is 502 GB.
-The source shards are streamed, never stored.
+Metal backend only (doc/DS4_BACKEND.md D6). Disk: 366 GB for Q2 and 502 GB
+for MXFP4. The MXFP4 shards are streamed into the merged file, never stored
+side by side.
 
 ## Measured
 
 Measured 2026-12-19 on an Apple M5 Max with 128 GB RAM (40-core GPU, internal
-SSD), DwarfStar `dd23541a2df7`, the converted 501.6 GB file, SSD streaming,
-automatic expert cache. Memory is DwarfStar's own startup plan
+SSD), DwarfStar `dd23541a2df7`, SSD streaming, automatic expert cache, with
+kodo's former UD-Q4_K_XL conversion. That file had the MXFP4 entry's layout,
+size and experts (30 small tensors differed), so these figures stand for the
+MXFP4 entry. The Q2 entry hasn't been measured. Memory is DwarfStar's own startup plan
 (`ds4: memory: …`). Speeds are from short interactive requests (18–980 prompt
 tokens, 8–300 output tokens) right after start, so the expert cache was still
 warming. They show the order of magnitude, not a benchmark.
@@ -195,11 +181,6 @@ cache. That is why the default became **128K**, not the 64K first written: on
   `ToolCallEvent` (`{"path": "/etc/hosts"}`), the tool result round trip
   answered correctly, `off` answered with no reasoning, and `low`/`high`
   streamed `reasoning_content` (high reasoned longer).
-- **Conversion**: 85 minutes for 501.6 GB, about 115 MB/s while copying, then
-  about 85 MB/s through the Engram tail (the GIL-bound shuffle, §4). 120 random
-  4 KiB samples of experts, Q8_0 matrices and Engram rows were byte-identical
-  to DwarfStar's own release. The 4 that differed were F16 tensors, as
-  designed.
 
 ## Not verified
 
@@ -207,8 +188,11 @@ cache. That is why the default became **128K**, not the 64K first written: on
 - Long agent sessions: everything above is short requests on a freshly
   started server. Sustained speed with a warm expert cache, and prefill of
   long prompts, weren't measured.
-- The kodo-vsix UI flow (install button, progress bar, pause and resume) for
-  this entry. The server handlers are covered by tests, and the conversion
-  and launch ran through the same functions from a script, not from the
-  extension.
+- Either antirez download end to end through kodo (366 GB and 502 GB), and
+  the kodo-vsix UI flow (install button, progress bar, pause and resume). The
+  merge's planned header was checked byte for byte against DwarfStar's
+  `merge_deepseek41_shards.py` on the real shard headers, and tests merge a
+  synthetic split model back byte for byte. A real install also checks the
+  published SHA-256.
+- The Q2 entry: memory plan, speed, quality.
 - `max` effort at 384K context in a real session.

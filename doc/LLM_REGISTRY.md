@@ -1665,8 +1665,9 @@ field defaults to `"llamacpp"`, so no existing file changed. A ds4 entry's
 Its knobs must be ds4's own (`ds4-context`, `ds4-ssd-streaming`,
 `ds4-expert-cache`), and a llama.cpp entry may not list those
 (`engine_allows_knob`, enforced by `validate_catalog_entry`). Its
-`llamacpp_version` must be 0, and its `repo_id`/`filename` name the source
-quant that `kodo.llms.ds4` rebuilds at install. kodo adds no `--parallel 1`
+`llamacpp_version` must be 0, and its `repo_id`/`filename` name a
+ready-made DwarfStar GGUF (its first shard if split) that `kodo.llms.ds4`
+pins and installs (since 2026-12-20; before, an unsloth quant it rebuilt). kodo adds no `--parallel 1`
 to a ds4 launch.
 
 Every `hardcoded_hf` entry is a JSON file, laid out as

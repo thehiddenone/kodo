@@ -278,8 +278,9 @@ currently-active transfer — the list a caller would offer the user as
 ## 6a. Produced models (`produce_model`)
 
 **Added 2026-12-19.** Some entries' runnable file is not any one file of their
-repo. A DwarfStar entry's GGUF is rebuilt from an unsloth quant
-(doc/DS4_BACKEND.md §3-§4). `LocalModelManager.produce_model(model_id,
+repo. A split DwarfStar GGUF is merged from its shards while they download
+(doc/DS4_BACKEND.md §3b-§4; until 2026-12-20, an unsloth quant was rebuilt
+the same way). `LocalModelManager.produce_model(model_id,
 repo_id, filename, size, producer)` records such a file exactly like a
 download. The record gets one MAIN file of the known final size, written to
 `<model dir>/<filename>` by `producer(target, report, cancelled)` on a worker

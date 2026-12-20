@@ -1,9 +1,10 @@
 """DwarfStar (ds4) as a second local engine: registry rules, launch, install bookkeeping.
 
-The converter has its own file (test_ds4_convert.py). These cover what the
+The shard merger has its own file (test_ds4_merge.py). These cover what the
 ``engine`` field changes elsewhere: which knobs and base args an entry gets,
-the command kodo launches, how a produced model is recorded by the model
-manager, and how a DwarfStar build is found.
+which pinned model an entry installs, the command kodo launches, how a
+produced model is recorded by the model manager, and how a DwarfStar build is
+found.
 """
 
 from __future__ import annotations
@@ -34,13 +35,12 @@ from kodo.llms import (
 from kodo.llms.ds4 import (
     DS4_COMMIT,
     DS4_TARBALL_SHA256,
-    UNSLOTH_DS41_1214_Q2_SPEC,
-    UNSLOTH_DS41_1214_Q4_SPEC,
-    UNSLOTH_DS41_1214_Q8_SPEC,
-    ds4_conversion_for,
+    Ds4ModelSpec,
     ds4_install_problem,
+    ds4_model_for,
     find_ds4_install,
     install_ds4,
+    install_ds4_model,
     uninstall_ds4,
 )
 from kodo.llms.llamacpp import (
@@ -83,9 +83,28 @@ def _ds4_body(**overrides: object) -> dict[str, object]:
 # ---------------------------------------------------------------------------
 
 
-def test_every_shipped_ds4_entry_has_a_build_recipe(tmp_path: Path) -> None:
+def test_every_shipped_ds4_entry_names_a_pinned_model(tmp_path: Path) -> None:
     for entry in _ds4_entries(tmp_path):
-        assert ds4_conversion_for(entry.repo_id, entry.filename) is not None, entry.name
+        spec = ds4_model_for(entry.repo_id, entry.filename)
+        assert spec is not None, entry.name
+        assert spec.files[0] == entry.filename
+        assert len(spec.revision) == 40, "a model is pinned to a commit, not a branch"
+        assert len(spec.sha256) == len(hashlib.sha256().hexdigest())
+
+
+def test_an_unknown_file_names_no_ds4_model(tmp_path: Path) -> None:
+    entry = _a_ds4_entry(tmp_path)
+    assert ds4_model_for(entry.repo_id, "other.gguf") is None
+
+
+def test_a_split_ds4_model_lists_every_shard_in_order(tmp_path: Path) -> None:
+    specs = [ds4_model_for(e.repo_id, e.filename) for e in _ds4_entries(tmp_path)]
+    split = [s for s in specs if s is not None and s.is_split]
+    assert split, "this test needs a shipped split ds4 model"
+    for spec in split:
+        count = len(spec.files)
+        for n, name in enumerate(spec.files, start=1):
+            assert name.endswith(f"-{n:05d}-of-{count:05d}.gguf"), name
 
 
 def test_every_shipped_ds4_entry_offers_only_ds4_knobs(tmp_path: Path) -> None:
@@ -243,19 +262,8 @@ def test_dwarfstar_is_refused_off_apple_silicon(monkeypatch: pytest.MonkeyPatch)
     assert "Apple Silicon" in ds4_install_problem()
 
 
-@pytest.mark.parametrize(
-    "spec",
-    [UNSLOTH_DS41_1214_Q2_SPEC, UNSLOTH_DS41_1214_Q4_SPEC, UNSLOTH_DS41_1214_Q8_SPEC],
-    ids=["q2", "q4", "q8"],
-)
-def test_the_shipped_recipes_are_looked_up_by_their_source_files(spec: object) -> None:
-    assert isinstance(spec, type(UNSLOTH_DS41_1214_Q4_SPEC))
-    assert ds4_conversion_for(spec.repo_id, spec.shard_files[0]) is spec
-    assert ds4_conversion_for(spec.repo_id, "other.gguf") is None
-
-
 # ---------------------------------------------------------------------------
-# DwarfStar install (tarball checksum, quantizer library, uninstall)
+# DwarfStar install (tarball checksum, uninstall)
 # ---------------------------------------------------------------------------
 
 
@@ -301,38 +309,14 @@ def test_the_pinned_checksum_is_a_sha256() -> None:
 
 
 @pytest.mark.usefixtures("_buildable")
-def test_a_pinned_build_without_the_quantizer_library_gets_just_the_library(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    exe = _install_fake_ds4(tmp_path)
-    (exe.parent / "gguf-tools").mkdir()
+def test_an_up_to_date_build_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_ds4(tmp_path)
     made: list[str] = []
     _fake_make(monkeypatch, made)
     reports: list[tuple[int, str]] = []
-    install = install_ds4(tmp_path, lambda pct, msg: reports.append((pct, msg)))
-    assert made == ["libds4quants.dylib"]
-    assert install.quants_library.is_file()
-    assert reports[-1][0] == 100
-    found = find_ds4_install(tmp_path)
-    assert found is not None and found.quants_library == install.quants_library
-
-
-@pytest.mark.usefixtures("_buildable")
-def test_an_up_to_date_build_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    exe = _install_fake_ds4(tmp_path)
-    (exe.parent / "gguf-tools").mkdir()
-    (exe.parent / "gguf-tools" / "libds4quants.dylib").write_text("built")
-    made: list[str] = []
-    _fake_make(monkeypatch, made)
-    install_ds4(tmp_path)
+    install_ds4(tmp_path, lambda pct, msg: reports.append((pct, msg)))
     assert made == []
-
-
-def test_an_old_meta_file_locates_the_library_in_the_source_tree(tmp_path: Path) -> None:
-    exe = _install_fake_ds4(tmp_path)
-    install = find_ds4_install(tmp_path)
-    assert install is not None
-    assert install.quants_library == exe.parent / "gguf-tools" / "libds4quants.dylib"
+    assert reports[-1][0] == 100
 
 
 def test_uninstalling_dwarfstar_removes_every_build(tmp_path: Path) -> None:
@@ -409,3 +393,58 @@ async def test_uninstalling_a_produced_model_removes_its_directory(tmp_path: Pat
     manager.uninstall("m")
     assert not path.parent.exists()
     assert manager.get_record("m") is None
+
+
+# ---------------------------------------------------------------------------
+# install_ds4_model — a single-file model is an ordinary pinned download
+# ---------------------------------------------------------------------------
+
+
+async def test_a_single_file_ds4_model_downloads_at_its_pinned_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    single = [
+        s
+        for s in (ds4_model_for(e.repo_id, e.filename) for e in _ds4_entries(tmp_path))
+        if s is not None and not s.is_split
+    ]
+    assert single, "this test needs a shipped single-file ds4 model"
+    spec: Ds4ModelSpec = single[0]
+    _install_fake_ds4(tmp_path)  # DwarfStar already built: nothing to build
+    calls: list[tuple[str, str, str, str, str | None]] = []
+
+    async def download(
+        _self: LocalModelManager,
+        model_id: str,
+        repo_id: str,
+        filename: str,
+        *,
+        revision: str = "main",
+        token: str | None = None,
+        **_k: object,
+    ) -> str:
+        calls.append((model_id, repo_id, filename, revision, token))
+        return "record"
+
+    monkeypatch.setattr(LocalModelManager, "download_model", download)
+    manager = LocalModelManager(tmp_path / "models")
+    result = await install_ds4_model(manager, "m", spec, tmp_path, token="hf_t")
+    assert result == "record"
+    assert calls == [("m", spec.repo_id, spec.files[0], spec.revision, "hf_t")]
+
+
+async def test_a_ds4_model_is_not_downloaded_where_dwarfstar_cannot_be_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _a_ds4_entry(tmp_path)
+    spec = ds4_model_for(entry.repo_id, entry.filename)
+    assert spec is not None
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    async def download(*_a: object, **_k: object) -> None:
+        raise AssertionError("nothing may be downloaded without DwarfStar")
+
+    monkeypatch.setattr(LocalModelManager, "download_model", download)
+    monkeypatch.setattr(LocalModelManager, "produce_model", download)
+    with pytest.raises(DownloadError, match="Apple Silicon"):
+        await install_ds4_model(LocalModelManager(tmp_path / "models"), "m", spec, tmp_path)

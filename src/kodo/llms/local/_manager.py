@@ -565,7 +565,7 @@ class LocalModelManager:
         """Record a model file that a caller *builds* instead of downloading verbatim.
 
         For a model whose runnable file is not any one file of its repo — a
-        DwarfStar GGUF rebuilt from an unsloth quant (doc/DS4_BACKEND.md §4) —
+        split DwarfStar GGUF merged from its shards (doc/DS4_BACKEND.md §3b) —
         the bytes are produced by *producer*, but everything around them is
         this manager's: the record in ``manager-state.json`` (so kodo-vsix's
         disk poll shows progress exactly as for a download), :meth:`pause_download`

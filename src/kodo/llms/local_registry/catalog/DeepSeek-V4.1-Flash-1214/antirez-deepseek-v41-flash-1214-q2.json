@@ -1,0 +1,24 @@
+{
+  "description": "DeepSeek V4.1 Flash 1214 Q2 by antirez (DwarfStar)",
+  "repo_id": "antirez/deepseek-v4.1-flash-gguf",
+  "filename": "DeepSeek-V4.1-Flash-1214-IQ2_XXS-Q2_K-imatrix.gguf",
+  "quant_author": "antirez",
+  "quant_type": "IQ2_XXS-Q2_K",
+  "size_hint": "366 GB",
+  "llm_author": "DeepSeek",
+  "license_name": "MIT",
+  "license_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/blob/main/LICENSE",
+  "gpu_tip": "Apple Silicon only: kodo runs this model on DwarfStar's Metal backend with SSD streaming, which has no NVIDIA or Windows path in kodo yet. The model needs 366GB of free disk.",
+  "mac_tip": "DwarfStar's own Q2 build, made by its author: IQ2_XXS gate/up and Q2_K down routed experts, Q8_0 attention and shared layers. It downloads ready to run, one 366GB file. Each expert is 9.5MB instead of the MXFP4 build's 18.8MB, so the same memory caches twice as many experts. DwarfStar recommends SSD streaming for it on a 128GB Mac. Keep the file on the internal SSD.",
+  "context_window": 1048576,
+  "min_memory": 64,
+  "memory": 128,
+  "mtp_supported": false,
+  "engine": "ds4",
+  "knobs": [
+    "ds4-context",
+    "ds4-ssd-streaming",
+    "ds4-expert-cache"
+  ],
+  "knob_defaults": {}
+}

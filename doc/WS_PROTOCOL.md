@@ -3321,18 +3321,18 @@ the panel shows and moving it is a kodo release.
 ```
 
 - `ds4.status`: `installed_commit` is `null` when nothing is built.
-  `up_to_date` means the pinned commit is built, including its quantizer
-  library (`gguf-tools/libds4quants.dylib`, which the model conversion needs).
+  `up_to_date` means the pinned commit is built. (Until 2026-12-20 it also
+  required the quantizer library `gguf-tools/libds4quants.dylib`, which the
+  removed model conversion needed.)
   `problem` is `""`, or why this machine can't build DwarfStar (not an Apple
   Silicon Mac, no Xcode Command Line Tools); the panel then disables Install.
 - `ds4.install`: streams `ds4.install.progress` (§5.12) on the requesting
   connection: download (measured against the pinned tarball size), checksum
-  check, unpack, `make ds4-server`, `make libds4quants.dylib`, done. Already up
+  check, unpack, `make ds4-server`, done. Already up
   to date → one `percent: 100, up_to_date: true` frame and nothing else. A
   checksum mismatch fails with `percent: -1` and installs nothing. Replacing
   an older pin's build first stops a running ds4-server (with a `llama.state
-  {running: false}` on the connection). A build of the pinned commit that
-  lacks only the library gets just the library.
+  {running: false}` on the connection).
 - `ds4.uninstall`: stops a running ds4-server, deletes `~/.kodo/ds4`, then acks
   what is still on disk. A failed delete sends `EVT_ERROR` with code
   `ds4_uninstall_failed` first. Models built for DwarfStar stay installed;

@@ -237,17 +237,10 @@ def _install(build: int) -> LlamaInstall:
 # ---------------------------------------------------------------------------
 
 
-def _ds4_install(home: Path, commit: str = DS4_COMMIT, *, library: bool = True) -> Ds4Install:
+def _ds4_install(home: Path, commit: str = DS4_COMMIT) -> Ds4Install:
     source = home / ".kodo" / "ds4" / commit[:12]
-    (source / "gguf-tools").mkdir(parents=True, exist_ok=True)
-    if library:
-        (source / "gguf-tools" / "libds4quants.dylib").write_text("built")
-    return Ds4Install(
-        commit=commit,
-        source_dir=source,
-        executable=source / "ds4-server",
-        quants_library=source / "gguf-tools" / "libds4quants.dylib",
-    )
+    source.mkdir(parents=True, exist_ok=True)
+    return Ds4Install(commit=commit, source_dir=source, executable=source / "ds4-server")
 
 
 async def test_ds4_status_reports_the_pinned_and_installed_commits(
@@ -726,12 +719,12 @@ async def test_installing_a_ds4_entry_builds_it(
     ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kodo.llms import get_local_registry
-    from kodo.llms.ds4 import ds4_conversion_for
+    from kodo.llms.ds4 import ds4_model_for
 
     builds = _RecordingDs4Builds(monkeypatch)
     name = _shipped_ds4_entry_name()
     entry = get_local_registry(kodo_user_dir())[name]
-    spec = ds4_conversion_for(entry.repo_id, entry.filename)
+    spec = ds4_model_for(entry.repo_id, entry.filename)
     assert spec is not None
 
     await _send(ws, "local_llm.install", name=name)

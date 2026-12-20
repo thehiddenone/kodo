@@ -14,15 +14,15 @@
 > (`"engine": "ds4"`) instead of llama.cpp. Such an entry follows
 > [DS4_BACKEND.md](DS4_BACKEND.md) §5 instead of this guide's knob,
 > `llamacpp_version` and thinking rules: it lists only ds4 knobs, has
-> `llamacpp_version` 0, and needs a conversion recipe in `kodo.llms.ds4`
-> for its source quant. The first one is `catalog/DeepSeek-V4.1-Flash-1214/`.
-> A recipe (`Ds41ConversionSpec`) copies what DwarfStar loads and converts the
-> rest by fixed rules (DS4_BACKEND.md §3a): BF16 and dense types through
-> DwarfStar's own quantizer or a `fallback_files` quant, experts through
-> `expert_types`. Before adding a quant, read its header against DwarfStar's
-> `weights_validate_layout`, and test the planned header in a sparse file
-> with `ds4-server --ssd-streaming` (§3a shows how); loading alone is not
-> enough, since one request can still fail.
+> `llamacpp_version` 0, and needs a pinned `Ds4ModelSpec` in
+> `kodo.llms.ds4._models` (repo commit, file or shards, size, SHA-256). The
+> first family is `catalog/DeepSeek-V4.1-Flash-1214/`. **Since 2026-12-20 kodo
+> ships only ready-made DwarfStar-layout GGUFs** (antirez's, the ones the
+> pinned DwarfStar's `download_model.sh` fetches, which also lists their
+> sizes and SHA-256s). A split one is merged while it downloads
+> (DS4_BACKEND.md §3b). unsloth's llama.cpp-layout quants don't run on
+> DwarfStar as published (§3a), and the converter that rebuilt them was
+> removed (D18).
 
 A working guide to adding a new local model family to kodo's shipped catalog,
 or more quants to an existing family. It holds the rules and traps that came

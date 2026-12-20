@@ -94,8 +94,8 @@ from kodo.llms import (
 from kodo.llms.bedrock import BedrockTokenError, list_bedrock_profiles, mint_bedrock_token
 from kodo.llms.ds4 import (
     DS4_COMMIT,
-    ds4_conversion_for,
     ds4_install_problem,
+    ds4_model_for,
     find_ds4_install,
     install_ds4,
     install_ds4_model,
@@ -2487,9 +2487,7 @@ def _ds4_status_payload() -> dict[str, object]:
     return {
         "installed_commit": install.commit if install is not None else None,
         "pinned_commit": DS4_COMMIT,
-        "up_to_date": install is not None
-        and install.commit == DS4_COMMIT
-        and install.quants_library.is_file(),
+        "up_to_date": install is not None and install.commit == DS4_COMMIT,
         "problem": ds4_install_problem(),
     }
 
@@ -2769,23 +2767,22 @@ async def _handle_local_llm_install(req: Request) -> None:
 
 
 async def _start_ds4_build(req: Request, entry: LocalLLMEntry) -> None:
-    """Install a DwarfStar entry: build DwarfStar if needed, then rebuild its quant.
+    """Install a DwarfStar entry: build DwarfStar if needed, then download its model.
 
-    The model file is produced, not downloaded verbatim (doc/DS4_BACKEND.md
-    §4): :func:`kodo.llms.ds4.install_ds4_model` streams the source quant from
-    Hugging Face into DwarfStar's layout, recorded as the entry's download so
-    the extension's progress, pause, resume and uninstall work unchanged.
-    Install and resume both land here; an interrupted build continues from its
-    journal.
+    :func:`kodo.llms.ds4.install_ds4_model` downloads the pinned ready-made
+    file, merging a split one into one file as it goes (doc/DS4_BACKEND.md
+    §3), recorded as the entry's download so the extension's progress, pause,
+    resume and uninstall work unchanged. Install and resume both land here;
+    an interrupted download continues where it stopped.
 
     Args:
         req: The install or resume request.
         entry: A ``ds4`` entry.
     """
-    spec = ds4_conversion_for(entry.repo_id, entry.filename)
+    spec = ds4_model_for(entry.repo_id, entry.filename)
     if spec is None:
         await _reply_local_llm_error(
-            req, f"kodo has no DwarfStar build recipe for {entry.repo_id}/{entry.filename}"
+            req, f"kodo ships no DwarfStar model at {entry.repo_id}/{entry.filename}"
         )
         return
     kodo_dir = kodo_user_dir()

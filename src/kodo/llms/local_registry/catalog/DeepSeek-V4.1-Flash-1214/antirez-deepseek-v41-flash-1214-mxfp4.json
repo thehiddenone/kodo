@@ -1,0 +1,24 @@
+{
+  "description": "DeepSeek V4.1 Flash 1214 MXFP4 by antirez (DwarfStar)",
+  "repo_id": "antirez/deepseek-v4.1-flash-gguf",
+  "filename": "DeepSeek-V4.1-Flash-1214-MXFP4-experts-00001-of-00009.gguf",
+  "quant_author": "antirez",
+  "quant_type": "MXFP4",
+  "size_hint": "502 GB",
+  "llm_author": "DeepSeek",
+  "license_name": "MIT",
+  "license_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/blob/main/LICENSE",
+  "gpu_tip": "Apple Silicon only: kodo runs this model on DwarfStar's Metal backend with SSD streaming, which has no NVIDIA or Windows path in kodo yet. The model needs 502GB of free disk.",
+  "mac_tip": "DwarfStar's reference build, made by its author: the checkpoint's native MXFP4 routed experts, Q8_0 attention and shared layers. It downloads as nine parts that kodo joins into one 502GB file on the fly (no extra disk, no CPU work) and checks against the published checksum. DwarfStar keeps the 9.4GB of dense weights in memory and reads the experts from the SSD through a cache sized to the machine. Measured on a 128GB M5 Max at the default 128K context: about 94GB planned, roughly 12 tokens/s. A 64GB Mac (emulated) plans about 46GB and runs at roughly 6.5 tokens/s. Keep the file on the internal SSD.",
+  "context_window": 1048576,
+  "min_memory": 64,
+  "memory": 128,
+  "mtp_supported": false,
+  "engine": "ds4",
+  "knobs": [
+    "ds4-context",
+    "ds4-ssd-streaming",
+    "ds4-expert-cache"
+  ],
+  "knob_defaults": {}
+}

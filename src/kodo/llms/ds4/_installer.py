@@ -3,18 +3,15 @@
 DwarfStar publishes no binaries: its README's install is ``git clone`` and
 ``make``. kodo does the same without needing git — it downloads the pinned
 commit's source tarball from GitHub, checks it against a pinned SHA-256,
-unpacks it under ``~/.kodo/ds4/<commit>/`` and runs ``make ds4-server`` there,
-plus ``make libds4quants.dylib`` in ``gguf-tools/`` (DwarfStar's own C
-quantizers, which the model conversion drives through ctypes; see
-:mod:`._quants`). The build needs a
-C compiler and ``make`` (on macOS, the Xcode Command Line Tools; Metal shaders
+unpacks it under ``~/.kodo/ds4/<commit>/`` and runs ``make ds4-server`` there.
+The build needs a C compiler and ``make`` (on macOS, the Xcode Command Line Tools; Metal shaders
 are compiled by ``ds4-server`` itself at startup from ``metal/*.metal``, which
 is why the server is always launched with ``--chdir`` pointing at the source
 tree).
 
 The commit is pinned (:data:`DS4_COMMIT`) because DwarfStar changes fast and
-its GGUF layout checks are strict: a ds4 model file kodo builds was verified
-against this commit's loader (doc/DS4_BACKEND.md §3). DwarfStar has no
+its GGUF layout checks are strict: the model files kodo ships were checked
+against this commit's loader and its ``download_model.sh`` (doc/DS4_BACKEND.md §3). DwarfStar has no
 releases, so the commit *is* the version the settings panel shows. Moving the
 pin is a code change, like a ``llamacpp_version`` bump, and comes with the new
 tarball's :data:`DS4_TARBALL_SHA256` and :data:`DS4_TARBALL_SIZE` (GitHub's
@@ -69,7 +66,6 @@ DS4_TARBALL_SIZE = 16721471
 _TARBALL_URL = "https://github.com/antirez/ds4/archive/{commit}.tar.gz"
 _META_NAME = "ds4-meta.json"
 _SERVER_BINARY = "ds4-server"
-_QUANTS_LIBRARY = "libds4quants.dylib"
 
 #: ``progress(percent, message)``: 0-99 while working, 100 once done.
 ProgressFn = Callable[[int, str], None]
@@ -83,15 +79,11 @@ class Ds4Install:
         commit: The source commit it was built from.
         source_dir: The unpacked source tree (``ds4-server --chdir`` target).
         executable: The ``ds4-server`` binary.
-        quants_library: ``gguf-tools/libds4quants.dylib``; builds made before
-            it was part of the install lack it until the next
-            :func:`install_ds4`.
     """
 
     commit: str
     source_dir: Path
     executable: Path
-    quants_library: Path
 
 
 def _root(kodo_dir: Path) -> Path:
@@ -112,14 +104,10 @@ def find_ds4_install(kodo_dir: Path) -> Ds4Install | None:
     meta = _root(kodo_dir) / _META_NAME
     try:
         data = json.loads(meta.read_text(encoding="utf-8"))
-        source_dir = Path(str(data["source_dir"]))
         install = Ds4Install(
             commit=str(data["commit"]),
-            source_dir=source_dir,
+            source_dir=Path(str(data["source_dir"])),
             executable=Path(str(data["executable"])),
-            quants_library=Path(
-                str(data.get("quants_library", source_dir / "gguf-tools" / _QUANTS_LIBRARY))
-            ),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -190,19 +178,11 @@ def _write_meta(root: Path, install: Ds4Install) -> None:
                 "commit": install.commit,
                 "source_dir": str(install.source_dir),
                 "executable": str(install.executable),
-                "quants_library": str(install.quants_library),
             },
             indent=2,
         ),
         encoding="utf-8",
     )
-
-
-def _build_quants(install: Ds4Install, progress: ProgressFn) -> None:
-    progress(90, "Building DwarfStar's quantizer library (gguf-tools)")
-    _make(install.source_dir / "gguf-tools", _QUANTS_LIBRARY)
-    if not install.quants_library.is_file():
-        raise RuntimeError(f"the DwarfStar build produced no {_QUANTS_LIBRARY}")
 
 
 def _build_sync(kodo_dir: Path, progress: ProgressFn) -> Ds4Install:
@@ -230,13 +210,7 @@ def _build_sync(kodo_dir: Path, progress: ProgressFn) -> Ds4Install:
     executable = source_dir / _SERVER_BINARY
     if not executable.is_file():
         raise RuntimeError("the DwarfStar build produced no ds4-server")
-    install = Ds4Install(
-        commit=DS4_COMMIT,
-        source_dir=source_dir,
-        executable=executable,
-        quants_library=source_dir / "gguf-tools" / _QUANTS_LIBRARY,
-    )
-    _build_quants(install, progress)
+    install = Ds4Install(commit=DS4_COMMIT, source_dir=source_dir, executable=executable)
     progress(98, "Recording the install")
     _write_meta(root, install)
     for other in root.iterdir():
@@ -254,8 +228,7 @@ def install_ds4(kodo_dir: Path, progress: ProgressFn | None = None) -> Ds4Instal
     Blocking; serialized with every other install or uninstall in this
     process, so the settings panel's install and a model install that needs
     DwarfStar never build at the same time. A build of an older pin is
-    replaced. A pinned build from before the quantizer library was part of
-    the install gets just the library built.
+    replaced.
 
     Args:
         kodo_dir (Path): User-level ``~/.kodo`` directory.
@@ -275,9 +248,6 @@ def install_ds4(kodo_dir: Path, progress: ProgressFn | None = None) -> Ds4Instal
         install = find_ds4_install(kodo_dir)
         if install is None or install.commit != DS4_COMMIT:
             install = _build_sync(kodo_dir, report)
-        elif not install.quants_library.is_file():
-            _build_quants(install, report)
-            _write_meta(_root(kodo_dir), install)
         report(100, f"DwarfStar {DS4_COMMIT[:12]} is installed")
         return install
 
