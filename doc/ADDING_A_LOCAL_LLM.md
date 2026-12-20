@@ -19,7 +19,7 @@
 > first family is `catalog/DeepSeek-V4.1-Flash-1214/`. **Since 2026-12-20 kodo
 > ships only ready-made DwarfStar-layout GGUFs** (antirez's, the ones the
 > pinned DwarfStar's `download_model.sh` fetches, which also lists their
-> sizes and SHA-256s). A split one is merged while it downloads
+> sizes and SHA-256s where it knows the file). A split one is merged while it downloads
 > (DS4_BACKEND.md §3b). unsloth's llama.cpp-layout quants don't run on
 > DwarfStar as published (§3a), and the converter that rebuilt them was
 > removed (D18).
@@ -33,6 +33,14 @@
 > (`_thinking.py`) plus its kodo-vsix tier labels, and an `_eras.py` date.
 > When its GGUF has an MTP layer (`nextn_predict_layers` > 0) the entry lists
 > `ds4-mtp` and sets `"mtp_supported": true` (DS4_BACKEND.md D23–D26).
+> The third is `catalog/GLM-5.3-Flash/`: when DwarfStar intends a file to run
+> fully resident on a 128 GB Mac and the measured streaming plan caches only
+> part of its experts there, the entry sets
+> `"knob_defaults": {"ds4-ssd-streaming": "off"}` (D34); a file resident only
+> on a bigger Mac keeps streaming on. When `download_model.sh` lists no
+> checksum for a file (GLM-5.3-Flash), the spec carries Hugging Face's LFS
+> size and SHA-256, and the family README says DwarfStar does not confirm
+> them (D29).
 
 A working guide to adding a new local model family to kodo's shipped catalog,
 or more quants to an existing family. It holds the rules and traps that came

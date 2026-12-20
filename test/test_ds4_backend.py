@@ -25,8 +25,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+import kodo.llms.ds4
 from kodo.common import Envelope
 from kodo.llms import (
+    DS4_GLM_REASONING_EFFORT_FAMILY,
     DS4_THINKING_FAMILIES,
     ENGINE_DS4,
     ENGINE_LLAMACPP,
@@ -34,6 +36,7 @@ from kodo.llms import (
     Message,
     get_local_registry,
     local_thinking_family,
+    local_thinking_tiers,
     resolve_default_profile_args,
     resolve_effective_llama_config,
 )
@@ -233,6 +236,65 @@ def test_a_ds4_family_never_gets_a_llama_cpp_mtp_head(tmp_path: Path) -> None:
     assert [k.id for k in served.knobs] == [k.id for k in entry.knobs]
     assert MTP_DRAFT_MODEL_FLAG not in resolve_default_profile_args(tmp_path, served)
     assert missing_mtp_sidecars(served, tmp_path) == ()
+
+
+def test_every_pinned_ds4_model_is_offered_by_a_shipped_entry(tmp_path: Path) -> None:
+    """A spec no catalog file names is a model kodo pins but nobody can install."""
+    specs = [v for v in vars(kodo.llms.ds4).values() if isinstance(v, Ds4ModelSpec)]
+    assert specs, "kodo.llms.ds4 exports no pinned model"
+    offered = [ds4_model_for(e.repo_id, e.filename) for e in _ds4_entries(tmp_path)]
+    for spec in specs:
+        assert any(o is spec for o in offered), spec.files[0]
+
+
+def test_a_ds4_option_named_default_is_the_default_of_every_entry_listing_it(
+    tmp_path: Path,
+) -> None:
+    """An entry can override a knob's default, so "(default)" must not lie to it."""
+    for entry in _ds4_entries(tmp_path):
+        for knob in entry.knobs:
+            chosen = entry.knob_defaults.get(knob.id, knob.resolved_default())
+            for option in knob.options:
+                if "(default)" in option.name:
+                    assert option.id == chosen, (entry.name, knob.id, option.id)
+
+
+def test_a_ds4_entry_runs_resident_or_streams_as_its_defaults_say(tmp_path: Path) -> None:
+    resident = [
+        e for e in _ds4_entries(tmp_path) if e.knob_defaults.get("ds4-ssd-streaming") == "off"
+    ]
+    assert resident, "this test needs a shipped ds4 entry that runs fully resident by default"
+    for entry in _ds4_entries(tmp_path):
+        args = resolve_default_profile_args(tmp_path, entry)
+        streams = entry not in resident
+        assert ("--ssd-streaming" in args) == streams, entry.name
+        assert ("with SSD streaming" in entry.gpu_tip) == streams, entry.name
+
+
+def _glm_entries(kodo_dir: Path) -> list[object]:
+    entries = [e for e in _ds4_entries(kodo_dir) if e.base_llm in DS4_GLM_REASONING_EFFORT_FAMILY]
+    assert entries, "these tests need the shipped GLM-5.3-Flash DwarfStar entries"
+    return entries
+
+
+def test_glm_offers_a_context_at_which_ds4_honours_max_effort(tmp_path: Path) -> None:
+    """ds4 runs GLM's ``max`` as ``high`` below 393,216 tokens (ds4_think_mode_for_context)."""
+    assert "max" in local_thinking_tiers(next(iter(DS4_GLM_REASONING_EFFORT_FAMILY))), (
+        "this test assumes the GLM DwarfStar family offers max; update it if that changes"
+    )
+    for entry in _glm_entries(tmp_path):
+        context = next(k for k in entry.knobs if "--ctx" in knob_owned_flags(k))
+        sizes = {int(o.llama_args["--ctx"]) for o in context.options}
+        assert any(size >= 393_216 for size in sizes), entry.name
+
+
+def test_glm_never_launches_with_flags_ds4_refuses_for_it(tmp_path: Path) -> None:
+    """On GLM DwarfStar refuses ``--prefill-chunk``, ``--mtp-model`` and ``--power`` below 100."""
+    refused = {"--prefill-chunk", "--mtp-model", "--power"}
+    for entry in _glm_entries(tmp_path):
+        assert not refused & set(resolve_default_profile_args(tmp_path, entry)), entry.name
+        for knob in entry.knobs:
+            assert not refused & knob_owned_flags(knob), (entry.name, knob.id)
 
 
 def test_a_ds4_file_starts_from_ds4_base_args_not_llama_ones() -> None:

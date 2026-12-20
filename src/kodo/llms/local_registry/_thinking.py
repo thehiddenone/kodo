@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 __all__ = [
+    "DS4_GLM_REASONING_EFFORT_FAMILY",
     "DS4_QWEN38_REASONING_EFFORT_FAMILY",
     "DS4_REASONING_EFFORT_FAMILY",
     "DS4_THINKING_FAMILIES",
@@ -155,6 +156,20 @@ DS4_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"DeepSeek-V4.1-Flash-12
 #: ``off`` is a value ds4-server rejects with HTTP 400.
 DS4_QWEN38_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Qwen38-Flash-Next-DwarfStar"})
 
+#: base_llm values of GLM-5.3-Flash served by DwarfStar. The same wire as
+#: :data:`DS4_REASONING_EFFORT_FAMILY`, but ds4 renders GLM's effort line with
+#: only two levels (``ds4_glm_reasoning_effort_text``): ``low``, ``medium`` and
+#: ``high`` all as "Reasoning Effort: High", ``max`` as "Reasoning Effort:
+#: Max", and ``none`` as an empty think block. So kodo offers ``off``,
+#: ``high`` (ds4-server's own default) and ``max``; a ``low`` tier would be
+#: ``high`` under another name. ds4 runs ``max`` as ``high`` when ``--ctx`` is
+#: below 393,216 on GLM (``ds4_think_mode_for_context``), so the family's
+#: context knob offers 384K. The model's card defaults to ``max``; kodo starts
+#: at ``high`` because its default context is 128K, where ``max`` would only
+#: be ``high`` anyway. Never sent as a number: ``"1"``-``"100"`` render as Max
+#: and skip that context check.
+DS4_GLM_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"GLM-5.3-Flash"})
+
 #: The Qwen family's top tier, and the only one with no budget at all: it sends
 #: ``thinking_budget_tokens: -1`` and no ``max_tokens``, so llama-server
 #: generates until the model ends its thinking itself or the slot's context is
@@ -258,6 +273,14 @@ DS4_THINKING_FAMILIES: tuple[Ds4ThinkingFamily, ...] = (
         tiers=(DS4_THINKING_OFF_TIER, "low", "medium", "xhigh"),
         default_tier="xhigh",
         wire_values=("none", "low", "medium", "xhigh"),
+    ),
+    # GLM-5.3-Flash: high (ds4's default) and max (needs --ctx >= 393216).
+    Ds4ThinkingFamily(
+        name="ds4_glm_reasoning_effort",
+        members=DS4_GLM_REASONING_EFFORT_FAMILY,
+        tiers=(DS4_THINKING_OFF_TIER, "high", "max"),
+        default_tier="high",
+        wire_values=("none", "high", "max"),
     ),
 )
 
@@ -491,8 +514,9 @@ def local_thinking_family(base_llm: str) -> str | None:
         ``"qwen4_reasoning_effort"``, ``"inkling_reasoning_effort"``,
         ``"muse_glimmer_reasoning_strength"``, the name of a
         :data:`DS4_THINKING_FAMILIES` row (``"ds4_reasoning_effort"``,
-        ``"ds4_qwen38_reasoning_effort"``…), or ``None`` (includes every
-        ``custom_*`` entry, whose ``base_llm`` is always ``""``).
+        ``"ds4_qwen38_reasoning_effort"``, ``"ds4_glm_reasoning_effort"``…),
+        or ``None`` (includes every ``custom_*`` entry, whose ``base_llm`` is
+        always ``""``).
     """
     if base_llm in QWEN_REASONING_BUDGET_FAMILY:
         return "qwen_reasoning_budget"

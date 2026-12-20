@@ -1,0 +1,25 @@
+{
+  "description": "GLM 5.3 Flash Q4_K by antirez (DwarfStar)",
+  "repo_id": "antirez/glm-5.3-flash-gguf",
+  "filename": "GLM-5.3-Flash-Q4_K.gguf",
+  "quant_author": "antirez",
+  "quant_type": "Q4_K",
+  "size_hint": "191 GB",
+  "llm_author": "Z.ai",
+  "license_name": "MIT",
+  "license_url": "https://huggingface.co/zai-org/GLM-5.3-Flash/blob/main/LICENSE",
+  "gpu_tip": "Apple Silicon only: kodo runs this model on DwarfStar's Metal backend with SSD streaming, which has no NVIDIA or Windows path in kodo yet. The model needs 191GB of free disk.",
+  "mac_tip": "DwarfStar's Q4_K pack, published by its author: Q4_K routed experts, BF16 KDA projections, embeddings and output, Q8_0 attention, dense and shared-expert layers, and the built-in MTP block. One 191GB file. With SSD streaming DwarfStar keeps 14.5GB of dense weights in memory and caches the experts: on a 128GB Mac at the default 128K context it plans about 91GB and caches 39% of them (DwarfStar's startup plan, measured by kodo), and DwarfStar's own run on that Mac generated about 12-15 tokens/s without MTP. It fits fully resident only from 256GB, the size DwarfStar recommends for this file. Keep the file on the internal SSD.",
+  "context_window": 1048576,
+  "min_memory": 128,
+  "memory": 256,
+  "mtp_supported": true,
+  "engine": "ds4",
+  "knobs": [
+    "ds4-context-glm53",
+    "ds4-ssd-streaming",
+    "ds4-expert-cache",
+    "ds4-mtp"
+  ],
+  "knob_defaults": {}
+}

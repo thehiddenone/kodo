@@ -15,6 +15,7 @@ and min-p 0.05, and a session's sampling overrides still reach it per request.
   - :data:`DS4_CONTEXT_KNOB` — DeepSeek V4.1 (``ds4-context``; its id predates
     the per-family rule and is kept so stored selections survive).
   - :data:`DS4_CONTEXT_QWEN38_KNOB` — Qwen3.8-Flash-Next (``ds4-context-qwen38``).
+  - :data:`DS4_CONTEXT_GLM53_KNOB` — GLM-5.3-Flash (``ds4-context-glm53``).
 
 - :data:`DS4_SSD_STREAMING_KNOB` — ``--ssd-streaming``. On: the dense weights
   stay resident and routed experts are read from the GGUF through an
@@ -40,6 +41,7 @@ from ._knobs import KnobKind, KnobOption, LlamaKnob
 
 __all__ = [
     "DS4_BASE_ARGS",
+    "DS4_CONTEXT_GLM53_KNOB",
     "DS4_CONTEXT_KNOB",
     "DS4_CONTEXT_QWEN38_KNOB",
     "DS4_EXPERT_CACHE_KNOB",
@@ -181,6 +183,83 @@ DS4_CONTEXT_QWEN38_KNOB = LlamaKnob(
     default_option="128k",
 )
 
+#: GLM-5.3-Flash's context knob. Its native length is 1,048,576 tokens, the
+#: most DwarfStar accepts for GLM. GLM 5.3 allocates a compact F16 DSA cache
+#: for the whole context up front (the 11 DSA/indexer trunk layers, each 512
+#: latent plus RoPE key values per token, plus the indexer pools), next to
+#: about 3 GiB of fixed graph buffers; the KV figures are DwarfStar's own
+#: startup plans on a 128GB Mac (2026-12-20, sparse stand-in files,
+#: catalog/GLM-5.3-Flash/README.md). ds4 runs reasoning effort ``max`` as
+#: ``high`` below 393,216 tokens on GLM, hence the 384K option.
+DS4_CONTEXT_GLM53_KNOB = LlamaKnob(
+    id="ds4-context-glm53",
+    name="Context window",
+    description=(
+        "How many tokens DwarfStar allocates for the conversation. GLM-5.3-Flash's compact KV "
+        "cache costs about 1.1GB per 100K tokens, on top of about 3GB of buffers, and "
+        "DwarfStar reserves it all up front. With SSD streaming on a 128GB Mac the expert "
+        "cache is the same at every size up to 384K. Reasoning effort Max needs at least "
+        "384K; below that DwarfStar runs Max requests at High."
+    ),
+    kind=KnobKind.DROPDOWN,
+    options=(
+        KnobOption(
+            id="32k",
+            name="32K",
+            description=(
+                "0.4GB of KV cache. The size DwarfStar's own guide starts the Q2 file at; short "
+                "for an agent session that reads many files."
+            ),
+            llama_args={"--ctx": "32768"},
+        ),
+        KnobOption(
+            id="64k",
+            name="64K",
+            description="0.7GB of KV cache.",
+            llama_args={"--ctx": "65536"},
+        ),
+        KnobOption(
+            id="128k",
+            name="128K (default)",
+            description="A long agent session: 1.5GB of KV cache.",
+            llama_args={"--ctx": "131072"},
+        ),
+        KnobOption(
+            id="256k",
+            name="256K",
+            description="A very long session: 2.9GB of KV cache.",
+            llama_args={"--ctx": "262144"},
+        ),
+        KnobOption(
+            id="384k",
+            name="384K (enables Max effort)",
+            description=(
+                "The smallest context at which DwarfStar honours reasoning effort Max on GLM "
+                "(it needs 393,216 tokens): 4.4GB of KV cache."
+            ),
+            llama_args={"--ctx": "393216"},
+        ),
+        KnobOption(
+            id="1m",
+            name="Native (1M)",
+            description=(
+                "The full length GLM-5.3-Flash was trained at, and the most DwarfStar accepts: "
+                "11.7GB of KV cache. With SSD streaming on a 128GB Mac that is 7GB less expert "
+                "cache than 128K; fully resident, the Q2 file then needs about 105GB, too close "
+                "to a 128GB Mac's limit."
+            ),
+            llama_args={"--ctx": "1048576"},
+        ),
+    ),
+    default_option="128k",
+)
+
+#: On by default. An entry whose file DwarfStar intends to run fully resident
+#: on a 128GB Mac, where the measured streaming plan caches only part of its
+#: experts, turns it off in its ``knob_defaults`` (the GLM-5.3-Flash Q2 file,
+#: doc/DS4_BACKEND.md D34), so no option name says "(default)". A file that
+#: needs a bigger Mac to run resident keeps streaming on, since that is the
+#: only mode that starts on 128GB.
 DS4_SSD_STREAMING_KNOB = LlamaKnob(
     id="ds4-ssd-streaming",
     name="SSD streaming",
@@ -188,13 +267,14 @@ DS4_SSD_STREAMING_KNOB = LlamaKnob(
         "Whether DwarfStar keeps every weight in memory or streams the routed experts from the "
         "model file on the SSD. Streaming is what lets a model far larger than the machine's "
         "memory run at all: only the experts a token needs are read, through an in-memory "
-        "cache of the most used ones. Keep the model on a fast internal SSD."
+        "cache of the most used ones. Keep the model on a fast internal SSD. On by default, "
+        "except for a model file DwarfStar intends to run fully resident on a 128GB Mac."
     ),
     kind=KnobKind.DROPDOWN,
     options=(
         KnobOption(
             id="on",
-            name="On (default)",
+            name="On",
             description=(
                 "Dense weights resident, routed experts streamed from the SSD through a cache. "
                 "Required unless the whole model fits in memory."
@@ -304,6 +384,7 @@ DS4_MTP_KNOB = LlamaKnob(
 DS4_KNOBS: tuple[LlamaKnob, ...] = (
     DS4_CONTEXT_KNOB,
     DS4_CONTEXT_QWEN38_KNOB,
+    DS4_CONTEXT_GLM53_KNOB,
     DS4_SSD_STREAMING_KNOB,
     DS4_EXPERT_CACHE_KNOB,
     DS4_MTP_KNOB,

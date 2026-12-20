@@ -1227,6 +1227,8 @@ Sent once after every `local_llm.*` / `llama_server_override.*` mutation (§7.6)
     "Qwen38-Flash-Next-DwarfStar": { "family": "ds4_qwen38_reasoning_effort",
                                       "tiers": ["off", "low", "medium", "xhigh"],
                                       "default": "xhigh" },
+    "GLM-5.3-Flash": { "family": "ds4_glm_reasoning_effort",
+                        "tiers": ["off", "high", "max"], "default": "high" },
     "MuseGlimmer-30B": { "family": "muse_glimmer_reasoning_strength",
                           "tiers": ["low", "medium", "high", "xhigh"], "default": "high" },
     "anthropic": { "family": "anthropic_effort",

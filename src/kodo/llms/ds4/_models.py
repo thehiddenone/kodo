@@ -2,7 +2,8 @@
 
 DwarfStar loads only GGUFs in its own layout. kodo ships the files DwarfStar's
 author publishes for it (``antirez/deepseek-v4.1-flash-gguf``,
-``antirez/qwen3.8-flash-next-gguf``), each repo pinned to one commit, so
+``antirez/qwen3.8-flash-next-gguf``, ``antirez/glm-5.3-flash-gguf``), each
+repo pinned to one commit, so
 nothing is converted or quantized on the user's machine (doc/DS4_BACKEND.md
 §3). A single-file model is an ordinary download. A split one is merged back
 into one file while it downloads (:mod:`._merge`), recorded through the model
@@ -25,6 +26,8 @@ from ._spec import Ds4ModelSpec
 __all__ = [
     "ANTIREZ_DS41_1214_MXFP4",
     "ANTIREZ_DS41_1214_Q2",
+    "ANTIREZ_GLM_53_FLASH_Q2",
+    "ANTIREZ_GLM_53_FLASH_Q4_K",
     "ANTIREZ_QWEN38_FLASH_NEXT_Q2",
     "ANTIREZ_QWEN38_FLASH_NEXT_Q4",
     "ds4_model_for",
@@ -94,6 +97,37 @@ ANTIREZ_QWEN38_FLASH_NEXT_Q4 = Ds4ModelSpec(
     sha256="680944460a8cbe93ba8b6d7b6107213ffb7e22320bd913000e563ca0a0f25a8a",
 )
 
+_ANTIREZ_GLM53_REPO = "antirez/glm-5.3-flash-gguf"
+#: The repo commit the files are read at (2026-08-28). The pinned DwarfStar's
+#: ``download_model.sh`` checks no GLM 5.3 file, so the sizes and SHA-256s are
+#: Hugging Face's LFS values at this commit.
+_ANTIREZ_GLM53_REVISION = "b2fa29d7a6b410db11221c904973967b80b760f5"
+
+#: GLM-5.3-Flash in DwarfStar's Q2: IQ2_XXS routed gate/up and Q2_K down
+#: experts (imatrix-calibrated), Q8_0 attention, dense FFN, shared experts and
+#: most KDA projections, Q4_K for ``kda_q``/``kda_k``, and the built-in MTP
+#: block (``blk.45``). One file.
+ANTIREZ_GLM_53_FLASH_Q2 = Ds4ModelSpec(
+    repo_id=_ANTIREZ_GLM53_REPO,
+    revision=_ANTIREZ_GLM53_REVISION,
+    files=("GLM-5.3-Flash-Q2.gguf",),
+    output_filename="GLM-5.3-Flash-Q2.gguf",
+    size=96_505_816_384,
+    sha256="e81fd6241c6e55a64e1e14e47a3eab61a173fa8d7e4b5c1d1848827119705b32",
+)
+
+#: GLM-5.3-Flash in DwarfStar's Q4_K: Q4_K routed gate, up and down experts,
+#: BF16 KDA projections, embeddings and output, Q8_0 attention, dense FFN and
+#: shared experts, and the built-in MTP block. One file.
+ANTIREZ_GLM_53_FLASH_Q4_K = Ds4ModelSpec(
+    repo_id=_ANTIREZ_GLM53_REPO,
+    revision=_ANTIREZ_GLM53_REVISION,
+    files=("GLM-5.3-Flash-Q4_K.gguf",),
+    output_filename="GLM-5.3-Flash-Q4_K.gguf",
+    size=190_875_526_464,
+    sha256="c7a0d950363238dd7804782c88340d737775aba53a15f8d4fdcc34e984f25221",
+)
+
 _MODELS: dict[tuple[str, str], Ds4ModelSpec] = {
     (spec.repo_id, spec.files[0]): spec
     for spec in (
@@ -101,6 +135,8 @@ _MODELS: dict[tuple[str, str], Ds4ModelSpec] = {
         ANTIREZ_DS41_1214_MXFP4,
         ANTIREZ_QWEN38_FLASH_NEXT_Q2,
         ANTIREZ_QWEN38_FLASH_NEXT_Q4,
+        ANTIREZ_GLM_53_FLASH_Q2,
+        ANTIREZ_GLM_53_FLASH_Q4_K,
     )
 }
 

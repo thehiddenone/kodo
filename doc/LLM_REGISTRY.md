@@ -1673,7 +1673,8 @@ to a ds4 launch.
 **Update 2026-12-20 (more DwarfStar families):** the ds4 knob set is now
 `ds4-context` (DeepSeek V4.1's context; its id predates the per-family rule),
 one `ds4-context-<family>` knob per further DwarfStar family
-(`ds4-context-qwen38` for `Qwen38-Flash-Next-DwarfStar`), `ds4-ssd-streaming`,
+(`ds4-context-qwen38` for `Qwen38-Flash-Next-DwarfStar`, `ds4-context-glm53`
+for `GLM-5.3-Flash`), `ds4-ssd-streaming`,
 `ds4-expert-cache` and `ds4-mtp`. An entry lists exactly one context knob,
 because they all own `--ctx`. `ds4-mtp` (`--mtp --mtp-exact-sampling`, on by
 default) is DwarfStar's built-in MTP, listed only by entries whose GGUF has an
@@ -1682,7 +1683,11 @@ counts it, §4.6). A family's MTP heads (`mtp_sidecars.json`) never attach to a
 ds4 entry. DwarfStar files of a model kodo also ships on llama.cpp live in
 their own family directory (`Qwen38-Flash-Next-DwarfStar` beside
 `Qwen38-Flash-Next`), since the directory decides the thinking family and the
-heads (doc/DS4_BACKEND.md D23–D25).
+heads (doc/DS4_BACKEND.md D23–D25). `ds4-ssd-streaming` is on by default,
+but an entry whose file DwarfStar intends to run fully resident on a 128 GB
+Mac turns it off in `knob_defaults` (`antirez-glm-53-flash-q2`, D34; a file
+that is resident only on a bigger Mac, such as `antirez-glm-53-flash-q4-k`,
+keeps streaming on), so the knob's option names no longer say "(default)".
 
 Every `hardcoded_hf` entry is a JSON file, laid out as
 `<root>/<base_llm>/<name>.json` under one of two roots:
@@ -2140,7 +2145,8 @@ were made from (2026-04-29), which re-released the same model; the
 A DwarfStar family of a model kodo also ships on llama.cpp takes the same
 base model's date: `Qwen38-Flash-Next-DwarfStar` is 2026-08-24, like
 `Qwen38-Flash-Next` (both `Qwen/Qwen3.8-Flash-Next`), and is modern for the
-same reason.
+same reason. `GLM-5.3-Flash` (DwarfStar only) takes `zai-org/GLM-5.3-Flash`'s
+2026-08-25, the repo antirez's files were quantized from.
 
 **Families the tables don't name.** A family with no date that is not
 superseded is modern: a user catalog family kodo does not ship, and every
@@ -2681,6 +2687,16 @@ setting):
   same model ride `chat_template_kwargs`, cap `max_tokens` at 8192 and have no
   `off`. See `catalog/Qwen38-Flash-Next-DwarfStar/README.md`.
 
+- **`ds4_glm_reasoning_effort`** (3 tiers: `off`, `high`, `max`) —
+  `GLM-5.3-Flash` (`DS4_GLM_REASONING_EFFORT_FAMILY`, 2026-12-20),
+  GLM-5.3-Flash on DwarfStar. Sent as `none`/`high`/`max`. ds4 renders `low`,
+  `medium` and `high` all as "Reasoning Effort: High" and `max` as
+  "Reasoning Effort: Max", so a `low` tier would repeat `high`. Default
+  `high`, ds4-server's own default (the card defaults to `max`). ds4 runs
+  `max` as `high` below `--ctx` 393216 on GLM, so `ds4-context-glm53` offers
+  384K and kodo-vsix's `max` description says so. See
+  `catalog/GLM-5.3-Flash/README.md`.
+
 - **`muse_glimmer_reasoning_strength`** (4 tiers: `low`, `medium`, `high`,
   `xhigh`) — `MuseGlimmer-30B` (`MUSE_GLIMMER_REASONING_STRENGTH_FAMILY`).
   The same per-request template-argument mechanism as the two effort
@@ -3156,8 +3172,9 @@ choice), not `spec-decoding-mtp`, and `offers_builtin_mtp` counts either, so
 the invariant is still "`mtp_supported` == offers built-in MTP". Both
 `Qwen38-Flash-Next-DwarfStar` entries have it
 (`qwen4exp.nextn_predict_layers = 1` and the `blk.48.nextn.*` tensors in both
-antirez files, read 2026-12-20). The DeepSeek-V4.1-Flash-1214 entries don't
-(no `nextn_predict_layers` key).
+antirez files, read 2026-12-20), and so do both `GLM-5.3-Flash` entries
+(`glm5-next.nextn_predict_layers = 1`, the `blk.45.nextn.*` tensors). The
+DeepSeek-V4.1-Flash-1214 entries don't (no `nextn_predict_layers` key).
 
 **Which context knob an Ornith entry takes is decided by the GGUF's
 architecture key, not by the family name** — the 35B-A3B and 9B builds of

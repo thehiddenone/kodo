@@ -87,6 +87,7 @@ from .cloud_catalog import (
 )
 from .local_registry import (
     BASE_LLAMA_ARGS,
+    DS4_GLM_REASONING_EFFORT_FAMILY,
     DS4_QWEN38_REASONING_EFFORT_FAMILY,
     DS4_REASONING_EFFORT_FAMILY,
     DS4_THINKING_FAMILIES,
@@ -155,6 +156,7 @@ from .local_registry import (
 
 __all__ = [
     "BASE_LLAMA_ARGS",
+    "DS4_GLM_REASONING_EFFORT_FAMILY",
     "DS4_QWEN38_REASONING_EFFORT_FAMILY",
     "DS4_REASONING_EFFORT_FAMILY",
     "DS4_THINKING_FAMILIES",

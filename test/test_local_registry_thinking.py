@@ -158,6 +158,15 @@ def test_qwen38_on_dwarfstar_offers_the_levels_ds4_renders_differently() -> None
     assert family.default_tier == "xhigh"
 
 
+def test_glm_on_dwarfstar_offers_only_the_levels_ds4_renders_differently() -> None:
+    """ds4 renders GLM's low, medium and high all as "Reasoning Effort: High"."""
+    family = ds4_thinking_family("ds4_glm_reasoning_effort")
+    assert family is not None
+    assert family.tiers == ("off", "high", "max")
+    assert [family.wire_value(t) for t in family.tiers] == ["none", "high", "max"]
+    assert family.default_tier == "high"
+
+
 @pytest.mark.parametrize(
     ("tiers", "default", "wire_values"),
     [

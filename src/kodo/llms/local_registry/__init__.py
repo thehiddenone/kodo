@@ -168,6 +168,7 @@ from ._profiles import (
 )
 from ._reserved import RESERVED_LLAMA_ARGS, strip_reserved_llama_args
 from ._thinking import (
+    DS4_GLM_REASONING_EFFORT_FAMILY,
     DS4_QWEN38_REASONING_EFFORT_FAMILY,
     DS4_REASONING_EFFORT_FAMILY,
     DS4_THINKING_FAMILIES,
@@ -196,6 +197,7 @@ __all__ = [
     "DS4_BASE_ARGS",
     "DS4_KNOBS",
     "DS4_MTP_KNOB",
+    "DS4_GLM_REASONING_EFFORT_FAMILY",
     "DS4_QWEN38_REASONING_EFFORT_FAMILY",
     "DS4_REASONING_EFFORT_FAMILY",
     "DS4_THINKING_FAMILIES",

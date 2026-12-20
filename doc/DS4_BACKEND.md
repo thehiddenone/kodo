@@ -14,12 +14,16 @@
 > the groundwork further DwarfStar families reuse: per-family context knobs, a
 > `ds4-mtp` knob for built-in MTP, and table-driven ds4 thinking families
 > (D23–D32).
+> **Since 2026-12-20 a third:** GLM-5.3-Flash (`GLM-5.3-Flash`, antirez's Q2
+> and Q4_K), the first DwarfStar entry kodo runs fully resident by default
+> (its Q2 file on a 128 GB Mac, D34–D35).
 > Related:
 > [LLM_REGISTRY.md](LLM_REGISTRY.md) §4 (catalog entries, knobs),
 > [LOCAL_INFERENCE.md](LOCAL_INFERENCE.md) (the managed local server),
 > [LOCAL_MODEL_MANAGER.md](LOCAL_MODEL_MANAGER.md) (downloads),
-> `catalog/DeepSeek-V4.1-Flash-1214/README.md` and
-> `catalog/Qwen38-Flash-Next-DwarfStar/README.md` (the models).
+> `catalog/DeepSeek-V4.1-Flash-1214/README.md`,
+> `catalog/Qwen38-Flash-Next-DwarfStar/README.md` and
+> `catalog/GLM-5.3-Flash/README.md` (the models).
 
 ## Contents
 
@@ -58,6 +62,7 @@ The DwarfStar families kodo ships:
 |---|---|---|---|
 | `DeepSeek-V4.1-Flash-1214` | DeepSeek V4.1 Flash 1214 (748B-A16B) | Q2, MXFP4 | 2026-12-19 |
 | `Qwen38-Flash-Next-DwarfStar` | Qwen3.8-Flash-Next (125B-A6B plus a 51B n-gram table, built-in MTP) | Q2, Q4 | 2026-12-20 |
+| `GLM-5.3-Flash` | GLM-5.3-Flash (320B-A18B, KDA plus DSA attention, built-in MTP) | Q2, Q4_K | 2026-12-20 |
 
 ## 2. Decisions
 
@@ -307,7 +312,72 @@ first, so its change carries the shared groundwork (D23–D28).
   notes notable commercial terms in a line (Qwen: a separate license for a
   model-as-a-service or "AI Work Assistant" business).
 
+GLM-5.3-Flash came second in this round (the per-entry DwarfStar builds of the
+Ergo round are D33). It reuses D23–D32 as they stand: its own family directory
+and `_eras.py` date (`zai-org/GLM-5.3-Flash`, 2026-08-25), the
+`ds4-context-glm53` knob, `ds4-mtp` on both entries (both files have
+`nextn_predict_layers = 1`), and the `ds4_glm_reasoning_effort` row (`off`/
+`high`/`max` → `none`/`high`/`max`, default `high`, §6). Both DwarfStar-runnable
+files ship (Q2, Q4_K); the FP8 file doesn't load on the pinned DwarfStar and the
+vision encoder is a `--vision` helper (D29). The pinned DwarfStar's
+`download_model.sh` lists no GLM 5.3 checksum, so the SHA-256s are Hugging
+Face's LFS values alone (D29's "where it lists one" case). Two further calls:
+
+- **D34: GLM-5.3-Flash Q2 runs fully resident by default.** D31 defaults
+  `ds4-ssd-streaming` to on unless the measured plan shows streaming is worse
+  on a 128 GB Mac. For this file it does: there the automatic streaming
+  budget caches 11,223 of the 12,384 routed experts (91%,
+  §7), so every pass over the rest, each prefill above all, reads them from
+  the SSD, while the whole file plus context fits in memory (about 94.5 GiB at
+  128K of the 107.5 GiB Metal working set; DwarfStar's QA gate is 94.09 GiB at
+  100K). DwarfStar's docs and QA run this file resident on 128 GB Macs
+  ("Intended for resident inference on 128 GB Macs"), MTP included. So the Q2
+  entry sets `knob_defaults` `{"ds4-ssd-streaming": "off"}`, its `gpu_tip`
+  doesn't claim streaming, and its `mac_tip` says to quit memory-heavy apps
+  first and to turn streaming on if the start fails. The Q4_K entry keeps
+  streaming on (178 GiB can't be resident on 128 GB; DwarfStar: "never try to
+  make it fully resident"). Because an entry can now override the knob's
+  default, its "On (default)" option became "On" (ids and the knob's own
+  default unchanged), and a test checks that no ds4 option named "(default)"
+  is anything but the default of every entry that lists it. Rejected: keeping
+  streaming on for robustness on a busy Mac; the user can switch it on, and
+  the default should be the fast path on the 128 GB Mac DwarfStar intends the
+  file for. Q4_K's `memory` of 256 doesn't make it resident: its defaults
+  have to start on its 128 GB `min_memory` Mac, where only streaming fits, and
+  its README notes that a 256 GB Mac could run it resident with streaming off.
+- **D35: GLM-5.3-Flash memory figures, context and thinking defaults.**
+  `min_memory` is 128 for both files (the smallest Mac DwarfStar documents;
+  nothing is known for 64 GB), `memory` is 128 for Q2 and **256** for Q4_K,
+  DwarfStar's own table row for that file: on 128 GB it streams with 39% of
+  its experts cached (DwarfStar measured about 12–15 t/s generation there), on
+  256 GB it fits resident. The context knob defaults to 128K like the other
+  families; GLM's compact DSA cache is about 1.1 GiB per 100K tokens and the
+  automatic streaming budget gives the expert cache the same size at every
+  context up to 384K. It offers 384K because ds4 runs GLM's `max` as `high`
+  below 393,216 tokens (`ds4_think_mode_for_context`, which doesn't exempt
+  GLM), and 1M, the native length and DwarfStar's limit. The thinking default
+  is `high`, ds4-server's own default, not the card's `max`: at the default
+  128K `max` would run as `high` anyway, and defaulting the context to 384K to
+  make `max` real would cost the resident Q2 about 3 GiB of its little
+  headroom for every session.
+
 ## 3. The model files: antirez's ready-made GGUFs
+
+**Update 2026-12-20 (GLM-5.3-Flash):** two single GGUFs from
+`antirez/glm-5.3-flash-gguf` at commit
+`b2fa29d7a6b410db11221c904973967b80b760f5` (2026-08-28), specs
+`ANTIREZ_GLM_53_FLASH_Q2` and `ANTIREZ_GLM_53_FLASH_Q4_K`:
+
+| entry | file | bytes | SHA-256 (HF LFS; `download_model.sh` lists none) |
+|---|---|---|---|
+| `antirez-glm-53-flash-q2` | `GLM-5.3-Flash-Q2.gguf` | 96,505,816,384 | `e81fd624…5b32` |
+| `antirez-glm-53-flash-q4-k` | `GLM-5.3-Flash-Q4_K.gguf` | 190,875,526,464 | `c7a0d950…5221` |
+
+Both hold the 45 trunk blocks and the MTP block (`blk.45`). Q2 has IQ2_XXS
+gate/up and Q2_K down experts with Q8_0 dense weights (89.87 GiB of tensors),
+Q4_K has Q4_K experts with BF16 KDA projections (177.77 GiB). The repo's FP8
+file (327 GB) is not shipped: the pinned DwarfStar can't load it. Details:
+the family README.
 
 **Update 2026-12-20:** Qwen3.8-Flash-Next's files are two single GGUFs from
 `antirez/qwen3.8-flash-next-gguf` at commit
@@ -460,9 +530,10 @@ exactly one context knob, its family's. kodo adds no
 |---|---|---|---|
 | `ds4-context` | `--ctx` | 32K, 64K, **128K**, 256K, 384K (lets `max` effort apply), 1M | DeepSeek V4.1 |
 | `ds4-context-qwen38` | `--ctx` | 32K, 64K, **128K**, Native (256K) | Qwen3.8-Flash-Next |
-| `ds4-ssd-streaming` | `--ssd-streaming` | **on**, off (fully resident) | all |
+| `ds4-context-glm53` | `--ctx` | 32K, 64K, **128K**, 256K, 384K (lets `max` effort apply), Native (1M) | GLM-5.3-Flash |
+| `ds4-ssd-streaming` | `--ssd-streaming` | **on**, off (fully resident) | all; GLM-5.3-Flash Q2 defaults to off (D34) |
 | `ds4-expert-cache` | `--ssd-streaming-cache-experts` | **automatic**, 32/48/64/80 GB | all |
-| `ds4-mtp` | `--mtp --mtp-exact-sampling` | off, **on** | entries whose GGUF has an MTP layer (Qwen3.8) |
+| `ds4-mtp` | `--mtp --mtp-exact-sampling` | off, **on** | entries whose GGUF has an MTP layer (Qwen3.8, GLM-5.3-Flash) |
 
 User-defined profiles still open the llama.cpp flag catalog in the profile
 editor. A profile for a ds4 entry must be written with ds4 flags by hand.
@@ -475,6 +546,8 @@ Shipped entries:
 | `DeepSeek-V4.1-Flash-1214` | `antirez-deepseek-v41-flash-1214-mxfp4` | 501.6 GB, 9 shards merged on the fly | 501.6 GB | `ANTIREZ_DS41_1214_MXFP4` | 64 / 128 GB |
 | `Qwen38-Flash-Next-DwarfStar` | `antirez-qwen38-flash-next-q2` | 147.2 GB, one file | 147.2 GB | `ANTIREZ_QWEN38_FLASH_NEXT_Q2` | 64 / 64 GB |
 | `Qwen38-Flash-Next-DwarfStar` | `antirez-qwen38-flash-next-q4` | 177.3 GB, one file | 177.3 GB | `ANTIREZ_QWEN38_FLASH_NEXT_Q4` | 64 / 128 GB |
+| `GLM-5.3-Flash` | `antirez-glm-53-flash-q2` | 96.5 GB, one file | 96.5 GB | `ANTIREZ_GLM_53_FLASH_Q2` | 128 / 128 GB (resident by default) |
+| `GLM-5.3-Flash` | `antirez-glm-53-flash-q4-k` | 190.9 GB, one file | 190.9 GB | `ANTIREZ_GLM_53_FLASH_Q4_K` | 128 / 256 GB |
 
 ## 6. Launch and requests
 
@@ -507,6 +580,7 @@ ds4-server's parser accepts `none`, `minimal`, `low`, `medium`, `high`,
 |---|---|---|---|
 | `ds4_reasoning_effort` (DeepSeek V4.1) | `off`→`none`, `low`, `high`, `max` | "Reasoning Effort: N": `low` 50, `high` 75, `max` 100; `medium` renders no line, so it isn't offered | `high` |
 | `ds4_qwen38_reasoning_effort` (Qwen3.8-Flash-Next) | `off`→`none`, `low`, `medium`, `xhigh` | `low` → "set to low"; `medium` → no line (the model's medium); `high`/`xhigh`/`max` → "set to xhigh"; `none` → empty think block | `xhigh` (shown as High) |
+| `ds4_glm_reasoning_effort` (GLM-5.3-Flash) | `off`→`none`, `high`, `max` | `low`/`medium`/`high` → "Reasoning Effort: High"; `max` → "Reasoning Effort: Max", run as High below `--ctx` 393216; `none` → empty think block | `high` |
 
 ds4's V4.1 effort mapping (`ds4_deepseek41_reasoning_effort_text`): `low` = 50,
 `high` = 75 (the model's default), `max` = 100. `max` applies only when
@@ -514,12 +588,36 @@ ds4's V4.1 effort mapping (`ds4_deepseek41_reasoning_effort_text`): `low` = 50,
 ds4's parser but renders no effort line for V4.1, so kodo doesn't offer it.
 Qwen3.8's rendering is `ds4_qwen4_reasoning_effort_text`; the `max` context
 threshold changes nothing there, since `high` and `max` render alike.
+GLM's is `ds4_glm_reasoning_effort_text`, and there the threshold is real
+(`ds4_think_mode_for_context` doesn't exempt GLM), which is why
+`ds4-context-glm53` offers 384K. The integer strings
+`"1"`–`"100"` would render as Max on GLM and skip that check; kodo never sends
+them.
 
 Adoption across a kodo restart reads `engine` from the runtime file and
 rebuilds the config with DwarfStar's binary. `kodo-llama-server` passes the
 entry's engine through. `kodo-memcheck` refuses ds4 entries.
 
 ## 7. Measured on a 128 GB Mac
+
+**GLM-5.3-Flash (2026-12-20), memory plans only.** Same machine, DwarfStar
+`dd23541a2df7`, `--ssd-streaming --mtp --mtp-exact-sampling` (Q4_K's default
+argv; Q2's default is resident, which would load the whole file and was not
+run), on sparse stand-in files (the real 9,515,200-byte header fetched by HTTP
+range at `b2fa29d7`, zeros after it). ds4-server loaded each, printed its plan
+and answered `/v1/models` within 1 s.
+
+| file | 32K | 64K | **128K** | 256K | 384K | 1M | expert cache (up to 384K / at 1M) |
+|---|---|---|---|---|---|---|---|
+| Q2, streaming | 89.36 GiB | 89.78 | 90.64 | 92.10 | 93.55 | 93.85 | 73.98 GiB, 11,223 of 12,384 experts / 66.97 GiB, 10,159 |
+| Q4_K, streaming | 89.36 | — | 90.64 | — | 93.53 | 93.85 | 63.93 GiB, 4,849 / 56.91 GiB, 4,317 |
+
+KV (compact DSA only) is 0.37/0.73/1.46/2.92/4.38/11.69 GiB, buffers
+2.98–3.17 GiB, resident dense weights 8.24 (Q2) or 14.49 GiB (Q4_K), prefill
+reserve 3.80 or 7.59 GiB. The MTP draft state isn't in the plan (allocated on
+the first draft); the Q2 128K plan was identical without `--mtp`. Resident Q2
+is estimated, not measured: 89.87 GiB of weights plus the same KV and buffers,
+about 94.5 GiB at 128K and 104.7 GiB at 1M.
 
 **Qwen3.8-Flash-Next (2026-12-20), memory plans only.** Same machine,
 DwarfStar `dd23541a2df7`, kodo's default argv (`--ssd-streaming --mtp
@@ -596,7 +694,8 @@ cache. That is why the default became **128K**, not the 64K first written: on
   replaces it.
 - **Neither DeepSeek antirez download has been run end to end through kodo
   yet** (366 GB and 502 GB); nor have the two Qwen3.8 ones (147 GB and
-  177 GB, see the Qwen3.8 bullet below). The MXFP4 merge is verified by the
+  177 GB) or the two GLM-5.3-Flash ones (97 GB and 191 GB), see their bullets
+  below. The MXFP4 merge is verified by the
   header identity check in §3b, by tests that split a synthetic model like
   `gguf-split` and merge it back byte for byte (in memory and over HTTP
   range requests), and, on a real install, by the published SHA-256.
@@ -617,6 +716,14 @@ cache. That is why the default became **128K**, not the 64K first written: on
   environment variable (`DS4_QWEN4_YARN_FACTOR` for Qwen3.8) can't be
   offered: a knob option sets flags, not environment variables.
 - **Vision** for Qwen3.8 (`--vision` with ggml-org's mmproj) is not wired.
+- **GLM-5.3-Flash is measured only as memory plans** (sparse files, streaming
+  only): no speed, quality, real download or kodo session, no resident Q2
+  start (its default, D34), and nothing on 64 or 256 GB. DwarfStar publishes
+  no checksum for these files, so their SHA-256s are Hugging Face's alone.
+  GLM MTP under SSD streaming (the Q4_K default) is in no DwarfStar doc or QA
+  item; if it is slower or broken, the Q4_K entry's `knob_defaults` should
+  turn `ds4-mtp` off. GLM's FP8 file and its vision encoder (`--vision`) are
+  not wired.
 - **unsloth's quants can't run on DwarfStar as published** (§3a). A future
   unsloth-only quant would need a converter again; git history before D18
   has one.
