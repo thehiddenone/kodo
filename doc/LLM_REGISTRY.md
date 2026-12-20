@@ -1674,7 +1674,8 @@ to a ds4 launch.
 `ds4-context` (DeepSeek V4.1's context; its id predates the per-family rule),
 one `ds4-context-<family>` knob per further DwarfStar family
 (`ds4-context-qwen38` for `Qwen38-Flash-Next-DwarfStar`, `ds4-context-glm53`
-for `GLM-5.3-Flash`), `ds4-ssd-streaming`,
+for `GLM-5.3-Flash`, `ds4-context-mistral5` for `Mistral-5-Flash-Preview`),
+`ds4-ssd-streaming`,
 `ds4-expert-cache` and `ds4-mtp`. An entry lists exactly one context knob,
 because they all own `--ctx`. `ds4-mtp` (`--mtp --mtp-exact-sampling`, on by
 default) is DwarfStar's built-in MTP, listed only by entries whose GGUF has an
@@ -2146,7 +2147,10 @@ A DwarfStar family of a model kodo also ships on llama.cpp takes the same
 base model's date: `Qwen38-Flash-Next-DwarfStar` is 2026-08-24, like
 `Qwen38-Flash-Next` (both `Qwen/Qwen3.8-Flash-Next`), and is modern for the
 same reason. `GLM-5.3-Flash` (DwarfStar only) takes `zai-org/GLM-5.3-Flash`'s
-2026-08-25, the repo antirez's files were quantized from.
+2026-08-25, the repo antirez's files were quantized from, and
+`Mistral-5-Flash-Preview` (DwarfStar only) takes
+`mistralai/NemoChonk-Flash-422B-A24B-Preview`'s 2026-12-16 for the same
+reason.
 
 **Families the tables don't name.** A family with no date that is not
 superseded is modern: a user catalog family kodo does not ship, and every
@@ -2697,6 +2701,18 @@ setting):
   384K and kodo-vsix's `max` description says so. See
   `catalog/GLM-5.3-Flash/README.md`.
 
+- **`ds4_mistral5_reasoning_effort`** (4 tiers: `off`, `low`, `high`, `max`)
+  — `Mistral-5-Flash-Preview` (`DS4_MISTRAL5_REASONING_EFFORT_FAMILY`,
+  2026-12-20), Mistral 5 Flash Preview on DwarfStar. Sent as
+  `none`/`low`/`high`/`max`. ds4 writes Mistral's Tekken `[MODEL_SETTINGS]`
+  block as `low`, `high` or `max` (`medium` renders as `high`) and ends the
+  prompt with `[THINK]`; `none` writes neither, which omits the request but
+  doesn't stop the model reasoning. Default `high`, the card's and
+  ds4-server's. No context threshold for `max` (ds4 exempts Mistral 5). The
+  same tiers as `ds4_reasoning_effort`, kept a separate family so kodo-vsix
+  can describe Mistral's levels. See
+  `catalog/Mistral-5-Flash-Preview/README.md`.
+
 - **`muse_glimmer_reasoning_strength`** (4 tiers: `low`, `medium`, `high`,
   `xhigh`) — `MuseGlimmer-30B` (`MUSE_GLIMMER_REASONING_STRENGTH_FAMILY`).
   The same per-request template-argument mechanism as the two effort
@@ -3173,7 +3189,9 @@ the invariant is still "`mtp_supported` == offers built-in MTP". Both
 `Qwen38-Flash-Next-DwarfStar` entries have it
 (`qwen4exp.nextn_predict_layers = 1` and the `blk.48.nextn.*` tensors in both
 antirez files, read 2026-12-20), and so do both `GLM-5.3-Flash` entries
-(`glm5-next.nextn_predict_layers = 1`, the `blk.45.nextn.*` tensors). The
+(`glm5-next.nextn_predict_layers = 1`, the `blk.45.nextn.*` tensors) and all
+three `Mistral-5-Flash-Preview` entries (`mistral5.nextn_predict_layers = 1`,
+the `mtp.*` tensors). The
 DeepSeek-V4.1-Flash-1214 entries don't (no `nextn_predict_layers` key).
 
 **Which context knob an Ornith entry takes is decided by the GGUF's

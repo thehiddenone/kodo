@@ -29,6 +29,7 @@ import kodo.llms.ds4
 from kodo.common import Envelope
 from kodo.llms import (
     DS4_GLM_REASONING_EFFORT_FAMILY,
+    DS4_MISTRAL5_REASONING_EFFORT_FAMILY,
     DS4_THINKING_FAMILIES,
     ENGINE_DS4,
     ENGINE_LLAMACPP,
@@ -295,6 +296,57 @@ def test_glm_never_launches_with_flags_ds4_refuses_for_it(tmp_path: Path) -> Non
         assert not refused & set(resolve_default_profile_args(tmp_path, entry)), entry.name
         for knob in entry.knobs:
             assert not refused & knob_owned_flags(knob), (entry.name, knob.id)
+
+
+def test_every_ds4_context_option_sets_the_size_its_id_names() -> None:
+    """``"32k"`` is 32,768 tokens and ``"1m"`` 1,048,576: a typo in a size is caught."""
+    units = {"k": 1024, "m": 1024 * 1024}
+    owners = [k for k in DS4_KNOBS if "--ctx" in knob_owned_flags(k)]
+    assert owners, "this test needs the ds4 context knobs"
+    for knob in owners:
+        for option in knob.options:
+            expected = int(option.id[:-1]) * units[option.id[-1]]
+            assert option.llama_args == {"--ctx": str(expected)}, (knob.id, option.id)
+
+
+def _mistral5_entries(kodo_dir: Path) -> list[object]:
+    entries = [
+        e for e in _ds4_entries(kodo_dir) if e.base_llm in DS4_MISTRAL5_REASONING_EFFORT_FAMILY
+    ]
+    assert entries, "these tests need the shipped Mistral 5 Flash Preview DwarfStar entries"
+    return entries
+
+
+def test_mistral5_context_knob_promises_no_context_for_max_effort(tmp_path: Path) -> None:
+    """ds4 exempts Mistral 5 from the 393,216-token Max threshold, so no option claims it."""
+    assert "max" in local_thinking_tiers(next(iter(DS4_MISTRAL5_REASONING_EFFORT_FAMILY))), (
+        "this test assumes the Mistral 5 DwarfStar family offers max; update it if that changes"
+    )
+    for entry in _mistral5_entries(tmp_path):
+        context = next(k for k in entry.knobs if "--ctx" in knob_owned_flags(k))
+        assert "Max" not in context.description, entry.name
+        for option in context.options:
+            assert "Max" not in option.name, (entry.name, option.id)
+            assert "Max" not in option.description, (entry.name, option.id)
+            assert option.llama_args.get("--ctx") != "393216", (entry.name, option.id)
+
+
+def test_mistral5_launches_streaming_with_its_built_in_mtp_and_no_refused_flag(
+    tmp_path: Path,
+) -> None:
+    """DwarfStar refuses ``--mtp-model``, ``--dspark`` and CPU streaming for Mistral 5.
+
+    Every shipped file is larger than a 128GB Mac's memory, so each one streams
+    by default, and its MTP comes from the file itself. The image encoder
+    inside the file loads with no flag; ``--vision`` would only replace it.
+    """
+    unwanted = {"--mtp-model", "--dspark", "--cpu", "--vision"}
+    for entry in _mistral5_entries(tmp_path):
+        args = resolve_default_profile_args(tmp_path, entry)
+        assert "--ssd-streaming" in args and "--mtp" in args, entry.name
+        assert not unwanted & set(args), entry.name
+        for knob in entry.knobs:
+            assert not unwanted & knob_owned_flags(knob), (entry.name, knob.id)
 
 
 def test_a_ds4_file_starts_from_ds4_base_args_not_llama_ones() -> None:

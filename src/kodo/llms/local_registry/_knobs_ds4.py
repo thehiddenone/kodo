@@ -16,6 +16,8 @@ and min-p 0.05, and a session's sampling overrides still reach it per request.
     the per-family rule and is kept so stored selections survive).
   - :data:`DS4_CONTEXT_QWEN38_KNOB` — Qwen3.8-Flash-Next (``ds4-context-qwen38``).
   - :data:`DS4_CONTEXT_GLM53_KNOB` — GLM-5.3-Flash (``ds4-context-glm53``).
+  - :data:`DS4_CONTEXT_MISTRAL5_KNOB` — Mistral 5 Flash Preview
+    (``ds4-context-mistral5``).
 
 - :data:`DS4_SSD_STREAMING_KNOB` — ``--ssd-streaming``. On: the dense weights
   stay resident and routed experts are read from the GGUF through an
@@ -43,6 +45,7 @@ __all__ = [
     "DS4_BASE_ARGS",
     "DS4_CONTEXT_GLM53_KNOB",
     "DS4_CONTEXT_KNOB",
+    "DS4_CONTEXT_MISTRAL5_KNOB",
     "DS4_CONTEXT_QWEN38_KNOB",
     "DS4_EXPERT_CACHE_KNOB",
     "DS4_KNOBS",
@@ -254,6 +257,78 @@ DS4_CONTEXT_GLM53_KNOB = LlamaKnob(
     default_option="128k",
 )
 
+#: Mistral 5 Flash Preview's context knob. Its native length is 1,048,576
+#: tokens. Unlike the other DwarfStar models it keeps a plain f32 KV cache:
+#: K and V for its 12 attention blocks plus the MTP layer, and the DSA indexer
+#: keys, 33,280 bytes per token, all allocated up front. The figures are
+#: DwarfStar's own startup plans on a 128GB Mac (2026-12-20, sparse stand-in
+#: files, catalog/Mistral-5-Flash-Preview/README.md): the plan stays near
+#: 93.7 GiB, so every GB of KV comes out of the expert cache. There is no
+#: Max-effort threshold to offer: ds4 exempts Mistral 5 from it.
+DS4_CONTEXT_MISTRAL5_KNOB = LlamaKnob(
+    id="ds4-context-mistral5",
+    name="Context window",
+    description=(
+        "How many tokens DwarfStar allocates for the conversation. Mistral 5 Flash keeps a "
+        "full KV cache, about 3.1GB per 100K tokens, and DwarfStar reserves it all up front. "
+        "With SSD streaming every GB of it comes out of the expert cache, so a longer context "
+        "means more experts read from the SSD."
+    ),
+    kind=KnobKind.DROPDOWN,
+    options=(
+        KnobOption(
+            id="32k",
+            name="32K",
+            description=(
+                "1.1GB of KV cache, which leaves 3GB more for the expert cache than 128K on a "
+                "128GB Mac. Short for an agent session that reads many files."
+            ),
+            llama_args={"--ctx": "32768"},
+        ),
+        KnobOption(
+            id="64k",
+            name="64K",
+            description="2.1GB of KV cache, 2GB more expert cache than 128K.",
+            llama_args={"--ctx": "65536"},
+        ),
+        KnobOption(
+            id="128k",
+            name="128K (default)",
+            description=(
+                "A long agent session: 4.1GB of KV cache. Measured on a 128GB Mac with the Q2_K "
+                "file: 63GB of expert cache, about half of the experts."
+            ),
+            llama_args={"--ctx": "131072"},
+        ),
+        KnobOption(
+            id="256k",
+            name="256K",
+            description=(
+                "A very long session: 8.2GB of KV cache, 4GB less expert cache than 128K on a "
+                "128GB Mac."
+            ),
+            llama_args={"--ctx": "262144"},
+        ),
+        KnobOption(
+            id="512k",
+            name="512K",
+            description="16.3GB of KV cache, 12GB less expert cache than 128K on a 128GB Mac.",
+            llama_args={"--ctx": "524288"},
+        ),
+        KnobOption(
+            id="1m",
+            name="Native (1M)",
+            description=(
+                "The model's full native length: 32.6GB of KV cache. On a 128GB Mac that cuts "
+                "the expert cache from 63GB at 128K to 34GB, so far more experts come from the "
+                "SSD."
+            ),
+            llama_args={"--ctx": "1048576"},
+        ),
+    ),
+    default_option="128k",
+)
+
 #: On by default. An entry whose file DwarfStar intends to run fully resident
 #: on a 128GB Mac, where the measured streaming plan caches only part of its
 #: experts, turns it off in its ``knob_defaults`` (the GLM-5.3-Flash Q2 file,
@@ -385,6 +460,7 @@ DS4_KNOBS: tuple[LlamaKnob, ...] = (
     DS4_CONTEXT_KNOB,
     DS4_CONTEXT_QWEN38_KNOB,
     DS4_CONTEXT_GLM53_KNOB,
+    DS4_CONTEXT_MISTRAL5_KNOB,
     DS4_SSD_STREAMING_KNOB,
     DS4_EXPERT_CACHE_KNOB,
     DS4_MTP_KNOB,

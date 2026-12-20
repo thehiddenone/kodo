@@ -41,6 +41,12 @@
 > checksum for a file (GLM-5.3-Flash), the spec carries Hugging Face's LFS
 > size and SHA-256, and the family README says DwarfStar does not confirm
 > them (D29).
+> The fourth is `catalog/Mistral-5-Flash-Preview/`: a family slug comes from
+> the base model card's title when the repo uses a codename
+> (`NemoChonk-Flash-422B-A24B-Preview` → `Mistral-5-Flash-Preview`, D36), and
+> a model whose KV cache is large gets context options sized from its
+> measured plans, since with SSD streaming every GiB of KV comes out of the
+> expert cache (D37).
 
 A working guide to adding a new local model family to kodo's shipped catalog,
 or more quants to an existing family. It holds the rules and traps that came

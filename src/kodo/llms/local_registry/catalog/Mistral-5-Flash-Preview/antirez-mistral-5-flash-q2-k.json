@@ -1,0 +1,25 @@
+{
+  "description": "Mistral 5 Flash Preview Q2_K by antirez (DwarfStar)",
+  "repo_id": "antirez/mistral-5-flash-gguf",
+  "filename": "NemoChonk-Flash-422B-A24B-Preview-Q8_0-Q2_K.gguf",
+  "quant_author": "antirez",
+  "quant_type": "Q2_K",
+  "size_hint": "158 GB",
+  "llm_author": "Mistral AI",
+  "license_name": "Mistral 5 Ecosystem Open-Weight License",
+  "license_url": "https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview/blob/main/LICENSE.md",
+  "gpu_tip": "Apple Silicon only: kodo runs this model on DwarfStar's Metal backend with SSD streaming, which has no NVIDIA or Windows path in kodo yet. The model needs 158GB of free disk.",
+  "mac_tip": "DwarfStar's Q2_K pack, published by its author and the one DwarfStar says to start with on a 128GB Mac: calibrated Q2_K routed experts, Q8_0 dense layers, the built-in MTP layer, and a BF16 image encoder DwarfStar loads by itself (kodo sends no images). One 158GB file. With SSD streaming DwarfStar keeps 16.8GB of dense weights in memory and caches the experts: on a 128GB Mac at the default 128K context it plans about 94GB and caches about half of them (DwarfStar's startup plan, measured by kodo). Mistral 5's KV cache is large (4.1GB at 128K, 32.6GB at 1M), and every GB of it comes out of the expert cache. Not tested on a 64GB Mac. Keep the file on the internal SSD.",
+  "context_window": 1048576,
+  "min_memory": 128,
+  "memory": 128,
+  "mtp_supported": true,
+  "engine": "ds4",
+  "knobs": [
+    "ds4-context-mistral5",
+    "ds4-ssd-streaming",
+    "ds4-expert-cache",
+    "ds4-mtp"
+  ],
+  "knob_defaults": {}
+}

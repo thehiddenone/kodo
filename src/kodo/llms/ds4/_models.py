@@ -2,8 +2,8 @@
 
 DwarfStar loads only GGUFs in its own layout. kodo ships the files DwarfStar's
 author publishes for it (``antirez/deepseek-v4.1-flash-gguf``,
-``antirez/qwen3.8-flash-next-gguf``, ``antirez/glm-5.3-flash-gguf``), each
-repo pinned to one commit, so
+``antirez/qwen3.8-flash-next-gguf``, ``antirez/glm-5.3-flash-gguf``,
+``antirez/mistral-5-flash-gguf``), each repo pinned to one commit, so
 nothing is converted or quantized on the user's machine (doc/DS4_BACKEND.md
 §3). A single-file model is an ordinary download. A split one is merged back
 into one file while it downloads (:mod:`._merge`), recorded through the model
@@ -28,6 +28,9 @@ __all__ = [
     "ANTIREZ_DS41_1214_Q2",
     "ANTIREZ_GLM_53_FLASH_Q2",
     "ANTIREZ_GLM_53_FLASH_Q4_K",
+    "ANTIREZ_MISTRAL_5_FLASH_IQ2_XXS_Q2_K",
+    "ANTIREZ_MISTRAL_5_FLASH_MXFP4",
+    "ANTIREZ_MISTRAL_5_FLASH_Q2_K",
     "ANTIREZ_QWEN38_FLASH_NEXT_Q2",
     "ANTIREZ_QWEN38_FLASH_NEXT_Q4",
     "ds4_model_for",
@@ -128,6 +131,50 @@ ANTIREZ_GLM_53_FLASH_Q4_K = Ds4ModelSpec(
     sha256="c7a0d950363238dd7804782c88340d737775aba53a15f8d4fdcc34e984f25221",
 )
 
+_ANTIREZ_MISTRAL5_REPO = "antirez/mistral-5-flash-gguf"
+#: The repo commit the files are read at (2026-12-18). Their sizes and SHA-256s
+#: are the ones the pinned DwarfStar's ``download_model.sh`` checks
+#: (``artifact_identity``); it pins no revision itself.
+_ANTIREZ_MISTRAL5_REVISION = "d02b239a38304650b5715ed3ec2246b874b60889"
+
+#: Mistral 5 Flash Preview in DwarfStar's Q2_K ("balanced", the file DwarfStar
+#: says to start with on a 128 GB Mac): Q2_K routed experts (up projections
+#: calibrated, down not), Q8_0 dense weights, the built-in MTP layer, and a
+#: BF16 vision encoder GGUF appended after the language model (DwarfStar loads
+#: it on its own; kodo sends no images). One file.
+ANTIREZ_MISTRAL_5_FLASH_Q2_K = Ds4ModelSpec(
+    repo_id=_ANTIREZ_MISTRAL5_REPO,
+    revision=_ANTIREZ_MISTRAL5_REVISION,
+    files=("NemoChonk-Flash-422B-A24B-Preview-Q8_0-Q2_K.gguf",),
+    output_filename="NemoChonk-Flash-422B-A24B-Preview-Q8_0-Q2_K.gguf",
+    size=158_274_979_200,
+    sha256="83381daff64de58265787abe2f41cb5ce6aac0e5bd5daba342931fcb008ea470",
+)
+
+#: Mistral 5 Flash Preview in DwarfStar's IQ2_XXS-Q2_K ("smallest"):
+#: calibrated IQ2_XXS up and Q2_K down routed experts, otherwise as
+#: :data:`ANTIREZ_MISTRAL_5_FLASH_Q2_K`. One file.
+ANTIREZ_MISTRAL_5_FLASH_IQ2_XXS_Q2_K = Ds4ModelSpec(
+    repo_id=_ANTIREZ_MISTRAL5_REPO,
+    revision=_ANTIREZ_MISTRAL5_REVISION,
+    files=("NemoChonk-Flash-422B-A24B-Preview-Q8_0-IQ2_XXS-Q2_K.gguf",),
+    output_filename="NemoChonk-Flash-422B-A24B-Preview-Q8_0-IQ2_XXS-Q2_K.gguf",
+    size=143_609_595_264,
+    sha256="82751e3a9b1fb5b5f7520e633ebb6ec414adb2e40539d7017aecdfc0e2b7e5f6",
+)
+
+#: Mistral 5 Flash Preview with the checkpoint's MXFP4 routed experts
+#: unchanged ("best"), otherwise as :data:`ANTIREZ_MISTRAL_5_FLASH_Q2_K`.
+#: One file.
+ANTIREZ_MISTRAL_5_FLASH_MXFP4 = Ds4ModelSpec(
+    repo_id=_ANTIREZ_MISTRAL5_REPO,
+    revision=_ANTIREZ_MISTRAL5_REVISION,
+    files=("NemoChonk-Flash-422B-A24B-Preview-Q8_0-MXFP4.gguf",),
+    output_filename="NemoChonk-Flash-422B-A24B-Preview-Q8_0-MXFP4.gguf",
+    size=243_008_308_608,
+    sha256="2014790432c82d61df1ee5089be0dfc91ac8685097d6c4e8cdfa54726241b519",
+)
+
 _MODELS: dict[tuple[str, str], Ds4ModelSpec] = {
     (spec.repo_id, spec.files[0]): spec
     for spec in (
@@ -137,6 +184,9 @@ _MODELS: dict[tuple[str, str], Ds4ModelSpec] = {
         ANTIREZ_QWEN38_FLASH_NEXT_Q4,
         ANTIREZ_GLM_53_FLASH_Q2,
         ANTIREZ_GLM_53_FLASH_Q4_K,
+        ANTIREZ_MISTRAL_5_FLASH_Q2_K,
+        ANTIREZ_MISTRAL_5_FLASH_IQ2_XXS_Q2_K,
+        ANTIREZ_MISTRAL_5_FLASH_MXFP4,
     )
 }
 

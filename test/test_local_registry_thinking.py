@@ -167,6 +167,15 @@ def test_glm_on_dwarfstar_offers_only_the_levels_ds4_renders_differently() -> No
     assert family.default_tier == "high"
 
 
+def test_mistral5_on_dwarfstar_offers_low_high_and_max() -> None:
+    """ds4 writes Mistral's settings block as low, high or max; medium would render as high."""
+    family = ds4_thinking_family("ds4_mistral5_reasoning_effort")
+    assert family is not None
+    assert family.tiers == ("off", "low", "high", "max")
+    assert [family.wire_value(t) for t in family.tiers] == ["none", "low", "high", "max"]
+    assert family.default_tier == "high"
+
+
 @pytest.mark.parametrize(
     ("tiers", "default", "wire_values"),
     [

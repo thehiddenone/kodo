@@ -17,13 +17,18 @@
 > **Since 2026-12-20 a third:** GLM-5.3-Flash (`GLM-5.3-Flash`, antirez's Q2
 > and Q4_K), the first DwarfStar entry kodo runs fully resident by default
 > (its Q2 file on a 128 GB Mac, D34–D35).
+> **Since 2026-12-20 a fourth:** Mistral 5 Flash Preview
+> (`Mistral-5-Flash-Preview`, antirez's Q2_K, IQ2_XXS-Q2_K and MXFP4), the
+> first DwarfStar files with an embedded image encoder, which DwarfStar loads
+> by itself and kodo ignores (D36–D38).
 > Related:
 > [LLM_REGISTRY.md](LLM_REGISTRY.md) §4 (catalog entries, knobs),
 > [LOCAL_INFERENCE.md](LOCAL_INFERENCE.md) (the managed local server),
 > [LOCAL_MODEL_MANAGER.md](LOCAL_MODEL_MANAGER.md) (downloads),
 > `catalog/DeepSeek-V4.1-Flash-1214/README.md`,
-> `catalog/Qwen38-Flash-Next-DwarfStar/README.md` and
-> `catalog/GLM-5.3-Flash/README.md` (the models).
+> `catalog/Qwen38-Flash-Next-DwarfStar/README.md`,
+> `catalog/GLM-5.3-Flash/README.md` and
+> `catalog/Mistral-5-Flash-Preview/README.md` (the models).
 
 ## Contents
 
@@ -63,6 +68,7 @@ The DwarfStar families kodo ships:
 | `DeepSeek-V4.1-Flash-1214` | DeepSeek V4.1 Flash 1214 (748B-A16B) | Q2, MXFP4 | 2026-12-19 |
 | `Qwen38-Flash-Next-DwarfStar` | Qwen3.8-Flash-Next (125B-A6B plus a 51B n-gram table, built-in MTP) | Q2, Q4 | 2026-12-20 |
 | `GLM-5.3-Flash` | GLM-5.3-Flash (320B-A18B, KDA plus DSA attention, built-in MTP) | Q2, Q4_K | 2026-12-20 |
+| `Mistral-5-Flash-Preview` | Mistral 5 Flash Preview (422B-A24B, GDP linear attention plus DSA, built-in MTP, embedded image encoder) | Q2_K, IQ2_XXS-Q2_K, MXFP4 | 2026-12-20 |
 
 ## 2. Decisions
 
@@ -361,7 +367,86 @@ Face's LFS values alone (D29's "where it lists one" case). Two further calls:
   make `max` real would cost the resident Q2 about 3 GiB of its little
   headroom for every session.
 
+Mistral 5 Flash Preview came third in this round. It reuses D23–D32 as they
+stand: its own family directory and `_eras.py` date
+(`mistralai/NemoChonk-Flash-422B-A24B-Preview`, 2026-12-16), the
+`ds4-context-mistral5` knob, `ds4-mtp` on every entry (every file has
+`nextn_predict_layers = 1`), and the `ds4_mistral5_reasoning_effort` row
+(`off`/`low`/`high`/`max` → `none`/`low`/`high`/`max`, default `high`, §6).
+All three files ship, and their SHA-256s are both Hugging Face's LFS values
+and the ones the pinned DwarfStar's `download_model.sh` checks (D29). The
+pinned DwarfStar already supports `mistral5`, so the pin doesn't move. Three
+further calls:
+
+- **D36: Mistral 5 Flash Preview names, files and memory figures.** The slug
+  is `Mistral-5-Flash-Preview`, the base card's title, not the repo's codename
+  (`NemoChonk-Flash-422B-A24B-Preview`) nor the GGUF's `Mistral 5 Flash`: the
+  "Preview" is what Mistral calls this release, and a later final release
+  would get its own family. `llm_author` is "Mistral AI" (no catalog string
+  existed). Every file ships, each embedding a BF16 image encoder (3.16 GiB)
+  that DwarfStar always loads from the file and maps outside its memory plan;
+  kodo sends no images and passes no `--vision` (which would only replace
+  it), so the encoder costs disk, not a flag. Every entry keeps
+  `ds4-ssd-streaming` on: none fits in a 128 GB Mac's memory (the smallest is
+  133.75 GiB). `min_memory` is 128 for all three, the only size DwarfStar
+  documents for Flash. `memory` is 128 for Q2_K (DwarfStar: "Start here for
+  SSD streaming with 128 GB of RAM") and IQ2_XXS-Q2_K, and **256** for MXFP4:
+  on 128 GB its 11.16 MiB experts leave room to cache only 29% of them at
+  128K (§7), against about half for Q2_K, so the card should warn that a
+  128 GB Mac runs it with many more SSD reads; DwarfStar offers it "if you
+  can afford the disk space and extra SSD reads". Rejected: 128 for MXFP4 too
+  (it starts and runs there, but the recommended machine should be one where
+  it isn't the slowest pack by far).
+- **D37: Mistral 5's context knob trades KV for expert cache one to one.**
+  Mistral 5 keeps a plain f32 KV cache (K and V for 12 attention blocks plus
+  the MTP layer, and the DSA indexer keys: 33,280 bytes per token, 4.12 GiB at
+  128K, 32.56 GiB at 1M, about five times DeepSeek's), and DwarfStar's
+  automatic streaming budget holds the plan near 93.7 GiB on 128 GB by
+  shrinking its share for weights plus experts as the context grows (84% of
+  the working set at 32K, 54% at 1M). `ds4-context-mistral5` offers 32K, 64K,
+  **128K**, 256K, 512K and Native (1M), with each option's KV and expert-cache
+  cost in its text. 128K stays the default like every family's: it costs
+  3 GiB of expert cache against 32K (446 fewer cached Q2_K experts, 4.5%),
+  and agent sessions need the room. 512K is the step between 256K and the
+  native 1M, which halves the expert cache. No 384K step: ds4 exempts
+  Mistral 5 from the Max-effort context threshold
+  (`ds4_think_mode_for_context`), and a test checks that the knob promises no
+  context for Max.
+- **D38: Mistral 5's thinking row repeats DeepSeek's tiers, MTP stays on, and
+  sampling stays DwarfStar's.** ds4 writes Mistral's settings block as `low`,
+  `high` or `max` (`medium` and the numbers `"1"`–`"100"` render as `high`)
+  and `none` omits it, so the tiers are DeepSeek's four, but the row is its
+  own so kodo-vsix describes Mistral's levels (Max has no context threshold,
+  unlike GLM's 384K; Off only omits the request, "the model can still decide to reason"). Default `high`, the
+  card's and ds4-server's. `ds4-mtp` stays on by default (D25, the
+  maintainer's call), although DwarfStar measured MTP only on Nano run
+  resident, leaves `--mtp` out of its Flash examples, and skips its fused MTP
+  graph under streaming; for Mistral 5 the draft cycle keeps the model's
+  distribution on its own, so `--mtp-exact-sampling` only adds a resample at
+  tool-syntax boundaries. Sampling: ds4-server gives Flash min-p 0.05, not
+  the card's 0.005, on purpose ("cuts down on stray words in other
+  languages"); kodo sends no `min_p` of its own (D7, D28), so DwarfStar's
+  choice applies unless a session's sampling overrides set one.
+
 ## 3. The model files: antirez's ready-made GGUFs
+
+**Update 2026-12-20 (Mistral 5 Flash Preview):** three single GGUFs from
+`antirez/mistral-5-flash-gguf` at commit
+`d02b239a38304650b5715ed3ec2246b874b60889` (2026-12-18), specs
+`ANTIREZ_MISTRAL_5_FLASH_Q2_K`, `ANTIREZ_MISTRAL_5_FLASH_IQ2_XXS_Q2_K` and
+`ANTIREZ_MISTRAL_5_FLASH_MXFP4`:
+
+| entry | file | bytes | SHA-256 (HF LFS = `download_model.sh`) |
+|---|---|---|---|
+| `antirez-mistral-5-flash-q2-k` | `NemoChonk-Flash-422B-A24B-Preview-Q8_0-Q2_K.gguf` | 158,274,979,200 | `83381daf…a470` |
+| `antirez-mistral-5-flash-iq2-xxs-q2-k` | `NemoChonk-Flash-422B-A24B-Preview-Q8_0-IQ2_XXS-Q2_K.gguf` | 143,609,595,264 | `82751e3a…e5f6` |
+| `antirez-mistral-5-flash-mxfp4` | `NemoChonk-Flash-422B-A24B-Preview-Q8_0-MXFP4.gguf` | 243,008,308,608 | `20147904…b519` |
+
+Each holds the language model (Q8_0 dense weights, 16.76 GiB of non-expert
+tensors), the MTP layer and, on the next 64 KiB boundary after the last
+language tensor, a complete BF16 image-encoder GGUF (3.16 GiB). They differ in
+the routed experts: Q2_K up (calibrated) and Q2_K down, calibrated IQ2_XXS up
+and Q2_K down, or the checkpoint's MXFP4. Details: the family README.
 
 **Update 2026-12-20 (GLM-5.3-Flash):** two single GGUFs from
 `antirez/glm-5.3-flash-gguf` at commit
@@ -531,9 +616,10 @@ exactly one context knob, its family's. kodo adds no
 | `ds4-context` | `--ctx` | 32K, 64K, **128K**, 256K, 384K (lets `max` effort apply), 1M | DeepSeek V4.1 |
 | `ds4-context-qwen38` | `--ctx` | 32K, 64K, **128K**, Native (256K) | Qwen3.8-Flash-Next |
 | `ds4-context-glm53` | `--ctx` | 32K, 64K, **128K**, 256K, 384K (lets `max` effort apply), Native (1M) | GLM-5.3-Flash |
+| `ds4-context-mistral5` | `--ctx` | 32K, 64K, **128K**, 256K, 512K, Native (1M) | Mistral 5 Flash Preview |
 | `ds4-ssd-streaming` | `--ssd-streaming` | **on**, off (fully resident) | all; GLM-5.3-Flash Q2 defaults to off (D34) |
 | `ds4-expert-cache` | `--ssd-streaming-cache-experts` | **automatic**, 32/48/64/80 GB | all |
-| `ds4-mtp` | `--mtp --mtp-exact-sampling` | off, **on** | entries whose GGUF has an MTP layer (Qwen3.8, GLM-5.3-Flash) |
+| `ds4-mtp` | `--mtp --mtp-exact-sampling` | off, **on** | entries whose GGUF has an MTP layer (Qwen3.8, GLM-5.3-Flash, Mistral 5 Flash Preview) |
 
 User-defined profiles still open the llama.cpp flag catalog in the profile
 editor. A profile for a ds4 entry must be written with ds4 flags by hand.
@@ -548,6 +634,9 @@ Shipped entries:
 | `Qwen38-Flash-Next-DwarfStar` | `antirez-qwen38-flash-next-q4` | 177.3 GB, one file | 177.3 GB | `ANTIREZ_QWEN38_FLASH_NEXT_Q4` | 64 / 128 GB |
 | `GLM-5.3-Flash` | `antirez-glm-53-flash-q2` | 96.5 GB, one file | 96.5 GB | `ANTIREZ_GLM_53_FLASH_Q2` | 128 / 128 GB (resident by default) |
 | `GLM-5.3-Flash` | `antirez-glm-53-flash-q4-k` | 190.9 GB, one file | 190.9 GB | `ANTIREZ_GLM_53_FLASH_Q4_K` | 128 / 256 GB |
+| `Mistral-5-Flash-Preview` | `antirez-mistral-5-flash-q2-k` | 158.3 GB, one file | 158.3 GB | `ANTIREZ_MISTRAL_5_FLASH_Q2_K` | 128 / 128 GB |
+| `Mistral-5-Flash-Preview` | `antirez-mistral-5-flash-iq2-xxs-q2-k` | 143.6 GB, one file | 143.6 GB | `ANTIREZ_MISTRAL_5_FLASH_IQ2_XXS_Q2_K` | 128 / 128 GB |
+| `Mistral-5-Flash-Preview` | `antirez-mistral-5-flash-mxfp4` | 243.0 GB, one file | 243.0 GB | `ANTIREZ_MISTRAL_5_FLASH_MXFP4` | 128 / 256 GB |
 
 ## 6. Launch and requests
 
@@ -581,6 +670,7 @@ ds4-server's parser accepts `none`, `minimal`, `low`, `medium`, `high`,
 | `ds4_reasoning_effort` (DeepSeek V4.1) | `off`→`none`, `low`, `high`, `max` | "Reasoning Effort: N": `low` 50, `high` 75, `max` 100; `medium` renders no line, so it isn't offered | `high` |
 | `ds4_qwen38_reasoning_effort` (Qwen3.8-Flash-Next) | `off`→`none`, `low`, `medium`, `xhigh` | `low` → "set to low"; `medium` → no line (the model's medium); `high`/`xhigh`/`max` → "set to xhigh"; `none` → empty think block | `xhigh` (shown as High) |
 | `ds4_glm_reasoning_effort` (GLM-5.3-Flash) | `off`→`none`, `high`, `max` | `low`/`medium`/`high` → "Reasoning Effort: High"; `max` → "Reasoning Effort: Max", run as High below `--ctx` 393216; `none` → empty think block | `high` |
+| `ds4_mistral5_reasoning_effort` (Mistral 5 Flash Preview) | `off`→`none`, `low`, `high`, `max` | a `[MODEL_SETTINGS]` block `{"reasoning_effort": "low"\|"high"\|"max"}` plus a `[THINK]` prefill; `medium` → `high`; no context threshold; `none` → neither, but the model may still reason | `high` |
 
 ds4's V4.1 effort mapping (`ds4_deepseek41_reasoning_effort_text`): `low` = 50,
 `high` = 75 (the model's default), `max` = 100. `max` applies only when
@@ -592,13 +682,40 @@ GLM's is `ds4_glm_reasoning_effort_text`, and there the threshold is real
 (`ds4_think_mode_for_context` doesn't exempt GLM), which is why
 `ds4-context-glm53` offers 384K. The integer strings
 `"1"`–`"100"` would render as Max on GLM and skip that check; kodo never sends
-them.
+them. Mistral 5's is `ds4_mistral5_settings`: the effort goes into Tekken's
+`[MODEL_SETTINGS]` block and the prompt ends with `[THINK]`; `none` writes
+neither, which omits the request rather than forbidding reasoning.
+`ds4_think_mode_for_context` exempts Mistral 5, so its `max` applies at any
+context.
 
 Adoption across a kodo restart reads `engine` from the runtime file and
 rebuilds the config with DwarfStar's binary. `kodo-llama-server` passes the
 entry's engine through. `kodo-memcheck` refuses ds4 entries.
 
 ## 7. Measured on a 128 GB Mac
+
+**Mistral 5 Flash Preview (2026-12-20), memory plans only.** Same machine,
+DwarfStar `dd23541a2df7`, kodo's default argv (`--ssd-streaming --mtp
+--mtp-exact-sampling`), on sparse stand-in files (each file at its full size
+with its real first 16 MiB and the first 4 MiB of its embedded vision GGUF,
+fetched by HTTP range at `d02b239a`, zeros elsewhere). ds4-server loaded each,
+vision encoder included, printed its plan and answered `/v1/models` within
+1 s.
+
+| file | 32K | 64K | **128K** | 256K | 512K | 1M |
+|---|---|---|---|---|---|---|
+| KV (all files) | 1.08 GiB | 2.09 | 4.12 | 8.19 | 16.31 | 32.56 |
+| Q2_K expert cache | 66.35 GiB, 9,860 experts | 65.35, 9,711 | 63.35, 9,414 | 59.34, 8,819 | 51.34, 7,630 | 34.35, 5,104 |
+| IQ2_XXS-Q2_K expert cache | 67.09, 11,166 | — | 64.08, 10,666 | — | — | 35.09, 5,840 |
+| MXFP4 expert cache | 62.08, 5,698 | — | 59.08, 5,423 | — | — | 30.08, 2,761 |
+
+Every plan is 93.2–94.0 GiB: 16.76 GiB of resident dense weights, 2.65 GiB of
+buffers, a prefill expert reserve (6.89/6.15/11.16 GiB), the KV, and the
+expert cache, which pays for the KV GiB for GiB (the automatic budget's share
+of the 107.52 GiB working set falls from 84% at 32K to 54% at 1M). Of the
+18,944 routed experts (MTP layer included), Q2_K caches about half at 128K,
+IQ2_XXS-Q2_K 56%, MXFP4 29%. The 3.16 GiB image encoder is mapped outside the
+plan. The Q2_K 128K plan was identical without `--mtp`.
 
 **GLM-5.3-Flash (2026-12-20), memory plans only.** Same machine, DwarfStar
 `dd23541a2df7`, `--ssd-streaming --mtp --mtp-exact-sampling` (Q4_K's default
@@ -694,7 +811,8 @@ cache. That is why the default became **128K**, not the 64K first written: on
   replaces it.
 - **Neither DeepSeek antirez download has been run end to end through kodo
   yet** (366 GB and 502 GB); nor have the two Qwen3.8 ones (147 GB and
-  177 GB) or the two GLM-5.3-Flash ones (97 GB and 191 GB), see their bullets
+  177 GB), the two GLM-5.3-Flash ones (97 GB and 191 GB) or the three
+  Mistral 5 Flash Preview ones (158, 144 and 243 GB), see their bullets
   below. The MXFP4 merge is verified by the
   header identity check in §3b, by tests that split a synthetic model like
   `gguf-split` and merge it back byte for byte (in memory and over HTTP
@@ -724,6 +842,15 @@ cache. That is why the default became **128K**, not the 64K first written: on
   item; if it is slower or broken, the Q4_K entry's `knob_defaults` should
   turn `ds4-mtp` off. GLM's FP8 file and its vision encoder (`--vision`) are
   not wired.
+- **Mistral 5 Flash Preview is measured only as memory plans** (sparse
+  files): no speed, quality, real download or kodo session, nothing on 64 or
+  256 GB. Whether `ds4-mtp` (default on) pays off on Flash under SSD
+  streaming is unknown: DwarfStar measured MTP only on Nano run resident and
+  skips its fused MTP graph when streaming; if it is slower, the entries'
+  `knob_defaults` should turn it off. The embedded image encoder loads with
+  every start (kodo can't turn it off, `--vision` only replaces it) and is
+  not used: kodo sends no images. The card's min-p 0.005 is not applied;
+  ds4-server's 0.05 is (D38). Mistral 5 Nano is not shipped.
 - **unsloth's quants can't run on DwarfStar as published** (§3a). A future
   unsloth-only quant would need a converter again; git history before D18
   has one.

@@ -1,0 +1,25 @@
+{
+  "description": "Mistral 5 Flash Preview IQ2_XXS-Q2_K by antirez (DwarfStar)",
+  "repo_id": "antirez/mistral-5-flash-gguf",
+  "filename": "NemoChonk-Flash-422B-A24B-Preview-Q8_0-IQ2_XXS-Q2_K.gguf",
+  "quant_author": "antirez",
+  "quant_type": "IQ2_XXS-Q2_K",
+  "size_hint": "144 GB",
+  "llm_author": "Mistral AI",
+  "license_name": "Mistral 5 Ecosystem Open-Weight License",
+  "license_url": "https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview/blob/main/LICENSE.md",
+  "gpu_tip": "Apple Silicon only: kodo runs this model on DwarfStar's Metal backend with SSD streaming, which has no NVIDIA or Windows path in kodo yet. The model needs 144GB of free disk.",
+  "mac_tip": "DwarfStar's smallest Mistral 5 Flash pack, published by its author: calibrated IQ2_XXS up and Q2_K down routed experts, Q8_0 dense layers, the built-in MTP layer, and a BF16 image encoder DwarfStar loads by itself (kodo sends no images). One 144GB file. Each expert is 6.2MB instead of the Q2_K pack's 6.9MB, so the same memory caches more of them, at a small further loss in quality: on a 128GB Mac at the default 128K context DwarfStar plans about 94GB and caches 56% of the experts instead of Q2_K's half (DwarfStar's startup plan, measured by kodo). Not tested on a 64GB Mac. Keep the file on the internal SSD.",
+  "context_window": 1048576,
+  "min_memory": 128,
+  "memory": 128,
+  "mtp_supported": true,
+  "engine": "ds4",
+  "knobs": [
+    "ds4-context-mistral5",
+    "ds4-ssd-streaming",
+    "ds4-expert-cache",
+    "ds4-mtp"
+  ],
+  "knob_defaults": {}
+}

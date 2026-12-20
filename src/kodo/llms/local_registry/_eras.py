@@ -69,6 +69,9 @@ FAMILY_RELEASE_DATES: dict[str, date] = {
     "Laguna-XS-2.1": date(2026, 6, 20),
     # inclusionAI/Ling-3.0-flash
     "Ling-3.0-Flash": date(2026, 8, 2),
+    # mistralai/NemoChonk-Flash-422B-A24B-Preview (Mistral 5 Flash Preview) —
+    # antirez's DwarfStar files (antirez/mistral-5-flash-gguf) are quants of it
+    "Mistral-5-Flash-Preview": date(2026, 12, 16),
     # meta-models/Muse-Glimmer-30B
     "MuseGlimmer-30B": date(2026, 8, 9),
     # Nanbeige/Nanbeige4.2-3B

@@ -1,0 +1,25 @@
+{
+  "description": "Mistral 5 Flash Preview MXFP4 by antirez (DwarfStar)",
+  "repo_id": "antirez/mistral-5-flash-gguf",
+  "filename": "NemoChonk-Flash-422B-A24B-Preview-Q8_0-MXFP4.gguf",
+  "quant_author": "antirez",
+  "quant_type": "MXFP4",
+  "size_hint": "243 GB",
+  "llm_author": "Mistral AI",
+  "license_name": "Mistral 5 Ecosystem Open-Weight License",
+  "license_url": "https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview/blob/main/LICENSE.md",
+  "gpu_tip": "Apple Silicon only: kodo runs this model on DwarfStar's Metal backend with SSD streaming, which has no NVIDIA or Windows path in kodo yet. The model needs 243GB of free disk.",
+  "mac_tip": "DwarfStar's best-quality Mistral 5 Flash pack, published by its author: the checkpoint's MXFP4 routed experts unchanged, Q8_0 dense layers, the built-in MTP layer, and a BF16 image encoder DwarfStar loads by itself (kodo sends no images). One 243GB file. Each expert is 11.2MB, so on a 128GB Mac at the default 128K context DwarfStar plans about 94GB but caches only 29% of the experts (DwarfStar's startup plan, measured by kodo) and reads the rest from the SSD; DwarfStar offers this file if you can afford the disk space and the extra SSD reads. A Mac with 256GB would cache far more of them (not measured). Keep the file on the internal SSD.",
+  "context_window": 1048576,
+  "min_memory": 128,
+  "memory": 256,
+  "mtp_supported": true,
+  "engine": "ds4",
+  "knobs": [
+    "ds4-context-mistral5",
+    "ds4-ssd-streaming",
+    "ds4-expert-cache",
+    "ds4-mtp"
+  ],
+  "knob_defaults": {}
+}

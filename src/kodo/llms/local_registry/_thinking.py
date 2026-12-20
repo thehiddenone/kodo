@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 __all__ = [
     "DS4_GLM_REASONING_EFFORT_FAMILY",
+    "DS4_MISTRAL5_REASONING_EFFORT_FAMILY",
     "DS4_QWEN38_REASONING_EFFORT_FAMILY",
     "DS4_REASONING_EFFORT_FAMILY",
     "DS4_THINKING_FAMILIES",
@@ -170,6 +171,20 @@ DS4_QWEN38_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Qwen38-Flash-Ne
 #: and skip that context check.
 DS4_GLM_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"GLM-5.3-Flash"})
 
+#: base_llm values of Mistral 5 Flash Preview served by DwarfStar. The same
+#: wire as :data:`DS4_REASONING_EFFORT_FAMILY`, and the same four tiers, but
+#: its own row so kodo-vsix can describe what the model does: ds4 writes
+#: Mistral's Tekken ``[MODEL_SETTINGS]`` block itself
+#: (``ds4_mistral5_settings``), ``{"reasoning_effort": "low"}`` for ``low``,
+#: ``"max"`` for ``max`` and ``"high"`` for every other enabled level
+#: (``medium`` too, so it isn't offered), then ends the prompt with
+#: ``[THINK]``. ``none`` writes neither, which only omits the request: the
+#: model can still decide to reason (DwarfStar's docs/MODELS.md). Default
+#: ``high``, the card's ("Low / High / Max (default: High)") and ds4-server's.
+#: ``max`` has no context threshold on Mistral 5 (``ds4_think_mode_for_context``
+#: exempts it). Never sent as a number.
+DS4_MISTRAL5_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Mistral-5-Flash-Preview"})
+
 #: The Qwen family's top tier, and the only one with no budget at all: it sends
 #: ``thinking_budget_tokens: -1`` and no ``max_tokens``, so llama-server
 #: generates until the model ends its thinking itself or the slot's context is
@@ -281,6 +296,14 @@ DS4_THINKING_FAMILIES: tuple[Ds4ThinkingFamily, ...] = (
         tiers=(DS4_THINKING_OFF_TIER, "high", "max"),
         default_tier="high",
         wire_values=("none", "high", "max"),
+    ),
+    # Mistral 5 Flash Preview: low, high (default), max; no context threshold.
+    Ds4ThinkingFamily(
+        name="ds4_mistral5_reasoning_effort",
+        members=DS4_MISTRAL5_REASONING_EFFORT_FAMILY,
+        tiers=(DS4_THINKING_OFF_TIER, "low", "high", "max"),
+        default_tier="high",
+        wire_values=("none", "low", "high", "max"),
     ),
 )
 
@@ -514,7 +537,8 @@ def local_thinking_family(base_llm: str) -> str | None:
         ``"qwen4_reasoning_effort"``, ``"inkling_reasoning_effort"``,
         ``"muse_glimmer_reasoning_strength"``, the name of a
         :data:`DS4_THINKING_FAMILIES` row (``"ds4_reasoning_effort"``,
-        ``"ds4_qwen38_reasoning_effort"``, ``"ds4_glm_reasoning_effort"``…),
+        ``"ds4_qwen38_reasoning_effort"``, ``"ds4_glm_reasoning_effort"``,
+        ``"ds4_mistral5_reasoning_effort"``…),
         or ``None`` (includes every ``custom_*`` entry, whose ``base_llm`` is
         always ``""``).
     """
