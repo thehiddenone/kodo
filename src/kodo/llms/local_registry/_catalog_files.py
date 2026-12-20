@@ -27,7 +27,8 @@ plain copies of the dataclass field:
   :data:`~._knobs_table.KNOBS_BY_ID`. Knobs are code; a file only chooses
   among them.
 - ``base_llama_args`` — layered **over**
-  :data:`~._knobs_shared.BASE_LLAMA_ARGS` rather than replacing it, the same
+  :data:`~._knobs_shared.BASE_LLAMA_ARGS` (a ds4 entry's over
+  :data:`~._knobs_ds4.DS4_BASE_ARGS`, see ``engine`` below) rather than replacing it, the same
   rule ``custom_*`` entries follow, so an entry cannot lose ``--jinja`` by
   forgetting to repeat it. Omitted when an entry adds nothing.
 
@@ -50,6 +51,13 @@ import stat
 from dataclasses import replace
 from pathlib import Path
 
+from ._engines import (
+    ENGINE_DS4,
+    ENGINE_LLAMACPP,
+    LOCAL_ENGINES,
+    engine_allows_knob,
+    engine_base_args,
+)
 from ._knobs import LlamaKnob, validate_knobs
 from ._knobs_mtp import (
     MTP_BUILTIN_OPTION_ID,
@@ -57,7 +65,6 @@ from ._knobs_mtp import (
     is_mtp_head_knob,
     make_mtp_head_knob,
 )
-from ._knobs_shared import BASE_LLAMA_ARGS
 from ._knobs_table import KNOBS_BY_ID
 from ._mtp_sidecars import (
     MTP_SIDECAR_MODEL_ID_PREFIX,
@@ -103,7 +110,9 @@ _INT_FIELDS: tuple[str, ...] = ("context_window", "llamacpp_version", "min_memor
 _BOOL_FIELDS: tuple[str, ...] = ("mtp_supported",)
 _STR_MAP_FIELDS: tuple[str, ...] = ("knob_defaults", "base_llama_args")
 _REQUIRED: tuple[str, ...] = ("repo_id", "filename", "knobs")
-_KNOWN_KEYS = frozenset(_STR_FIELDS + _INT_FIELDS + _BOOL_FIELDS + _STR_MAP_FIELDS + ("knobs",))
+_KNOWN_KEYS = frozenset(
+    _STR_FIELDS + _INT_FIELDS + _BOOL_FIELDS + _STR_MAP_FIELDS + ("knobs", "engine")
+)
 
 #: Fields the path supplies — see the module docstring.
 _PATH_DERIVED_KEYS = frozenset({"name", "base_llm"})
@@ -195,6 +204,9 @@ def _entry_from_catalog_json(raw: object, *, base_llm: str, name: str) -> LocalL
     mtp_supported = raw.get("mtp_supported", False)
     if not isinstance(mtp_supported, bool):
         raise ValueError("'mtp_supported' must be true or false")
+    engine = raw.get("engine", ENGINE_LLAMACPP)
+    if engine not in LOCAL_ENGINES:
+        raise ValueError(f"'engine' must be one of {', '.join(sorted(LOCAL_ENGINES))}")
 
     return LocalLLMEntry(
         name=name,
@@ -203,7 +215,7 @@ def _entry_from_catalog_json(raw: object, *, base_llm: str, name: str) -> LocalL
         knobs=tuple(KNOBS_BY_ID[knob_id] for knob_id in _knob_ids(raw["knobs"])),
         knob_defaults=_str_map(raw.get("knob_defaults", {}), "knob_defaults"),
         base_llama_args={
-            **BASE_LLAMA_ARGS,
+            **engine_base_args(str(engine)),
             **_str_map(raw.get("base_llama_args", {}), "base_llama_args"),
         },
         mtp_supported=mtp_supported,
@@ -222,6 +234,7 @@ def _entry_from_catalog_json(raw: object, *, base_llm: str, name: str) -> LocalL
         llamacpp_version=ints["llamacpp_version"],
         min_memory=ints["min_memory"],
         memory=ints["memory"],
+        engine=str(engine),
     )
 
 
@@ -250,11 +263,22 @@ def validate_catalog_entry(entry: LocalLLMEntry) -> None:
        declares it and after :func:`attach_mtp_sidecars`.
     3. Every ``knob_defaults`` key names a knob the entry offers, and every
        value is one of that knob's options.
+    4. Every knob exists on the entry's engine (:func:`~._engines.engine_allows_knob`):
+       a DwarfStar entry lists only ds4 knobs, a llama.cpp entry none. A
+       DwarfStar entry also has no MTP and no ``llamacpp_version``.
 
     Raises:
         ValueError: On the first failed check.
     """
     validate_knobs(entry.knobs, context=entry.name)
+    foreign = [k.id for k in entry.knobs if not engine_allows_knob(entry.engine, k)]
+    if foreign:
+        raise ValueError(
+            f"{entry.name}: knob(s) {', '.join(map(repr, foreign))} do not exist on the "
+            f"{entry.engine!r} engine"
+        )
+    if entry.engine == ENGINE_DS4 and entry.llamacpp_version:
+        raise ValueError(f"{entry.name}: a ds4 entry has no llamacpp_version")
     has_mtp_knob = offers_builtin_mtp(entry.knobs)
     if entry.mtp_supported != has_mtp_knob:
         raise ValueError(
@@ -359,7 +383,8 @@ def entry_to_catalog_json(entry: LocalLLMEntry) -> dict[str, object]:
 
     Keys come out in the order every shipped file uses: the string fields, the
     integer fields, ``mtp_supported``, ``knobs``, ``knob_defaults``, and
-    ``base_llama_args`` only when the entry adds to :data:`BASE_LLAMA_ARGS`.
+    ``base_llama_args`` only when the entry adds to its engine's base args, and
+    ``engine`` only when it is not ``llamacpp``.
     ``name`` and ``base_llm`` are left out — they are the file's path.
 
     Args:
@@ -379,18 +404,19 @@ def entry_to_catalog_json(entry: LocalLLMEntry) -> dict[str, object]:
     for knob in entry.knobs:
         if KNOBS_BY_ID.get(knob.id) != knob:
             raise ValueError(f"{entry.name}: knob {knob.id!r} is not in the knob table")
-    dropped = sorted(BASE_LLAMA_ARGS.keys() - entry.base_llama_args.keys())
+    base_args = engine_base_args(entry.engine)
+    dropped = sorted(base_args.keys() - entry.base_llama_args.keys())
     if dropped:
         raise ValueError(f"{entry.name}: base_llama_args drops shared base arg(s) {dropped}")
     body: dict[str, object] = {key: getattr(entry, key) for key in _STR_FIELDS}
     body.update({key: getattr(entry, key) for key in _INT_FIELDS})
     body["mtp_supported"] = entry.mtp_supported
+    if entry.engine != ENGINE_LLAMACPP:
+        body["engine"] = entry.engine
     body["knobs"] = [knob.id for knob in entry.knobs]
     body["knob_defaults"] = dict(entry.knob_defaults)
     extra_args = {
-        flag: value
-        for flag, value in entry.base_llama_args.items()
-        if BASE_LLAMA_ARGS.get(flag) != value
+        flag: value for flag, value in entry.base_llama_args.items() if base_args.get(flag) != value
     }
     if extra_args:
         body["base_llama_args"] = extra_args

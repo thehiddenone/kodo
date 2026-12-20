@@ -37,6 +37,7 @@ from pathlib import Path
 import psutil  # type: ignore[import-untyped]
 
 from kodo.llms import (
+    ENGINE_DS4,
     LaunchChoice,
     LocalLLMEntry,
     get_llama_server_override_path,
@@ -164,6 +165,12 @@ def _resolve_entry(kodo_dir: Path, model: str) -> tuple[LocalLLMEntry, Path]:
         raise _MemcheckError(
             f"{model!r} is a link to an external server ({entry.url}), not a model "
             "kodo-memcheck can load."
+        )
+    if entry.engine == ENGINE_DS4:
+        raise _MemcheckError(
+            f"{model!r} runs on DwarfStar, not llama.cpp; kodo-memcheck measures "
+            "llama-server only. DwarfStar prints its own memory plan when it starts "
+            "(doc/DS4_BACKEND.md)."
         )
     model_path = find_installed_model_path(entry, kodo_dir)
     if model_path is None:

@@ -24,6 +24,7 @@ from ._types import (
     LocalModelError,
     ModelFile,
     ModelNotFoundError,
+    ModelProducer,
     ModelRecord,
     ProgressCallback,
 )
@@ -550,6 +551,117 @@ class LocalModelManager:
                 f"mmproj download for {model_id!r} did not complete (paused or failed)"
             )
         return path
+
+    async def produce_model(
+        self,
+        model_id: str,
+        repo_id: str,
+        filename: str,
+        size: int,
+        producer: ModelProducer,
+        *,
+        revision: str = "main",
+    ) -> ModelRecord:
+        """Record a model file that a caller *builds* instead of downloading verbatim.
+
+        For a model whose runnable file is not any one file of its repo — a
+        DwarfStar GGUF rebuilt from an unsloth quant (doc/DS4_BACKEND.md §4) —
+        the bytes are produced by *producer*, but everything around them is
+        this manager's: the record in ``manager-state.json`` (so kodo-vsix's
+        disk poll shows progress exactly as for a download), :meth:`pause_download`
+        (the producer sees the cancel flag), :meth:`get_model_path` once done,
+        :meth:`uninstall` and the startup purge. The record has one MAIN file,
+        *filename*, written to ``<model dir>/<filename>``. Calling this again
+        after a pause or failure resumes: whatever the producer kept is its own
+        business.
+
+        Args:
+            model_id (str): Caller-chosen model key.
+            repo_id (str): The repo the bytes come from, recorded for display.
+            filename (str): The produced file's name inside the model directory.
+            size (int): Its final size in bytes, known upfront.
+            producer (ModelProducer): Blocking; run on a worker thread as
+                ``producer(target, report, cancelled)``. It writes *target*,
+                calls ``report(done_bytes, bytes_per_second)`` as it goes, and
+                raises :class:`InterruptedError` once ``cancelled()`` is true.
+            revision (str): Recorded with the file.
+
+        Returns:
+            ModelRecord: The resulting state, installed or paused.
+
+        Raises:
+            DownloadError: If *producer* raised anything but
+                :class:`InterruptedError` (the file is then ``FAILED``).
+        """
+
+        def seed(records: dict[str, ModelRecord]) -> None:
+            record = records.get(model_id)
+            prior = record.primary_file if record is not None else None
+            done = prior.downloaded_bytes if prior is not None and prior.filename == filename else 0
+            records[model_id] = ModelRecord(
+                model_id=model_id,
+                repo_id=repo_id,
+                revision=revision,
+                commit_hash=None,
+                files=[
+                    ModelFile(
+                        filename=filename,
+                        role=FileRole.MAIN,
+                        repo_id=repo_id,
+                        revision=revision,
+                        size=size,
+                        downloaded_bytes=done,
+                        status=FileStatus.DOWNLOADING,
+                    )
+                ],
+                created_at=record.created_at if record is not None else _now(),
+                updated_at=_now(),
+            )
+
+        self.__mutate_state(seed)
+        target = self.__model_dir(model_id) / filename
+        cancel_event = asyncio.Event()
+        with self.__lock:
+            self.__cancel_events[model_id] = cancel_event
+        last_flush = [0.0]
+
+        def report(done_bytes: int, bytes_per_second: float | None) -> None:
+            now = time.monotonic()
+            if now - last_flush[0] < _FLUSH_INTERVAL_SECONDS:
+                return
+            last_flush[0] = now
+            self.__set_file_status(
+                model_id,
+                filename,
+                status=FileStatus.DOWNLOADING,
+                downloaded_bytes=done_bytes,
+                bytes_per_second=bytes_per_second,
+            )
+
+        try:
+            await asyncio.to_thread(producer, target, report, cancel_event.is_set)
+        except InterruptedError:
+            self.__set_file_status(
+                model_id, filename, status=FileStatus.PAUSED, bytes_per_second=None
+            )
+            return self.__require_record(model_id)
+        except Exception as exc:
+            self.__set_file_status(
+                model_id, filename, status=FileStatus.FAILED, error=str(exc), bytes_per_second=None
+            )
+            raise DownloadError(f"Building {filename} failed: {exc}") from exc
+        finally:
+            with self.__lock:
+                self.__cancel_events.pop(model_id, None)
+        self.__set_file_status(
+            model_id,
+            filename,
+            status=FileStatus.COMPLETED,
+            downloaded_bytes=size,
+            error="",
+            bytes_per_second=None,
+        )
+        return self.__require_record(model_id)
 
     async def check_for_update(self, model_id: str, *, token: str | None = None) -> bool:
         """True if *model_id*'s installed GGUF(s) no longer match the HF remote.

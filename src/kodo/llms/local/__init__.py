@@ -17,7 +17,7 @@ from ._gguf import (
     collect_gguf_metadata,
     read_gguf_metadata,
 )
-from ._hf import ResolvedFile, detect_shard_group, list_repo_files
+from ._hf import ResolvedFile, detect_shard_group, list_repo_files, resolve_file
 from ._manager import LocalModelManager
 from ._types import (
     DownloadError,
@@ -28,7 +28,9 @@ from ._types import (
     LocalModelError,
     ModelFile,
     ModelNotFoundError,
+    ModelProducer,
     ModelRecord,
+    ProduceReport,
     ProgressCallback,
     ShardResolutionError,
 )
@@ -45,7 +47,9 @@ __all__ = [
     "LocalModelManager",
     "ModelFile",
     "ModelNotFoundError",
+    "ModelProducer",
     "ModelRecord",
+    "ProduceReport",
     "ProgressCallback",
     "RangeFetcher",
     "ResolvedFile",
@@ -54,4 +58,5 @@ __all__ = [
     "detect_shard_group",
     "list_repo_files",
     "read_gguf_metadata",
+    "resolve_file",
 ]

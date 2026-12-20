@@ -12,6 +12,12 @@ default), [LLM_GATEWAY.md](LLM_GATEWAY.md) (request routing), and
 [SECURITY.md](SECURITY.md) §9 (the user-facing confirmation for a recovered
 call). All code lives under `kodo/llms/llamacpp/`.
 
+**Update 2026-12-19:** the same managed-server path can now launch DwarfStar's
+`ds4-server` for an entry with `"engine": "ds4"` (doc/DS4_BACKEND.md §6). The
+launch flags in §2 are llama-server's and don't apply to it. The response
+handling in §3-§4 runs unchanged on its stream, since ds4-server also emits
+`reasoning_content` and OpenAI tool calls.
+
 ---
 
 ## 1. The problem

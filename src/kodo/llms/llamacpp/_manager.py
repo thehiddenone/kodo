@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kodo.llms import (
+    ENGINE_DS4,
     MTP_DRAFT_MODEL_FLAG,
     REASONING_BUDGET_MESSAGE,
     LaunchChoice,
@@ -32,6 +33,7 @@ from kodo.llms import (
     resolve_profile_id,
     stale_mtp_sidecar_model_ids,
 )
+from kodo.llms.ds4 import DS4_COMMIT, find_ds4_install
 from kodo.llms.local import LocalModelError, LocalModelManager
 
 from ._installer import LlamaInstall, find_installed
@@ -257,6 +259,7 @@ def _launch_config(
         model_path=model_path,
         kodo_dir=kodo_dir,
         model_name=entry.name,
+        engine=entry.engine,
     )
     return cfg, launch
 
@@ -395,8 +398,11 @@ def resolve_llama_launch(
         LlamaLaunch: Executable, resolved flags and effective profile id.
 
     Raises:
-        RuntimeError: If llama.cpp is not installed.
+        RuntimeError: If llama.cpp (or, for a DwarfStar entry, DwarfStar) is
+            not installed.
     """
+    if entry.engine == ENGINE_DS4:
+        return _resolve_ds4_launch(entry, kodo_dir, choice)
     install = find_installed(kodo_dir)
     if install is None:
         raise RuntimeError("llama.cpp is not installed")
@@ -422,6 +428,39 @@ def resolve_llama_launch(
         llama_args["--reasoning-budget"] = "-1"
         llama_args["--reasoning-budget-message"] = REASONING_BUDGET_MESSAGE
     return LlamaLaunch(executable=executable, llama_args=llama_args, profile_id=profile_id)
+
+
+def _resolve_ds4_launch(
+    entry: LocalLLMEntry, kodo_dir: Path, choice: LaunchChoice | None
+) -> LlamaLaunch:
+    """:func:`resolve_llama_launch` for a DwarfStar entry (doc/DS4_BACKEND.md §6).
+
+    ``ds4-server`` with the entry's resolved ds4 flags plus ``--chdir`` at the
+    source tree, where it compiles its Metal kernels. No llama.cpp binary
+    override, MTP head or reasoning budget applies.
+
+    Raises:
+        RuntimeError: If DwarfStar is not built, or built from another commit
+            than kodo's pin (the model's layout was verified against the pin).
+    """
+    install = find_ds4_install(kodo_dir)
+    if install is None:
+        raise RuntimeError(
+            "DwarfStar is not installed — install this model again from Kōdo Settings, "
+            "which builds it"
+        )
+    if install.commit != DS4_COMMIT:
+        raise RuntimeError(
+            f"DwarfStar {install.commit[:12]} is installed but kodo needs {DS4_COMMIT[:12]} — "
+            "install this model again from Kōdo Settings to rebuild it"
+        )
+    llama_args, _ = resolve_effective_llama_config(kodo_dir, entry, choice)
+    llama_args["--chdir"] = str(install.source_dir)
+    return LlamaLaunch(
+        executable=install.executable,
+        llama_args=llama_args,
+        profile_id=resolve_profile_id(kodo_dir, entry, choice),
+    )
 
 
 def _resolve_mtp_head(

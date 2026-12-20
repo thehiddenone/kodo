@@ -275,6 +275,26 @@ currently-active transfer — the list a caller would offer the user as
 
 ---
 
+## 6a. Produced models (`produce_model`)
+
+**Added 2026-12-19.** Some entries' runnable file is not any one file of their
+repo. A DwarfStar entry's GGUF is rebuilt from an unsloth quant
+(doc/DS4_BACKEND.md §3-§4). `LocalModelManager.produce_model(model_id,
+repo_id, filename, size, producer)` records such a file exactly like a
+download. The record gets one MAIN file of the known final size, written to
+`<model dir>/<filename>` by `producer(target, report, cancelled)` on a worker
+thread. `report(done_bytes, bytes_per_second)` is flushed into
+`manager-state.json` at most once a second, so kodo-vsix's disk poll (§11)
+shows progress unchanged. `pause_download` sets the cancel flag
+`cancelled()` returns, and the producer then raises `InterruptedError`,
+which leaves the file PAUSED. Any other exception leaves it FAILED and is
+re-raised as `DownloadError`. Resuming means calling `produce_model` again.
+`resume_download` would try to fetch `filename` from the repo, so the
+server's `local_llm.resume` handler routes ds4 entries to the producer
+instead. `get_model_path`, `uninstall` and the startup purge need no
+change. `check_for_update` never flags a produced file, because it records
+no ETag.
+
 ## 7. mmproj companions
 
 `download_mmproj(model_id, repo_id, filename, ...)` requires `model_id` to

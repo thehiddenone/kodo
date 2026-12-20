@@ -540,6 +540,83 @@ async def test_a_gated_repo_rejection_revokes_the_token_and_reports_the_error(
 
 
 # ---------------------------------------------------------------------------
+# DwarfStar entries: install builds instead of downloading (doc/DS4_BACKEND.md §4)
+# ---------------------------------------------------------------------------
+
+
+def _shipped_ds4_entry_name() -> str:
+    from kodo.llms import ENGINE_DS4, get_local_registry
+
+    names = [e.name for e in get_local_registry(kodo_user_dir()).values() if e.engine == ENGINE_DS4]
+    assert names, "this test needs at least one shipped ds4 entry"
+    return names[0]
+
+
+class _RecordingDs4Builds:
+    """Records every ``install_ds4_model`` call; a plain download would be a bug."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls: list[tuple[str, str, str | None]] = []
+        self.done = asyncio.Event()
+
+        async def _build(
+            manager: LocalModelManager,
+            model_id: str,
+            spec: object,
+            kodo_dir: Path,
+            *,
+            token: str | None = None,
+            log: object = None,
+        ) -> None:
+            self.calls.append((model_id, str(getattr(spec, "output_filename", "")), token))
+            self.done.set()
+
+        async def _no_download(*a: object, **k: object) -> None:
+            raise AssertionError("a ds4 entry must not be downloaded verbatim")
+
+        monkeypatch.setattr(f"{_APP}.install_ds4_model", _build)
+        monkeypatch.setattr(LocalModelManager, "download_model", _no_download)
+        monkeypatch.setattr(LocalModelManager, "resume_download", _no_download)
+
+
+async def test_installing_a_ds4_entry_builds_it(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kodo.llms import get_local_registry
+    from kodo.llms.ds4 import ds4_conversion_for
+
+    builds = _RecordingDs4Builds(monkeypatch)
+    name = _shipped_ds4_entry_name()
+    entry = get_local_registry(kodo_user_dir())[name]
+    spec = ds4_conversion_for(entry.repo_id, entry.filename)
+    assert spec is not None
+
+    await _send(ws, "local_llm.install", name=name)
+    assert (await _event(ws, hf_token="hf_t"))["type"] == "local_llm.registry_state"  # kickoff
+    assert (await _event(ws, hf_token="hf_t"))["type"] == "local_llm.registry_state"  # done
+    assert builds.calls == [(name, spec.output_filename, "hf_t")]
+
+
+async def test_resuming_a_ds4_entry_rebuilds_it(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builds = _RecordingDs4Builds(monkeypatch)
+    name = _shipped_ds4_entry_name()
+    monkeypatch.setattr(
+        LocalModelManager,
+        "get_record",
+        lambda _self, model_id: ModelRecord(
+            model_id=model_id, repo_id="r", revision="main", commit_hash=None
+        ),
+    )
+
+    await _send(ws, "local_llm.resume", name=name)
+    await _event(ws)
+    await _event(ws)
+    assert [c[0] for c in builds.calls] == [name]
+
+
+# ---------------------------------------------------------------------------
 # local_llm.install / resume / pause / update / check_updates
 # ---------------------------------------------------------------------------
 

@@ -47,6 +47,7 @@ from kodo.llms import (
     CATALOG_VENDORS,
     CLOUD_THINKING_FAMILIES,
     DEFAULT_BEDROCK_REGION,
+    ENGINE_DS4,
     CloudModelInfo,
     LLMGateway,
     LocalLLMEntry,
@@ -91,6 +92,7 @@ from kodo.llms import (
     user_catalog_entry_names,
 )
 from kodo.llms.bedrock import BedrockTokenError, list_bedrock_profiles, mint_bedrock_token
+from kodo.llms.ds4 import ds4_conversion_for, find_ds4_install, install_ds4_model
 from kodo.llms.llamacpp import (
     LlamaInstall,
     LlamaServer,
@@ -557,6 +559,9 @@ def _local_registry_payload() -> dict[str, object]:
             "license_name": e.license_name,
             "license_url": e.license_url,
             "llamacpp_version": e.llamacpp_version,
+            # "llamacpp" or "ds4" (DwarfStar, doc/DS4_BACKEND.md) — a ds4
+            # entry needs no llama.cpp build, so its llamacpp_version is 0.
+            "engine": e.engine,
             "context_window": e.context_window,
             "knobs": [k.id for k in e.knobs],
             "knob_selections": get_knob_selections(kodo_dir, e),
@@ -2636,6 +2641,9 @@ async def _handle_local_llm_install(req: Request) -> None:
     if entry is None or entry.kind not in ("hardcoded_hf", "custom_hf"):
         await _reply_local_llm_error(req, f"Unknown or non-downloadable model: {name!r}")
         return
+    if entry.engine == ENGINE_DS4:
+        await _start_ds4_build(req, entry)
+        return
     manager = get_local_model_manager(kodo_dir)
 
     # Kickoff state must be *sent* (not just scheduled) before the background
@@ -2665,6 +2673,40 @@ async def _handle_local_llm_install(req: Request) -> None:
     _run_background_download(name, _download, req.connection)
 
 
+async def _start_ds4_build(req: Request, entry: LocalLLMEntry) -> None:
+    """Install a DwarfStar entry: build DwarfStar if needed, then rebuild its quant.
+
+    The model file is produced, not downloaded verbatim (doc/DS4_BACKEND.md
+    §4): :func:`kodo.llms.ds4.install_ds4_model` streams the source quant from
+    Hugging Face into DwarfStar's layout, recorded as the entry's download so
+    the extension's progress, pause, resume and uninstall work unchanged.
+    Install and resume both land here; an interrupted build continues from its
+    journal.
+
+    Args:
+        req: The install or resume request.
+        entry: A ``ds4`` entry.
+    """
+    spec = ds4_conversion_for(entry.repo_id, entry.filename)
+    if spec is None:
+        await _reply_local_llm_error(
+            req, f"kodo has no DwarfStar build recipe for {entry.repo_id}/{entry.filename}"
+        )
+        return
+    kodo_dir = kodo_user_dir()
+    manager = get_local_model_manager(kodo_dir)
+    await _send_registry_state(req)  # see the ordering note in _handle_local_llm_install
+
+    async def _build() -> None:
+        # See _handle_local_llm_install for why the token is requested here.
+        hf_token = await _request_hf_token(req)
+        await install_ds4_model(
+            manager, entry.name, spec, kodo_dir, token=hf_token or None, log=_log.info
+        )
+
+    _run_background_download(entry.name, _build, req.connection)
+
+
 async def _handle_local_llm_resume(req: Request) -> None:
     name = str(req.env.payload.get("name", "")).strip()
     if not name:
@@ -2672,6 +2714,11 @@ async def _handle_local_llm_resume(req: Request) -> None:
     manager = get_local_model_manager(kodo_user_dir())
     if manager.get_record(name) is None:
         await _reply_local_llm_error(req, f"No download record for {name!r} — nothing to resume")
+        return
+
+    ds4_entry = get_local_registry(kodo_user_dir()).get(name)
+    if ds4_entry is not None and ds4_entry.engine == ENGINE_DS4:
+        await _start_ds4_build(req, ds4_entry)
         return
 
     await _send_registry_state(req)  # see the ordering note in _handle_local_llm_install
@@ -3363,14 +3410,25 @@ async def _start_background(app: web.Application) -> None:
             if running.model
             else None
         )
-        if llama_install is not None and model_path is not None:
+        # A surviving ds4-server is adopted like a llama-server: the runtime
+        # file records its engine, and its binary is DwarfStar's own build.
+        ds4_install = find_ds4_install(user_dir) if running.engine == ENGINE_DS4 else None
+        executable = (
+            ds4_install.executable
+            if ds4_install is not None
+            else llama_install.executable
+            if llama_install is not None and running.engine != ENGINE_DS4
+            else None
+        )
+        if executable is not None and model_path is not None:
             cfg = LlamaServerConfig(
-                executable=llama_install.executable,
+                executable=executable,
                 model_path=model_path,
                 kodo_dir=user_dir,
                 model_name=running.model,
                 host=running.host,
                 port=running.port,
+                engine=running.engine,
             )
             LlamaServer(cfg).adopt(running)
 

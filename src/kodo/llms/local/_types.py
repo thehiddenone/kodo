@@ -5,6 +5,7 @@ from __future__ import annotations
 import enum
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 class FileRole(enum.StrEnum):
@@ -140,6 +141,14 @@ class DownloadProgress:
 
 
 ProgressCallback = Callable[[DownloadProgress], None]
+
+#: ``report(done_bytes, bytes_per_second)`` — a :data:`ModelProducer`'s progress hook.
+ProduceReport = Callable[[int, float | None], None]
+
+#: Builds one model file in place of a download (``LocalModelManager.produce_model``):
+#: ``producer(target, report, cancelled)``. Blocking; raises ``InterruptedError``
+#: once ``cancelled()`` returns ``True``.
+ModelProducer = Callable[[Path, ProduceReport, Callable[[], bool]], None]
 
 
 class LocalModelError(Exception):

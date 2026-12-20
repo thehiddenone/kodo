@@ -46,6 +46,11 @@ _log = logging.getLogger(__name__)
 
 _HEALTH_POLL_INTERVAL: float = 0.5
 _HEALTH_TIMEOUT: float = 120.0
+#: ds4-server opens its HTTP port only after loading the model, and with SSD
+#: streaming it first seeds the expert cache from the SSD, which on a 128GB Mac
+#: reads tens of GB (doc/DS4_BACKEND.md §6).
+_DS4_READY_TIMEOUT: float = 1800.0
+_ENGINE_DS4 = "ds4"
 _STOP_GRACE: float = 5.0
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _PROCESS_TERMINATE = 0x0001
@@ -67,12 +72,19 @@ def _runtime_path(kodo_dir: Path) -> Path:
 
 
 def _write_runtime(
-    path: Path, pid: int, host: str, port: int, model: str, command: list[str]
+    path: Path, pid: int, host: str, port: int, model: str, command: list[str], engine: str
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(
-            {"pid": pid, "host": host, "port": port, "model": model, "command": command},
+            {
+                "pid": pid,
+                "host": host,
+                "port": port,
+                "model": model,
+                "command": command,
+                "engine": engine,
+            },
             indent=2,
         ),
         encoding="utf-8",
@@ -184,6 +196,8 @@ class RunningServer:
             runtime file; ``()`` for a file written before the argv was
             recorded — which never equals a planned command line, so such a
             server is restarted once by the next prompt that needs llama.
+        engine: ``"llamacpp"`` or ``"ds4"`` (a file written before engines
+            existed is llama.cpp's).
     """
 
     pid: int
@@ -191,6 +205,7 @@ class RunningServer:
     port: int
     model: str
     command: tuple[str, ...] = ()
+    engine: str = "llamacpp"
 
 
 @dataclass(frozen=True)
@@ -223,6 +238,10 @@ class LlamaServerConfig:
             next to it as ``<stem>-startup.log``.
         alias: ``--alias`` for the served model (what ``/v1/models`` reports);
             ``""`` (default) passes no ``--alias``.
+        engine: ``"llamacpp"`` (llama-server, the default) or ``"ds4"``
+            (DwarfStar's ds4-server, doc/DS4_BACKEND.md §6). Decides the
+            command line's fixed part and the readiness probe. ds4-server has
+            no log-file or alias flags: its output goes to the startup log.
     """
 
     executable: Path
@@ -234,6 +253,7 @@ class LlamaServerConfig:
     runtime_file: Path | None = None
     log_file: Path | None = None
     alias: str = ""
+    engine: str = "llamacpp"
 
 
 def build_llama_command(config: LlamaServerConfig, llama_args: dict[str, str]) -> list[str]:
@@ -255,6 +275,21 @@ def build_llama_command(config: LlamaServerConfig, llama_args: dict[str, str]) -
     Returns:
         list[str]: The argv, executable first.
     """
+    if config.engine == _ENGINE_DS4:
+        ds4_cmd: list[str] = [
+            str(config.executable),
+            "--model",
+            str(config.model_path),
+            "--host",
+            config.host,
+            "--port",
+            str(config.port),
+        ]
+        for k, v in llama_args.items():
+            ds4_cmd.append(k)
+            if v:
+                ds4_cmd.append(v)
+        return ds4_cmd
     log_file = (
         config.log_file
         if config.log_file is not None
@@ -446,8 +481,9 @@ class LlamaServer:
             self.__active_port,
             self.__config.model_name,
             cmd,
+            self.__config.engine,
         )
-        _log.info("llama-server ready at %s (pid=%d)", self.base_url, self.__pid)
+        _log.info("%s ready at %s (pid=%d)", self.__process_name(), self.base_url, self.__pid)
 
     async def stop(self) -> None:
         """Stop the managed llama-server process.
@@ -477,12 +513,18 @@ class LlamaServer:
         self.__runtime_path().unlink(missing_ok=True)
         _log.info("llama-server stopped")
 
+    def __process_name(self) -> str:
+        return "ds4-server" if self.__config.engine == _ENGINE_DS4 else "llama-server"
+
     async def __wait_ready(self) -> None:
-        url = f"{self.base_url}/health"
+        # ds4-server has no /health; its model list answers once it serves.
+        ds4 = self.__config.engine == _ENGINE_DS4
+        url = f"{self.base_url}/v1/models" if ds4 else f"{self.base_url}/health"
+        timeout = _DS4_READY_TIMEOUT if ds4 else _HEALTH_TIMEOUT
         elapsed = 0.0
 
         async with aiohttp.ClientSession() as session:
-            while elapsed < _HEALTH_TIMEOUT:
+            while elapsed < timeout:
                 if not self.is_running:
                     raise RuntimeError(self.__crashed_before_ready_message())
                 try:
@@ -494,7 +536,7 @@ class LlamaServer:
                 await asyncio.sleep(_HEALTH_POLL_INTERVAL)
                 elapsed += _HEALTH_POLL_INTERVAL
 
-        raise TimeoutError(f"llama-server did not become ready within {_HEALTH_TIMEOUT:.0f} s")
+        raise TimeoutError(f"{self.__process_name()} did not become ready within {timeout:.0f} s")
 
     def __startup_log_path(self) -> Path:
         log_file = self.__config.log_file
@@ -517,10 +559,11 @@ class LlamaServer:
         nudge: its args come from knobs, which cannot produce an invalid
         flag.
         """
-        parts = [f"llama-server (pid={self.__pid}) exited before becoming ready"]
+        name = self.__process_name()
+        parts = [f"{name} (pid={self.__pid}) exited before becoming ready"]
         output = _read_tail(self.__startup_log_path(), _STARTUP_LOG_MAX_CHARS)
         if output:
-            parts.append(f"Output from llama-server:\n```\n{output}\n```")
+            parts.append(f"Output from {name}:\n```\n{output}\n```")
         if self.__profile_id:
             parts.append(
                 f"This model is set to launch with the {self.__profile_id!r} profile — "
@@ -559,6 +602,7 @@ def find_running_server(kodo_dir: Path) -> RunningServer | None:
         host = str(data.get("host", "127.0.0.1"))
         port = int(cast(int, data["port"]))
         model = str(data.get("model", ""))
+        engine = str(data.get("engine", "llamacpp"))
         raw_command = data.get("command")
         command = (
             tuple(str(arg) for arg in cast(list[object], raw_command))
@@ -572,7 +616,9 @@ def find_running_server(kodo_dir: Path) -> RunningServer | None:
 
     if is_pid_alive(pid):
         _log.info("Detected running llama-server pid=%d at %s:%d model=%r", pid, host, port, model)
-        return RunningServer(pid=pid, host=host, port=port, model=model, command=command)
+        return RunningServer(
+            pid=pid, host=host, port=port, model=model, command=command, engine=engine
+        )
 
     _log.info("Stale llama-server runtime file (pid=%d no longer alive) — removing", pid)
     path.unlink(missing_ok=True)

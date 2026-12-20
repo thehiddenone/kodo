@@ -47,9 +47,11 @@ from ._proto import EngineHost
 _log = logging.getLogger(__name__)
 
 #: llama-server flags never listed in the change element: where things live
-#: (paths, address, log file), and the fixed reasoning-budget sentence.
+#: (paths, address, log file), and the fixed reasoning-budget sentence. Plus
+#: ds4-server's ``--chdir`` (its source tree, doc/DS4_BACKEND.md §6).
 _HIDDEN_FLAGS = frozenset(
     {
+        "--chdir",
         "--model",
         "-m",
         "--host",

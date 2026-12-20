@@ -131,6 +131,7 @@ class Supervisor:
             runtime_file=state_path,
             log_file=self.__kodo_dir / "logs" / f"llama-server-{self.__port}.log",
             alias=entry.name,
+            engine=entry.engine,
         )
         server = LlamaServer(config, launch.llama_args, profile_id=launch.profile_id)
         try:

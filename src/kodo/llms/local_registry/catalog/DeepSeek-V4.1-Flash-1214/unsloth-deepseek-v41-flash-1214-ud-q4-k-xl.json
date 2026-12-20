@@ -1,0 +1,24 @@
+{
+  "description": "DeepSeek V4.1 Flash 1214 UD-Q4_K_XL by Unsloth (DwarfStar)",
+  "repo_id": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+  "filename": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00001-of-00009.gguf",
+  "quant_author": "Unsloth",
+  "quant_type": "UD-Q4_K_XL",
+  "size_hint": "502 GB",
+  "llm_author": "DeepSeek",
+  "license_name": "MIT",
+  "license_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/blob/main/LICENSE",
+  "gpu_tip": "Apple Silicon only: kodo runs this build on DwarfStar's Metal backend with SSD streaming, which has no NVIDIA or Windows path in kodo yet. The model needs 502GB of free disk for the built file.",
+  "mac_tip": "Runs from the SSD: DwarfStar keeps the 9.4GB of dense weights in memory and reads the routed experts from the 502GB file on demand through an expert cache sized to the machine. Measured on a 128GB M5 Max at the default 128K context: about 94GB planned, roughly 12 tokens/s generation. A 64GB Mac (emulated) plans about 46GB and runs at roughly 6.5 tokens/s. Keep the file on the internal SSD.",
+  "context_window": 1048576,
+  "min_memory": 64,
+  "memory": 128,
+  "mtp_supported": false,
+  "engine": "ds4",
+  "knobs": [
+    "ds4-context",
+    "ds4-ssd-streaming",
+    "ds4-expert-cache"
+  ],
+  "knob_defaults": {}
+}

@@ -87,6 +87,10 @@ from .cloud_catalog import (
 )
 from .local_registry import (
     BASE_LLAMA_ARGS,
+    DS4_REASONING_EFFORT_FAMILY,
+    DS4_THINKING_OFF_TIER,
+    ENGINE_DS4,
+    ENGINE_LLAMACPP,
     GPT_OSS_REASONING_EFFORT_FAMILY,
     INKLING_REASONING_EFFORT_FAMILY,
     MTP_DRAFT_MODEL_FLAG,
@@ -147,6 +151,10 @@ from .local_registry import (
 
 __all__ = [
     "BASE_LLAMA_ARGS",
+    "DS4_REASONING_EFFORT_FAMILY",
+    "DS4_THINKING_OFF_TIER",
+    "ENGINE_DS4",
+    "ENGINE_LLAMACPP",
     "BEDROCK_REGIONS",
     "DEFAULT_BEDROCK_REGION",
     "BedrockModelInfo",

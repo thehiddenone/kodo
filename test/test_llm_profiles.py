@@ -937,6 +937,7 @@ def _one_slug_catalog(monkeypatch: pytest.MonkeyPatch, slug: str) -> None:
         "QWEN4_REASONING_EFFORT_FAMILY",
         "INKLING_REASONING_EFFORT_FAMILY",
         "MUSE_GLIMMER_REASONING_STRENGTH_FAMILY",
+        "DS4_REASONING_EFFORT_FAMILY",
     ):
         monkeypatch.setattr(_catalog, table, frozenset({slug}))
     monkeypatch.setattr(_catalog, "QWEN_TIER_TOKEN_BUDGETS", {slug: {"low": 1}})
@@ -960,6 +961,7 @@ def test_validate_catalog_accepts_thinking_tables_that_match_the_catalog(
         "QWEN4_REASONING_EFFORT_FAMILY",
         "INKLING_REASONING_EFFORT_FAMILY",
         "MUSE_GLIMMER_REASONING_STRENGTH_FAMILY",
+        "DS4_REASONING_EFFORT_FAMILY",
     ],
 )
 def test_validate_catalog_rejects_a_thinking_family_slug_no_entry_has(

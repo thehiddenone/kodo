@@ -31,6 +31,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ._engines import ENGINE_LLAMACPP
 from ._entries import get_local_registry, get_mtp_sidecars
 from ._io import (
     _all_active_profiles,
@@ -534,7 +535,7 @@ def resolve_default_profile_args(
     )
     args = dict(entry.base_llama_args)
     args.update(knob_selection_args(entry.knobs, stored, entry.knob_defaults))
-    return _with_default_parallel(args)
+    return _with_default_parallel(entry, args)
 
 
 def resolve_context_window(entry: LocalLLMEntry, llama_args: dict[str, str]) -> int:
@@ -592,14 +593,16 @@ def resolve_effective_llama_config(
     if profile_id:
         profile = next((p for p in get_profiles(kodo_dir, entry) if p.id == profile_id), None)
         if profile is not None:
-            args = _with_default_parallel(dict(profile.llama_args))
+            args = _with_default_parallel(entry, dict(profile.llama_args))
             return args, resolve_context_window(entry, args)
     args = resolve_default_profile_args(kodo_dir, entry, choice)
     return args, resolve_context_window(entry, args)
 
 
-def _with_default_parallel(args: dict[str, str]) -> dict[str, str]:
-    if not any(flag in args for flag in _PARALLEL_FLAGS):
+def _with_default_parallel(entry: LocalLLMEntry, args: dict[str, str]) -> dict[str, str]:
+    # llama-server only: ds4-server has no --parallel (one session unless
+    # --batched-session is given).
+    if entry.engine == ENGINE_LLAMACPP and not any(flag in args for flag in _PARALLEL_FLAGS):
         args[_PARALLEL_FLAGS[0]] = _DEFAULT_PARALLEL
     return args
 

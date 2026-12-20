@@ -1658,6 +1658,17 @@ and mirrored in `_app.py`'s `local_llm.start` handler for the explicit
 
 ### 4.0 The catalog — one JSON file per entry, shipped and user
 
+**Update 2026-12-19 (engines):** an entry may set `"engine": "ds4"` to run on
+DwarfStar's `ds4-server` instead of llama-server (doc/DS4_BACKEND.md). The
+field defaults to `"llamacpp"`, so no existing file changed. A ds4 entry's
+`base_llama_args` layer over `DS4_BASE_ARGS` rather than `BASE_LLAMA_ARGS`.
+Its knobs must be ds4's own (`ds4-context`, `ds4-ssd-streaming`,
+`ds4-expert-cache`), and a llama.cpp entry may not list those
+(`engine_allows_knob`, enforced by `validate_catalog_entry`). Its
+`llamacpp_version` must be 0, and its `repo_id`/`filename` name the source
+quant that `kodo.llms.ds4` rebuilds at install. kodo adds no `--parallel 1`
+to a ds4 launch.
+
 Every `hardcoded_hf` entry is a JSON file, laid out as
 `<root>/<base_llm>/<name>.json` under one of two roots:
 
@@ -2613,6 +2624,20 @@ setting):
   the budget family because `--reasoning-budget` re-arms on each of the
   several thinking blocks this model emits (ggml-org/llama.cpp#32836). See
   `catalog/Inkling-2-Mini/README.md`.
+
+- **`ds4_reasoning_effort`** (4 tiers: `off`, `low`, `high`, `max`) —
+  `DeepSeek-V4.1-Flash-1214` (`DS4_REASONING_EFFORT_FAMILY`, 2026-12-19), the
+  first family served by DwarfStar instead of llama-server
+  (doc/DS4_BACKEND.md). There is no chat template: ds4-server renders the
+  prompt itself and reads the request's **top-level** `reasoning_effort`, so
+  `_build_thinking_extra_body` sends `{"reasoning_effort": "<tier>"}` (`off`
+  as `"none"`) and no `max_tokens` at all (ds4 bounds a reply by its context,
+  and DeepSeek asks for at least 256K of output room). ds4 maps `low` to 50,
+  `high` (the default) to 75 and `max` to 100, and runs `max` as `high` unless
+  `--ctx` is at least 393216 (the `ds4-context` knob's 384K option). The family
+  keys a request *format*, not just a vocabulary, so a llama.cpp entry of the
+  same model would need its own slug. See
+  `catalog/DeepSeek-V4.1-Flash-1214/README.md`.
 
 - **`muse_glimmer_reasoning_strength`** (4 tiers: `low`, `medium`, `high`,
   `xhigh`) — `MuseGlimmer-30B` (`MUSE_GLIMMER_REASONING_STRENGTH_FAMILY`).

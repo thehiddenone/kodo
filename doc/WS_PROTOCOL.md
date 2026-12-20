@@ -244,6 +244,7 @@ The server replies with the current world plus local-model status:
         "size_hint": "17.9 GB", "gpu_tip": "...", "mac_tip": "...",
         "min_memory": 24, "memory": 32,
         "llm_author": "Alibaba Cloud", "llamacpp_version": 5092,
+        "engine": "llamacpp",
         "knobs": [], "knob_selections": {}, "default_profile_args": {},
         "profiles": [], "active_profile": "" }
     ],
@@ -404,6 +405,15 @@ works". The webview parses the numeric suffix off `llama_version` (state
 older (see doc/LLM_REGISTRY.md §4.4). `llm_author` is display-only metadata
 (the org that produced the base model, e.g. `"Alibaba Cloud"`) and carries no
 warning logic.
+
+`engine` (since 2026-12-19) is the inference engine that runs the entry:
+`"llamacpp"` (llama-server) for every entry before it, or `"ds4"` for one served
+by DwarfStar's `ds4-server` (doc/DS4_BACKEND.md). A `ds4` entry's
+`llamacpp_version` is always `0`, its `knobs` are DwarfStar's own, and its
+`default_profile_args` are `ds4-server` flags. `local_llm.install` on it builds
+DwarfStar and rebuilds the source quant into DwarfStar's layout, recorded in
+`manager-state.json` like a download (one file, the built GGUF), so progress,
+`local_llm.pause` and `local_llm.resume` look the same to the extension.
 
 Both of these are also re-checked, extension-host-side, immediately before an
 actual `llama.start` — either the sidebar's explicit button or a local-mode

@@ -75,7 +75,8 @@ class LlmProfile:
         """The context size (tokens) this profile's launch args declare.
 
         Scans :attr:`llama_args` for ``--ctx-size`` (checked first, since
-        that's the flag kodo's own configurations set) or ``-c``, parsed as
+        that's the flag kodo's own llama.cpp configurations set), then
+        ``--ctx`` (DwarfStar's spelling), then ``-c``, parsed as
         an integer. Does not fall back to the entry's own ``context_window``
         — that's
         :func:`~kodo.llms.local_registry._profiles.resolve_context_window`'s
@@ -87,7 +88,9 @@ class LlmProfile:
             ``--ctx-size 0`` "use the GGUF's own trained context length"
             sentinel).
         """
-        raw = self.llama_args.get("--ctx-size", self.llama_args.get("-c"))
+        raw = self.llama_args.get(
+            "--ctx-size", self.llama_args.get("--ctx", self.llama_args.get("-c"))
+        )
         if raw is None:
             return 0
         try:
@@ -241,6 +244,13 @@ class LocalLLMEntry:
             picker, which offers a *Built-in* option exactly when this is
             ``True``. ``hardcoded_hf`` only — always ``False`` for every
             other kind.
+        engine: Which local inference engine runs it:
+            ``"llamacpp"`` (llama-server, the default) or ``"ds4"``
+            (DwarfStar's ds4-server, doc/DS4_BACKEND.md). A ds4 entry's
+            ``repo_id``/``filename`` name the *source* quant kodo rebuilds
+            into DwarfStar's layout at install, its knobs are ds4's own
+            (:mod:`._knobs_ds4`), its ``base_llama_args`` are ds4 flags, and
+            its ``llamacpp_version`` is ``0``. See :mod:`._engines`.
     """
 
     name: str
@@ -267,3 +277,4 @@ class LocalLLMEntry:
     memory: int = 0
     llamacpp_version: int = 0
     mtp_supported: bool = False
+    engine: str = "llamacpp"

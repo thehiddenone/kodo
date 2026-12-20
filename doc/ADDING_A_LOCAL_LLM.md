@@ -10,6 +10,13 @@
 > `~/.kodo/local_llms/` does that through the Model Importer agent
 > ([LLM_REGISTRY.md](LLM_REGISTRY.md) §4.0b), not by following this guide.
 
+> **Update 2026-12-19:** a catalog entry can also run on DwarfStar
+> (`"engine": "ds4"`) instead of llama.cpp. Such an entry follows
+> [DS4_BACKEND.md](DS4_BACKEND.md) §5 instead of this guide's knob,
+> `llamacpp_version` and thinking rules: it lists only ds4 knobs, has
+> `llamacpp_version` 0, and needs a conversion recipe in `kodo.llms.ds4`
+> for its source quant. The first one is `catalog/DeepSeek-V4.1-Flash-1214/`.
+
 A working guide to adding a new local model family to kodo's shipped catalog,
 or more quants to an existing family. It holds the rules and traps that came
 out of the families added so far; the reference doc above explains the

@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 
 from ._knobs import LlamaKnob
+from ._knobs_ds4 import DS4_KNOBS
 from ._knobs_inkling import INKLING2_CONTEXT_KNOB
 from ._knobs_k2_horizon import K2_HORIZON_CONTEXT_KNOB
 from ._knobs_laguna import LAGUNA_CONTEXT_KNOB
@@ -52,6 +53,7 @@ _ALL_KNOBS: tuple[LlamaKnob, ...] = SHARED_KNOBS + (
     NANBEIGE42_3B_CONTEXT_KNOB,
     INKLING2_CONTEXT_KNOB,
     MTP_SPEC_DECODE_KNOB,
+    *DS4_KNOBS,
 )
 
 

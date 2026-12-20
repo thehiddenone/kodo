@@ -51,6 +51,7 @@ Skim these before collecting any facts, because they decide which facts matter:
 | Thinking families | `_thinking.py`; per-request field names in `llamacpp/_llama.py` `_TIER_TEMPLATE_KWARG` and `_build_thinking_extra_body` | family frozensets, `QWEN_TIER_TOKEN_BUDGETS` |
 | Mechanisms and rationale | `doc/LLM_REGISTRY.md` §4, §4.0, §4.0a, §4.1b, §4.5, §4.6, §4.6a; `doc/LOCAL_INFERENCE.md` §2a | field meanings, tip conventions, the purge |
 | Quant-picking heuristics | `src/kodo/agents/agent_kodo_model_importer.md` | the importer's current tier/quant preferences |
+| A DwarfStar (`"engine": "ds4"`) entry | `doc/DS4_BACKEND.md` §3, §5; `kodo/llms/ds4/_models.py` `_CONVERSIONS` | ds4 knobs only, `llamacpp_version` 0, a conversion recipe for the source quant; the llama.cpp-specific steps below (pin, MTP, shared knobs) don't apply |
 
 ## 2. Collect the facts from files, not cards
 

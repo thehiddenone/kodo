@@ -40,6 +40,8 @@ HISTORICAL_CUTOFF: date = date(2026, 2, 1)
 #: repo creation date; the comment names that repo). Covers every shipped
 #: family.
 FAMILY_RELEASE_DATES: dict[str, date] = {
+    # deepseek-ai/DeepSeek-V4.1-Flash-1214
+    "DeepSeek-V4.1-Flash-1214": date(2026, 12, 12),
     # openai/gpt-oss-120b
     "GPT-OSS-120B": date(2025, 8, 4),
     # openai/gpt-oss-20b

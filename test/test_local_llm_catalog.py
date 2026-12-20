@@ -46,8 +46,14 @@ _SHIPPED_FILES: tuple[Path, ...] = tuple(
     )
 )
 
-#: One shipped file to use wherever any valid entry will do.
-_SAMPLE_FILE = _SHIPPED_FILES[0]
+#: One shipped llama.cpp entry file, for tests that edit it with llama.cpp
+#: knobs and base args. Read off the files rather than named, so it follows
+#: the catalog; a DwarfStar entry (``"engine": "ds4"``) takes neither.
+_SAMPLE_FILE = next(
+    path
+    for path in _SHIPPED_FILES
+    if json.loads(path.read_text(encoding="utf-8")).get("engine", "llamacpp") == "llamacpp"
+)
 
 
 def _read(path: Path) -> dict[str, object]:

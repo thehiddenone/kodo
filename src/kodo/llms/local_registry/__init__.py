@@ -107,6 +107,7 @@ from ._catalog_write import (
     write_user_catalog_entry,
     write_user_mtp_sidecars,
 )
+from ._engines import ENGINE_DS4, ENGINE_LLAMACPP, LOCAL_ENGINES
 from ._entries import (
     add_local_entry,
     clear_llama_server_override_path,
@@ -136,6 +137,7 @@ from ._knobs import (
     validate_knobs,
 )
 from ._knobs_context import make_yarn_context_knob
+from ._knobs_ds4 import DS4_BASE_ARGS, DS4_KNOBS
 from ._knobs_mtp import MTP_DRAFT_MODEL_FLAG, MTP_SPEC_DECODE_KNOB, mtp_head_knob_id
 from ._knobs_shared import BASE_LLAMA_ARGS, SHARED_KNOBS
 from ._knobs_table import KNOBS_BY_ID, context_knob_architectures
@@ -166,6 +168,8 @@ from ._profiles import (
 )
 from ._reserved import RESERVED_LLAMA_ARGS, strip_reserved_llama_args
 from ._thinking import (
+    DS4_REASONING_EFFORT_FAMILY,
+    DS4_THINKING_OFF_TIER,
     GPT_OSS_REASONING_EFFORT_FAMILY,
     INKLING_REASONING_EFFORT_FAMILY,
     MUSE_GLIMMER_REASONING_STRENGTH_FAMILY,
@@ -185,6 +189,13 @@ from ._types import LlmProfile, LocalLLMEntry
 
 __all__ = [
     "BASE_LLAMA_ARGS",
+    "DS4_BASE_ARGS",
+    "DS4_KNOBS",
+    "DS4_REASONING_EFFORT_FAMILY",
+    "DS4_THINKING_OFF_TIER",
+    "ENGINE_DS4",
+    "ENGINE_LLAMACPP",
+    "LOCAL_ENGINES",
     "BASE_LLM_PATTERN",
     "BUILTIN_CATALOG_DIR",
     "ENTRY_NAME_PATTERN",

@@ -22,6 +22,7 @@ import openai
 
 from kodo.common import Envelope, MessageSink
 from kodo.llms import (
+    DS4_THINKING_OFF_TIER,
     QWEN4_THINKING_OFF_TIER,
     QWEN_TIER_TOKEN_BUDGETS,
     UNLIMITED_THINKING_TIER,
@@ -147,6 +148,13 @@ def _build_thinking_extra_body(
             return extra_body, None
         max_tokens = budget + _QWEN_MAX_TOKENS_HEADROOM if budget >= 0 else _DEFAULT_MAX_TOKENS
         return extra_body, max_tokens
+
+    if family == "ds4_reasoning_effort":
+        # DwarfStar renders its own prompts (no Jinja), so the level is the
+        # request's top-level reasoning_effort, which ds4-server parses itself;
+        # "none" is its thinking-off value. No max_tokens: ds4-server bounds a
+        # request by its context, and DeepSeek wants >= 256K of output room.
+        return {"reasoning_effort": "none" if tier == DS4_THINKING_OFF_TIER else tier}, None
 
     # The template-argument families (gpt_oss_reasoning_effort,
     # qwen4exp_reasoning_effort, qwen4_reasoning_effort,
