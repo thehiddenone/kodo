@@ -21,14 +21,20 @@
 > (`Mistral-5-Flash-Preview`, antirez's Q2_K, IQ2_XXS-Q2_K and MXFP4), the
 > first DwarfStar files with an embedded image encoder, which DwarfStar loads
 > by itself and kodo ignores (D36–D38).
+> **Since 2026-12-20 a fifth:** Amazon Ergo (`Ergo`, antirez's IQ2_XXS-Q2_K),
+> which only DwarfStar's `ergo` branch loads. kodo now builds **one pinned
+> DwarfStar commit per branch a shipped model needs**, side by side under
+> `~/.kodo/ds4/<commit[:12]>/` (D33, §4); every other family stays on the
+> main build (D39–D41).
 > Related:
 > [LLM_REGISTRY.md](LLM_REGISTRY.md) §4 (catalog entries, knobs),
 > [LOCAL_INFERENCE.md](LOCAL_INFERENCE.md) (the managed local server),
 > [LOCAL_MODEL_MANAGER.md](LOCAL_MODEL_MANAGER.md) (downloads),
 > `catalog/DeepSeek-V4.1-Flash-1214/README.md`,
 > `catalog/Qwen38-Flash-Next-DwarfStar/README.md`,
-> `catalog/GLM-5.3-Flash/README.md` and
-> `catalog/Mistral-5-Flash-Preview/README.md` (the models).
+> `catalog/GLM-5.3-Flash/README.md`,
+> `catalog/Mistral-5-Flash-Preview/README.md` and `catalog/Ergo/README.md`
+> (the models).
 
 ## Contents
 
@@ -69,6 +75,7 @@ The DwarfStar families kodo ships:
 | `Qwen38-Flash-Next-DwarfStar` | Qwen3.8-Flash-Next (125B-A6B plus a 51B n-gram table, built-in MTP) | Q2, Q4 | 2026-12-20 |
 | `GLM-5.3-Flash` | GLM-5.3-Flash (320B-A18B, KDA plus DSA attention, built-in MTP) | Q2, Q4_K | 2026-12-20 |
 | `Mistral-5-Flash-Preview` | Mistral 5 Flash Preview (422B-A24B, GDP linear attention plus DSA, built-in MTP, embedded image encoder) | Q2_K, IQ2_XXS-Q2_K, MXFP4 | 2026-12-20 |
+| `Ergo` | Amazon Ergo (1.1T-A55B, sliding-window plus global attention, on DwarfStar's `ergo` build) | IQ2_XXS-Q2_K | 2026-12-20 |
 
 ## 2. Decisions
 
@@ -428,7 +435,122 @@ further calls:
   languages"); kodo sends no `min_p` of its own (D7, D28), so DwarfStar's
   choice applies unless a session's sampling overrides set one.
 
+Amazon Ergo came fourth. It reuses D23–D32 where they apply: its own family
+directory and `_eras.py` date (`Amazon-FMR/Ergo`, 2026-11-23), its own context
+knob (`ds4-context-ergo`) and thinking row (`ds4_ergo_reasoning`). It has no
+MTP layer, so it doesn't list `ds4-mtp` (D25). Its one file ships, with Hugging
+Face's LFS size and SHA-256, which the ergo branch's README also quotes (D29).
+Ergo needed one engine change, the maintainer's call, and three further
+calls:
+
+- **D33: per-entry DwarfStar builds** (the maintainer's decision). Ergo loads
+  only on DwarfStar's `ergo` branch (`c980180a044d`, 2026-12-02), 46 commits
+  ahead of and 117 behind `main`. Moving the one pin there would have cost the
+  other families DwarfStar's December work, so a model may now need its own
+  DwarfStar commit:
+  - **Pins.** `kodo.llms.ds4.Ds4Build(branch, commit, tarball_sha256,
+    tarball_size)`; `DS4_BUILDS = (DS4_MAIN_BUILD, DS4_ERGO_BUILD)`, one pin per
+    DwarfStar branch. The **branch is a build's identity** across pin moves: a
+    `main` build at an older commit is the main build, out of date, while an
+    `ergo` build is never mistaken for it. `DS4_COMMIT`, `DS4_TARBALL_SHA256`
+    and `DS4_TARBALL_SIZE` keep naming the main build. `Ds4ModelSpec.build`
+    defaults to `DS4_MAIN_BUILD`; only `ANTIREZ_ERGO_IQ2_XXS_Q2_K` names
+    `DS4_ERGO_BUILD`. The catalog JSON doesn't change: the build follows from
+    `ds4_model_for(repo_id, filename)` (`ds4_build_for`). A test checks that
+    every spec's build is pinned and every extra pin serves a model.
+  - **On disk.** Each build is `~/.kodo/ds4/<commit[:12]>/` with its own record,
+    `kodo-ds4-build.json` (`{branch, commit}`), written only after `make`
+    succeeded, so a half-built directory is never an install. The pre-D33
+    record `~/.kodo/ds4/ds4-meta.json` is **still read** (as the main build):
+    an existing install is found and not rebuilt after the upgrade, with no
+    migration step. The main build **keeps writing** it too, so a kodo
+    downgraded to before D33 still finds its build. A build deletes only the
+    directories whose commit kodo no longer pins (and a `ds4-meta.json` that
+    points at one), never another pinned build. Verified for real: building the
+    ergo branch through `install_ds4` left the main build byte-identical (§7).
+  - **Concurrency.** One process-wide lock still serializes every build and
+    uninstall, whatever the commit: the builds share `~/.kodo/ds4` (the
+    temporary download directory, the legacy record, the prune), and a build
+    takes about 15 s, so per-commit locks would buy nothing.
+  - **Install and launch.** `install_ds4(kodo_dir, progress, build)` and
+    `ensure_ds4_installed` take the build (default main);
+    `install_ds4_model` builds the spec's build, and only that one (an Ergo
+    user doesn't need the main build). `_resolve_ds4_launch` launches the
+    entry's build (`ds4-server` and `--chdir` from its directory) and refuses
+    a missing or out-of-date one with a message naming the entry, the build and
+    Kōdo Settings → Local Inference → DwarfStar. The main build's two messages
+    are unchanged.
+  - **Wire and panel** (WS_PROTOCOL §7.6p). `ds4.status`'s top-level
+    `installed_commit`, `pinned_commit` and `up_to_date` keep meaning the main
+    build, so the shipped kodo-vsix keeps working; a `builds` list adds one row
+    per pinned build (`branch`, `pinned_commit`, `installed_commit`,
+    `up_to_date`, `needed_by`: the installed entries that launch on it), and
+    `all_up_to_date` covers every *wanted* build: the main one, and any other
+    an installed model needs or that is on disk. Settings → DwarfStar
+    **Install/Update** brings every wanted build up to its pin in one progress
+    run (main first); **Uninstall** removes every build. The panel lists each
+    extra build that is wanted, with the models that need it.
+  - Rejected: one pin moved to `ergo` (the other families lose DwarfStar's
+    newer work); a `ds4_commit` field in the catalog JSON (the spec already
+    pins the file, and a user catalog can't add a DwarfStar commit kodo hasn't
+    verified); keeping only the newest build per directory name (two branches
+    must coexist); deleting `ds4-meta.json` on upgrade (a downgrade would
+    rebuild).
+- **D39: Ergo's name, file and memory figures.** The slug is `Ergo`, the
+  base repo's name (`general.name` is "Amazon Ergo"; the card's tables say
+  "Amazon Ergo", and the vendor goes in `llm_author`, "Amazon"). The one file
+  ships: IQ2_XXS up and Q2_K down routed experts, the rest as released.
+  `min_memory` and `memory` are 128, the only size DwarfStar ran it on.
+  `ds4-ssd-streaming` stays on and is required: resident needs more than
+  340 GiB of GPU budget, and a 128 GB start with it off fails (§7).
+  `ds4-expert-cache` stays listed (a fixed size is honoured up to what is
+  free). The entry ships although DwarfStar measured only **1.66 tokens a
+  second** of generation on an M5 Max (DwarfStar's README), because the
+  maintainer asked for it; its `mac_tip` and README say plainly that it suits
+  a patient question more than an agent session.
+- **D40: Ergo's context knob defaults to 64K and stops at 256K.** Ergo's f32
+  KV cache costs 128 KiB per token plus 0.94 GiB for the sliding-window
+  layers and about 1.33 GiB of prefill scratch, and with the model larger
+  than the Metal budget DwarfStar caches only a fifth of the free budget in
+  Metal buffers (the rest is left to macOS's file cache). Measured on 128 GB
+  (§7), the automatic cache is 11.96 / 11.15 / 9.56 / 6.35 GiB at 32K / 64K /
+  128K / 256K. `ds4-context-ergo` offers 32K, **64K**, 128K and 256K. 64K, not
+  the 128K every other family defaults to, because DwarfStar measured Ergo's
+  prompt reading at 57–69 tokens a second on an M5 Max: 64K tokens already
+  take about 20 minutes to fill, 128K over half an hour, and 64K costs only
+  7% of 32K's expert cache while leaving room for an agent's system prompt,
+  tools and files. 512K is left out because on 128 GB it starts with 9 cached
+  expert pairs and 1M because it doesn't start there. Rejected: offering them
+  for 256 GB Macs (nothing measured, and at these prompt speeds a 512K context
+  would take hours to fill).
+- **D41: Ergo thinks on or off, and sampling stays DwarfStar's.** ds4 writes
+  no effort text for Ergo, so every enabled level renders the same prompt;
+  the row is `ds4_ergo_reasoning` with `off` → `none` and `on` → `high`
+  (ds4-server's own default), default `on` (the card: Ergo "always
+  reasons"). The ergo branch has no `amazon-ergo` thinking alias, and the
+  `model` kodo sends is the entry name. ds4-server injects a default system
+  prompt ("You are Ergo, a model built by Amazon…") only when a request has no
+  system message; kodo always sends one (`_build_oai_messages`, even an empty
+  one), verified on the ergo build: 12 prompt tokens with kodo's empty system
+  message, 49 without one. Sampling: the card's `generation_config` is
+  temperature 1.0 and top-p 0.99; ds4-server uses temperature 1, top-p 1 and
+  min-p 0.05 with reasoning on. kodo sends no sampling of its own (D7, D28).
+
 ## 3. The model files: antirez's ready-made GGUFs
+
+**Update 2026-12-20 (Amazon Ergo):** one single GGUF from `antirez/ergo-gguf`
+at commit `6d4d3445d2d0a91250a5c898e1a4fbe05584ef16` (2026-12-02), spec
+`ANTIREZ_ERGO_IQ2_XXS_Q2_K`, built for `DS4_ERGO_BUILD` (D33):
+
+| entry | file | bytes | SHA-256 (HF LFS = the ergo branch's README) |
+|---|---|---|---|
+| `antirez-ergo-iq2-xxs-q2-k` | `Ergo-IQ2_XXS-Q2_K.gguf` | 368,112,467,968 | `5458f08f…4e72` |
+
+Calibrated IQ2_XXS up and Q2_K down routed experts (18.75 MiB per pair,
+295.31 GiB), BF16 attention, shared experts, router, dense FFN and output, F32
+norms and embeddings (39.50 GiB resident besides the embeddings). No MTP, no
+vision. The ergo branch's `download_model.sh` checks only the size. Details:
+the family README.
 
 **Update 2026-12-20 (Mistral 5 Flash Preview):** three single GGUFs from
 `antirez/mistral-5-flash-gguf` at commit
@@ -571,17 +693,23 @@ ignored and the merge restarts.
 `kodo.llms.ds4.install_ds4_model` with the entry's `Ds4ModelSpec`
 (`ds4_model_for(repo_id, filename)`):
 
-1. `ensure_ds4_installed` (`install_ds4` off the event loop, the same call
-   the settings panel's `ds4.install` makes): if `~/.kodo/ds4/ds4-meta.json`
-   doesn't record the pinned commit, download
+1. `ensure_ds4_installed(kodo_dir, progress, spec.build)` (`install_ds4` off
+   the event loop, the same call the settings panel's `ds4.install` makes
+   for each wanted build): if the spec's build (D33; `DS4_MAIN_BUILD` for
+   every model but Ergo, `DS4_ERGO_BUILD` for Ergo) isn't recorded at its
+   pinned commit, download
    `https://github.com/antirez/ds4/archive/<commit>.tar.gz`, refuse it unless
-   its SHA-256 is `DS4_TARBALL_SHA256` (D12), unpack it to
-   `~/.kodo/ds4/<commit[:12]>/` and run `make -j<cpus> ds4-server`. Older
-   builds are deleted. About 30 s on an M5 Max. Needs the Xcode Command Line
-   Tools. Progress goes out as `(percent, message)`: download 2–50, checksum
-   52, unpack 55, `make` 60, record 98, done 100. `uninstall_ds4` removes
-   `~/.kodo/ds4` under the same lock; downloaded models stay. (Builds made
-   before D18 also built `libds4quants.dylib`; it is simply unused now.)
+   its SHA-256 is the build's pinned one (D12), unpack it to
+   `~/.kodo/ds4/<commit[:12]>/`, run `make -j<cpus> ds4-server` and write the
+   build's record (`kodo-ds4-build.json`; the main build also
+   `~/.kodo/ds4/ds4-meta.json`, the pre-D33 record, which is still read).
+   Build directories of commits kodo no longer pins are deleted; other
+   pinned builds are not. About 15–30 s on an M5 Max. Needs the Xcode Command
+   Line Tools. Progress goes out as `(percent, message)`: download 2–50,
+   checksum 52, unpack 55, `make` 60, record 98, done 100. `uninstall_ds4`
+   removes `~/.kodo/ds4` (every build) under the same lock; downloaded models
+   stay. (Builds made before D18 also built `libds4quants.dylib`; it is
+   simply unused now.)
 2. A single-file model (Q2) is `LocalModelManager.download_model(entry.name,
    repo, file, revision=<pinned>)`, the ordinary download path, resumable
    from its `.part` file.
@@ -617,6 +745,7 @@ exactly one context knob, its family's. kodo adds no
 | `ds4-context-qwen38` | `--ctx` | 32K, 64K, **128K**, Native (256K) | Qwen3.8-Flash-Next |
 | `ds4-context-glm53` | `--ctx` | 32K, 64K, **128K**, 256K, 384K (lets `max` effort apply), Native (1M) | GLM-5.3-Flash |
 | `ds4-context-mistral5` | `--ctx` | 32K, 64K, **128K**, 256K, 512K, Native (1M) | Mistral 5 Flash Preview |
+| `ds4-context-ergo` | `--ctx` | 32K, **64K**, 128K, 256K | Amazon Ergo (D40) |
 | `ds4-ssd-streaming` | `--ssd-streaming` | **on**, off (fully resident) | all; GLM-5.3-Flash Q2 defaults to off (D34) |
 | `ds4-expert-cache` | `--ssd-streaming-cache-experts` | **automatic**, 32/48/64/80 GB | all |
 | `ds4-mtp` | `--mtp --mtp-exact-sampling` | off, **on** | entries whose GGUF has an MTP layer (Qwen3.8, GLM-5.3-Flash, Mistral 5 Flash Preview) |
@@ -637,12 +766,14 @@ Shipped entries:
 | `Mistral-5-Flash-Preview` | `antirez-mistral-5-flash-q2-k` | 158.3 GB, one file | 158.3 GB | `ANTIREZ_MISTRAL_5_FLASH_Q2_K` | 128 / 128 GB |
 | `Mistral-5-Flash-Preview` | `antirez-mistral-5-flash-iq2-xxs-q2-k` | 143.6 GB, one file | 143.6 GB | `ANTIREZ_MISTRAL_5_FLASH_IQ2_XXS_Q2_K` | 128 / 128 GB |
 | `Mistral-5-Flash-Preview` | `antirez-mistral-5-flash-mxfp4` | 243.0 GB, one file | 243.0 GB | `ANTIREZ_MISTRAL_5_FLASH_MXFP4` | 128 / 256 GB |
+| `Ergo` | `antirez-ergo-iq2-xxs-q2-k` | 368.1 GB, one file | 368.1 GB | `ANTIREZ_ERGO_IQ2_XXS_Q2_K` (ergo build) | 128 / 128 GB |
 
 ## 6. Launch and requests
 
 `resolve_llama_launch` routes a ds4 entry to `_resolve_ds4_launch`. It uses
-the DwarfStar build's `ds4-server`, the resolved knob args plus `--chdir
-<source tree>` (ds4-server compiles its Metal kernels from `metal/*.metal`),
+the `ds4-server` of the DwarfStar build the entry's model needs (D33; it
+refuses a missing or out-of-date build with a message naming it), the
+resolved knob args plus `--chdir <that build's source tree>` (ds4-server compiles its Metal kernels from `metal/*.metal`),
 and no MTP head or reasoning budget. `LlamaServerConfig.engine` makes
 `build_llama_command` emit `ds4-server --model P --host H --port N <args>`
 (there are no `--log-file`/`--alias` flags; its output goes to
@@ -671,6 +802,7 @@ ds4-server's parser accepts `none`, `minimal`, `low`, `medium`, `high`,
 | `ds4_qwen38_reasoning_effort` (Qwen3.8-Flash-Next) | `off`→`none`, `low`, `medium`, `xhigh` | `low` → "set to low"; `medium` → no line (the model's medium); `high`/`xhigh`/`max` → "set to xhigh"; `none` → empty think block | `xhigh` (shown as High) |
 | `ds4_glm_reasoning_effort` (GLM-5.3-Flash) | `off`→`none`, `high`, `max` | `low`/`medium`/`high` → "Reasoning Effort: High"; `max` → "Reasoning Effort: Max", run as High below `--ctx` 393216; `none` → empty think block | `high` |
 | `ds4_mistral5_reasoning_effort` (Mistral 5 Flash Preview) | `off`→`none`, `low`, `high`, `max` | a `[MODEL_SETTINGS]` block `{"reasoning_effort": "low"\|"high"\|"max"}` plus a `[THINK]` prefill; `medium` → `high`; no context threshold; `none` → neither, but the model may still reason | `high` |
+| `ds4_ergo_reasoning` (Amazon Ergo) | `off`→`none`, `on`→`high` | no effort text: every enabled level ends the prompt `Assistant<ctrl0><ctrl1>`; `none` adds `<ctrl2>` (an empty reasoning block) | `on` |
 
 ds4's V4.1 effort mapping (`ds4_deepseek41_reasoning_effort_text`): `low` = 50,
 `high` = 75 (the model's default), `max` = 100. `max` applies only when
@@ -686,13 +818,43 @@ them. Mistral 5's is `ds4_mistral5_settings`: the effort goes into Tekken's
 `[MODEL_SETTINGS]` block and the prompt ends with `[THINK]`; `none` writes
 neither, which omits the request rather than forbidding reasoning.
 `ds4_think_mode_for_context` exempts Mistral 5, so its `max` applies at any
-context.
+context. Ergo's is `render_ergo_chat` on the ergo build: it writes no effort
+text, so kodo offers only on and off (D41).
 
 Adoption across a kodo restart reads `engine` from the runtime file and
-rebuilds the config with DwarfStar's binary. `kodo-llama-server` passes the
+rebuilds the config with the binary of the running model's DwarfStar build. `kodo-llama-server` passes the
 entry's engine through. `kodo-memcheck` refuses ds4 entries.
 
 ## 7. Measured on a 128 GB Mac
+
+**Amazon Ergo and the ergo build (2026-12-20).** Same machine. The ergo
+build went through kodo's own installer (`install_ds4(~/.kodo,
+build=DS4_ERGO_BUILD)`): tarball checksum, unpack to
+`~/.kodo/ds4/c980180a044d/`, `make ds4-server`, record, about 13 s. The main
+build `dd23541a2df7`, recorded before D33 in `ds4-meta.json`, stayed
+byte-identical (binary and record) and is still found as the main build. Then
+the ergo `ds4-server` ran on a sparse stand-in file (the file at its full
+size, its real 15,122,432-byte header fetched by HTTP range at `6d4d3445`,
+zeros after it) with kodo's default argv (`--ctx N --ssd-streaming`), loaded
+it and answered `/v1/models` (`amazon-ergo`) in 4–7 s. Memory only:
+
+| context | KV | context buffers | automatic expert cache |
+|---|---|---|---|
+| 32K | 4.94 GiB | 6.27 GiB | 11.96 GiB, 653 pairs |
+| **64K (default)** | 8.94 | 10.27 | 11.15, 609 |
+| 128K | 16.94 | 18.27 | 9.56, 522 |
+| 256K | 32.94 | 34.27 | 6.35, 347 |
+| 512K | 64.56 | 65.23 (66.27 at chunk 2,048, halved to 1,024) | 0.16, 9 |
+| 1M | — | 130.27 | does not start |
+
+Plus 39.50 GiB of resident weights (from the header; Ergo's loader prints no
+`ds4: memory:` line). Streaming off failed at 64K; a fixed 32 GB cache gave
+1,747 pairs and 80 GB was lowered to 3,044 (55.74 GiB, all that is free).
+`reasoning_effort` `none` and `high` returned HTTP 200 (`high` with
+`reasoning_content`), an unknown value HTTP 400; kodo's empty system message
+kept the injected default system prompt out (12 prompt tokens against 49).
+Speed can't be measured on zeros; DwarfStar's own M5 Max figure is 1.66
+tokens a second of generation.
 
 **Mistral 5 Flash Preview (2026-12-20), memory plans only.** Same machine,
 DwarfStar `dd23541a2df7`, kodo's default argv (`--ssd-streaming --mtp
@@ -807,13 +969,14 @@ cache. That is why the default became **128K**, not the 64K first written: on
   path under `~/.kodo`, which static knob values can't express.
 - **CUDA/ROCm DwarfStar builds** and Linux are not supported (D6).
 - **The startup purge** deletes a retired ds4 entry's built file like any
-  download, but a stray `~/.kodo/ds4/` build stays until the next install
-  replaces it.
+  download, but a stray `~/.kodo/ds4/` build stays until the next build
+  deletes every build kodo no longer pins (D33). An extra build stays when
+  the last model that needs it is uninstalled; Uninstall DwarfStar removes it.
 - **Neither DeepSeek antirez download has been run end to end through kodo
   yet** (366 GB and 502 GB); nor have the two Qwen3.8 ones (147 GB and
   177 GB), the two GLM-5.3-Flash ones (97 GB and 191 GB) or the three
-  Mistral 5 Flash Preview ones (158, 144 and 243 GB), see their bullets
-  below. The MXFP4 merge is verified by the
+  Mistral 5 Flash Preview ones (158, 144 and 243 GB) or the Amazon Ergo one
+  (368 GB), see their bullets below. The MXFP4 merge is verified by the
   header identity check in §3b, by tests that split a synthetic model like
   `gguf-split` and merge it back byte for byte (in memory and over HTTP
   range requests), and, on a real install, by the published SHA-256.
@@ -851,6 +1014,17 @@ cache. That is why the default became **128K**, not the 64K first written: on
   every start (kodo can't turn it off, `--vision` only replaces it) and is
   not used: kodo sends no images. The card's min-p 0.005 is not applied;
   ds4-server's 0.05 is (D38). Mistral 5 Nano is not shipped.
+- **Amazon Ergo is measured only as memory plans** (a sparse file, plus
+  request acceptance): no speed, quality, real download or kodo session,
+  nothing on 64 or 256 GB. DwarfStar's own figure is 1.66 tokens a second of
+  generation on an M5 Max, which makes it impractical for agent sessions.
+  The ergo build lacks 117 `main` commits; only Ergo runs on it. No
+  `--prefill-chunk` knob (DwarfStar's 8192 reads long prompts about 23%
+  faster at about four times the scratch memory), and DwarfStar's
+  `--ssd-streaming-preload-experts` (Ergo's GGUF ranks its experts) isn't
+  wired. When Ergo reaches DwarfStar's `main`, the spec's build should move to
+  `DS4_MAIN_BUILD` and `DS4_ERGO_BUILD` be dropped; the next build then
+  deletes the ergo directory.
 - **unsloth's quants can't run on DwarfStar as published** (§3a). A future
   unsloth-only quant would need a converter again; git history before D18
   has one.

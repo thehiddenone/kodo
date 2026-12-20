@@ -1674,7 +1674,8 @@ to a ds4 launch.
 `ds4-context` (DeepSeek V4.1's context; its id predates the per-family rule),
 one `ds4-context-<family>` knob per further DwarfStar family
 (`ds4-context-qwen38` for `Qwen38-Flash-Next-DwarfStar`, `ds4-context-glm53`
-for `GLM-5.3-Flash`, `ds4-context-mistral5` for `Mistral-5-Flash-Preview`),
+for `GLM-5.3-Flash`, `ds4-context-mistral5` for `Mistral-5-Flash-Preview`,
+`ds4-context-ergo` for `Ergo`),
 `ds4-ssd-streaming`,
 `ds4-expert-cache` and `ds4-mtp`. An entry lists exactly one context knob,
 because they all own `--ctx`. `ds4-mtp` (`--mtp --mtp-exact-sampling`, on by
@@ -2150,7 +2151,7 @@ same reason. `GLM-5.3-Flash` (DwarfStar only) takes `zai-org/GLM-5.3-Flash`'s
 2026-08-25, the repo antirez's files were quantized from, and
 `Mistral-5-Flash-Preview` (DwarfStar only) takes
 `mistralai/NemoChonk-Flash-422B-A24B-Preview`'s 2026-12-16 for the same
-reason.
+reason, and `Ergo` (DwarfStar only) takes `Amazon-FMR/Ergo`'s 2026-11-23.
 
 **Families the tables don't name.** A family with no date that is not
 superseded is modern: a user catalog family kodo does not ship, and every
@@ -2713,6 +2714,14 @@ setting):
   can describe Mistral's levels. See
   `catalog/Mistral-5-Flash-Preview/README.md`.
 
+- **`ds4_ergo_reasoning`** (2 tiers: `off`, `on`) — `Ergo`
+  (`DS4_ERGO_REASONING_FAMILY`, 2026-12-20), Amazon Ergo on DwarfStar's
+  `ergo` build. Sent as `none`/`high`. ds4 writes no effort text for Ergo:
+  every enabled level ends the prompt with `<ctrl1>` (reasoning), and `none`
+  adds `<ctrl2>` (an empty reasoning block), so there is nothing between on
+  and off to offer. Default `on` (the card: Ergo "always reasons"; `high` is
+  also ds4-server's default). See `catalog/Ergo/README.md`.
+
 - **`muse_glimmer_reasoning_strength`** (4 tiers: `low`, `medium`, `high`,
   `xhigh`) — `MuseGlimmer-30B` (`MUSE_GLIMMER_REASONING_STRENGTH_FAMILY`).
   The same per-request template-argument mechanism as the two effort
@@ -3192,7 +3201,8 @@ antirez files, read 2026-12-20), and so do both `GLM-5.3-Flash` entries
 (`glm5-next.nextn_predict_layers = 1`, the `blk.45.nextn.*` tensors) and all
 three `Mistral-5-Flash-Preview` entries (`mistral5.nextn_predict_layers = 1`,
 the `mtp.*` tensors). The
-DeepSeek-V4.1-Flash-1214 entries don't (no `nextn_predict_layers` key).
+DeepSeek-V4.1-Flash-1214 entries don't (no `nextn_predict_layers` key), nor
+does the `Ergo` entry (no `nextn` keys or tensors).
 
 **Which context knob an Ornith entry takes is decided by the GGUF's
 architecture key, not by the family name** — the 35B-A3B and 9B builds of

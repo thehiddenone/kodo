@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 __all__ = [
+    "DS4_ERGO_REASONING_FAMILY",
     "DS4_GLM_REASONING_EFFORT_FAMILY",
     "DS4_MISTRAL5_REASONING_EFFORT_FAMILY",
     "DS4_QWEN38_REASONING_EFFORT_FAMILY",
@@ -185,6 +186,16 @@ DS4_GLM_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"GLM-5.3-Flash"})
 #: exempts it). Never sent as a number.
 DS4_MISTRAL5_REASONING_EFFORT_FAMILY: frozenset[str] = frozenset({"Mistral-5-Flash-Preview"})
 
+#: base_llm values of Amazon Ergo served by DwarfStar's ``ergo`` build. The
+#: same wire as :data:`DS4_REASONING_EFFORT_FAMILY`, but Ergo has no effort
+#: levels: ds4 writes no effort text for it (``render_ergo_chat``) and only
+#: ends the prompt with ``<ctrl1>`` (reasoning) or ``<ctrl1><ctrl2>`` (an
+#: empty reasoning block), so every enabled level renders the same prompt.
+#: kodo offers ``off`` (sent as ``"none"``) and ``on`` (sent as ``"high"``,
+#: ds4-server's own default), default ``on``: Amazon's card says Ergo "always
+#: reasons" at a fixed effort. Never sent as a number.
+DS4_ERGO_REASONING_FAMILY: frozenset[str] = frozenset({"Ergo"})
+
 #: The Qwen family's top tier, and the only one with no budget at all: it sends
 #: ``thinking_budget_tokens: -1`` and no ``max_tokens``, so llama-server
 #: generates until the model ends its thinking itself or the slot's context is
@@ -304,6 +315,14 @@ DS4_THINKING_FAMILIES: tuple[Ds4ThinkingFamily, ...] = (
         tiers=(DS4_THINKING_OFF_TIER, "low", "high", "max"),
         default_tier="high",
         wire_values=("none", "low", "high", "max"),
+    ),
+    # Amazon Ergo: reasoning on (default) or off; no effort levels.
+    Ds4ThinkingFamily(
+        name="ds4_ergo_reasoning",
+        members=DS4_ERGO_REASONING_FAMILY,
+        tiers=(DS4_THINKING_OFF_TIER, "on"),
+        default_tier="on",
+        wire_values=("none", "high"),
     ),
 )
 
@@ -538,7 +557,7 @@ def local_thinking_family(base_llm: str) -> str | None:
         ``"muse_glimmer_reasoning_strength"``, the name of a
         :data:`DS4_THINKING_FAMILIES` row (``"ds4_reasoning_effort"``,
         ``"ds4_qwen38_reasoning_effort"``, ``"ds4_glm_reasoning_effort"``,
-        ``"ds4_mistral5_reasoning_effort"``…),
+        ``"ds4_mistral5_reasoning_effort"``, ``"ds4_ergo_reasoning"``…),
         or ``None`` (includes every ``custom_*`` entry, whose ``base_llm`` is
         always ``""``).
     """

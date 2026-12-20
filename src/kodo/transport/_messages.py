@@ -695,24 +695,34 @@ MSG_LLAMA_STOP = "llama.stop"
 
 # Client → Server. DwarfStar (doc/DS4_BACKEND.md §4), the second local engine,
 # from the "Kōdo Settings" panel's DwarfStar section. DwarfStar has no
-# releases: kodo builds one pinned commit (``kodo.llms.ds4.DS4_COMMIT``) from a
-# tarball whose SHA-256 is pinned too, so the commit is the version.
+# releases: kodo builds pinned commits, one per DwarfStar branch a shipped
+# model needs (``kodo.llms.ds4.DS4_BUILDS``: the main build, and the ergo
+# build only Amazon Ergo needs, D33), from tarballs whose SHA-256s are pinned
+# too, so a commit is the version.
 #   ds4.status    {} → ds4.status.ack {installed_commit, pinned_commit,
-#                  up_to_date, problem} — ``installed_commit`` is null when
-#                  not built; ``problem`` is "" or why this machine can't
-#                  build it (not an Apple Silicon Mac, no Command Line Tools).
-#   ds4.install   {} — build the pinned commit (replacing an older pin's build)
-#                  and stream EVT_DS4_INSTALL_PROGRESS on the requesting
-#                  connection, ending in exactly one terminal frame
-#                  (``percent`` 100 or -1) like ``llamacpp.install``. Already
-#                  up to date → a single ``percent: 100, up_to_date: true``.
-#                  Stops a running ds4-server before replacing its build.
-#   ds4.uninstall {} → ds4.uninstall.ack {installed_commit} — deletes
-#                  ``~/.kodo/ds4`` (stopping a running ds4-server first);
-#                  models built for DwarfStar stay installed. A failure is an
-#                  EVT_ERROR ``ds4_uninstall_failed`` before the ack.
-# ``local_llm.install`` of a DwarfStar model still builds DwarfStar itself
-# when needed, so the panel section is optional.
+#                  up_to_date, problem, builds, all_up_to_date} — the first
+#                  three are the main build's (``installed_commit`` null when
+#                  not built); ``problem`` is "" or why this machine can't
+#                  build it (not an Apple Silicon Mac, no Command Line Tools);
+#                  ``builds`` is one {branch, pinned_commit, installed_commit,
+#                  up_to_date, needed_by} row per pinned build, main first;
+#                  ``all_up_to_date`` covers every wanted build (the main one,
+#                  and any an installed model needs or that is on disk).
+#   ds4.install   {} — bring every wanted build up to its pin, main first, and
+#                  stream EVT_DS4_INSTALL_PROGRESS on the requesting
+#                  connection across all of them, ending in exactly one
+#                  terminal frame (``percent`` 100 or -1) like
+#                  ``llamacpp.install``. Nothing to do → a single
+#                  ``percent: 100, up_to_date: true``. Stops a running
+#                  ds4-server first when a build kodo no longer pins (which
+#                  the build deletes) is on disk.
+#   ds4.uninstall {} → ds4.uninstall.ack {installed_commit, builds} — deletes
+#                  ``~/.kodo/ds4`` (every build; stopping a running ds4-server
+#                  first); models built for DwarfStar stay installed. A
+#                  failure is an EVT_ERROR ``ds4_uninstall_failed`` before
+#                  the ack.
+# ``local_llm.install`` of a DwarfStar model still builds the DwarfStar build
+# it needs when missing, so the panel section is optional.
 MSG_DS4_STATUS = "ds4.status"
 MSG_DS4_INSTALL = "ds4.install"
 MSG_DS4_UNINSTALL = "ds4.uninstall"

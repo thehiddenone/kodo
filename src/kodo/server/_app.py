@@ -93,10 +93,15 @@ from kodo.llms import (
 )
 from kodo.llms.bedrock import BedrockTokenError, list_bedrock_profiles, mint_bedrock_token
 from kodo.llms.ds4 import (
+    DS4_BUILDS,
     DS4_COMMIT,
+    DS4_MAIN_BUILD,
+    Ds4Build,
+    ds4_build_for,
     ds4_install_problem,
     ds4_model_for,
     find_ds4_install,
+    find_ds4_installs,
     install_ds4,
     install_ds4_model,
     uninstall_ds4,
@@ -2482,13 +2487,60 @@ async def _handle_llamacpp_version_info(req: Request) -> None:
     )
 
 
+def _ds4_build_of(kodo_dir: Path, model_name: str) -> Ds4Build:
+    """The DwarfStar build the catalog entry *model_name* launches on (main if unknown)."""
+    entry = get_local_registry(kodo_dir).get(model_name) if model_name else None
+    return ds4_build_for(entry.repo_id, entry.filename) if entry is not None else DS4_MAIN_BUILD
+
+
+def _ds4_builds_payload(kodo_dir: Path) -> list[dict[str, object]]:
+    """One row per pinned DwarfStar build (``DS4_BUILDS``, main first) for ``ds4.*`` replies.
+
+    ``needed_by`` lists the installed catalog entries that launch on the build
+    (doc/DS4_BACKEND.md D33), so the settings panel can say why an extra
+    build is there and ``ds4.install`` knows which ones to bring up to date.
+    """
+    needed: dict[Ds4Build, list[str]] = {build: [] for build in DS4_BUILDS}
+    for entry in get_local_registry(kodo_dir).values():
+        if entry.engine != ENGINE_DS4 or not _local_entry_installed(entry, kodo_dir):
+            continue
+        needed.setdefault(ds4_build_for(entry.repo_id, entry.filename), []).append(entry.name)
+    rows: list[dict[str, object]] = []
+    for build in DS4_BUILDS:
+        install = find_ds4_install(kodo_dir, build)
+        rows.append(
+            {
+                "branch": build.branch,
+                "pinned_commit": build.commit,
+                "installed_commit": install.commit if install is not None else None,
+                "up_to_date": install is not None and install.commit == build.commit,
+                "needed_by": sorted(needed[build]),
+            }
+        )
+    return rows
+
+
+def _ds4_build_wanted(row: dict[str, object]) -> bool:
+    """Whether ``ds4.install`` keeps this build current: the main build always; another
+    build while an installed model needs it or it is already on disk."""
+    return bool(
+        row["branch"] == DS4_MAIN_BUILD.branch or row["needed_by"] or row["installed_commit"]
+    )
+
+
 def _ds4_status_payload() -> dict[str, object]:
-    install = find_ds4_install(kodo_user_dir())
+    """The ``ds4.status`` body. The top-level commit fields are the main build's (the
+    pre-D33 wire, which a shipped kodo-vsix reads); ``builds`` adds every pinned build."""
+    kodo_dir = kodo_user_dir()
+    builds = _ds4_builds_payload(kodo_dir)
+    main = builds[0]
     return {
-        "installed_commit": install.commit if install is not None else None,
+        "installed_commit": main["installed_commit"],
         "pinned_commit": DS4_COMMIT,
-        "up_to_date": install is not None and install.commit == DS4_COMMIT,
+        "up_to_date": main["up_to_date"],
         "problem": ds4_install_problem(),
+        "builds": builds,
+        "all_up_to_date": all(row["up_to_date"] for row in builds if _ds4_build_wanted(row)),
     }
 
 
@@ -2507,33 +2559,54 @@ async def _stop_ds4_server(req: Request) -> None:
 
 
 async def _handle_ds4_install(req: Request) -> None:
-    """``ds4.install``: build the pinned DwarfStar, streaming ``ds4.install.progress``."""
-    status = _ds4_status_payload()
-    if status["up_to_date"]:
+    """``ds4.install``: bring every wanted DwarfStar build up to its pin (D33).
+
+    The main build always, and each other pinned build an installed model
+    needs or that is already on disk, one after another, streaming one
+    ``ds4.install.progress`` run whose percentages span all of them.
+    """
+    kodo_dir = kodo_user_dir()
+    builds = {row["branch"]: row for row in _ds4_builds_payload(kodo_dir)}
+    todo = [
+        build
+        for build in DS4_BUILDS
+        if _ds4_build_wanted(builds[build.branch]) and not builds[build.branch]["up_to_date"]
+    ]
+    if not todo:
+        wanted = [b.label for b in DS4_BUILDS if _ds4_build_wanted(builds[b.branch])]
         await req.connection.send(
             Envelope.make_event(
                 EVT_DS4_INSTALL_PROGRESS,
                 {
                     "percent": 100,
-                    "message": f"DwarfStar {DS4_COMMIT[:12]} is already installed",
+                    "message": f"{' and '.join(wanted)} {'is' if len(wanted) == 1 else 'are'} "
+                    "already installed",
                     "up_to_date": True,
                 },
             )
         )
         return
-    if status["installed_commit"] not in (None, DS4_COMMIT):
-        # Replacing the build deletes the binary a running ds4-server uses.
+    pinned = {build.commit for build in DS4_BUILDS}
+    if any(install.commit not in pinned for install in find_ds4_installs(kodo_dir)):
+        # Building deletes every build kodo no longer pins, which a running
+        # ds4-server (adopted from before an upgrade) may be using.
         await _stop_ds4_server(req)
-    await _stream_llamacpp_progress(
-        req,
-        lambda progress_cb: install_ds4(kodo_user_dir(), progress_cb),
-        event=EVT_DS4_INSTALL_PROGRESS,
-        what="DwarfStar",
-    )
+
+    def work(progress_cb: Callable[[int, str], None]) -> None:
+        count = len(todo)
+        for index, build in enumerate(todo):
+
+            def scaled(pct: int, msg: str, index: int = index) -> None:
+                # Only the last build's 100 ends the stream.
+                progress_cb((index * 100 + max(0, min(pct, 100))) // count, msg)
+
+            install_ds4(kodo_dir, scaled, build)
+
+    await _stream_llamacpp_progress(req, work, event=EVT_DS4_INSTALL_PROGRESS, what="DwarfStar")
 
 
 async def _handle_ds4_uninstall(req: Request) -> None:
-    """``ds4.uninstall``: stop a running ds4-server, then delete ``~/.kodo/ds4``."""
+    """``ds4.uninstall``: stop a running ds4-server, then delete ``~/.kodo/ds4`` (every build)."""
     await _stop_ds4_server(req)
     try:
         await asyncio.to_thread(uninstall_ds4, kodo_user_dir())
@@ -2549,11 +2622,12 @@ async def _handle_ds4_uninstall(req: Request) -> None:
                 },
             )
         )
-    install = find_ds4_install(kodo_user_dir())
+    builds = _ds4_builds_payload(kodo_user_dir())
     await req.reply(
         {
             "type": "ds4.uninstall.ack",
-            "installed_commit": install.commit if install is not None else None,
+            "installed_commit": builds[0]["installed_commit"],
+            "builds": builds,
         }
     )
 
@@ -3504,7 +3578,11 @@ async def _start_background(app: web.Application) -> None:
         )
         # A surviving ds4-server is adopted like a llama-server: the runtime
         # file records its engine, and its binary is DwarfStar's own build.
-        ds4_install = find_ds4_install(user_dir) if running.engine == ENGINE_DS4 else None
+        ds4_install = (
+            find_ds4_install(user_dir, _ds4_build_of(user_dir, running.model))
+            if running.engine == ENGINE_DS4
+            else None
+        )
         executable = (
             ds4_install.executable
             if ds4_install is not None

@@ -42,6 +42,9 @@ HISTORICAL_CUTOFF: date = date(2026, 2, 1)
 FAMILY_RELEASE_DATES: dict[str, date] = {
     # deepseek-ai/DeepSeek-V4.1-Flash-1214
     "DeepSeek-V4.1-Flash-1214": date(2026, 12, 12),
+    # Amazon-FMR/Ergo — antirez's DwarfStar file (antirez/ergo-gguf) is a
+    # quant of it
+    "Ergo": date(2026, 11, 23),
     # zai-org/GLM-5.3-Flash — antirez's DwarfStar files
     # (antirez/glm-5.3-flash-gguf) are quants of this repo's FP8 release
     "GLM-5.3-Flash": date(2026, 8, 25),

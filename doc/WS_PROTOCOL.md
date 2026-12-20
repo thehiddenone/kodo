@@ -412,7 +412,7 @@ by DwarfStar's `ds4-server` (doc/DS4_BACKEND.md). A `ds4` entry's
 `llamacpp_version` is always `0`, its `knobs` are DwarfStar's own, and its
 `default_profile_args` are `ds4-server` flags. Its `mtp_supported` is true
 when it offers DwarfStar's own `ds4-mtp` knob (since 2026-12-20). `local_llm.install`
-on it builds DwarfStar if needed and downloads the pinned ready-made DwarfStar
+on it builds the DwarfStar build its model needs if missing (§7.6p) and downloads the pinned ready-made DwarfStar
 GGUF (a split one merged into one file while it downloads), recorded in
 `manager-state.json` like a download (one file), so progress,
 `local_llm.pause` and `local_llm.resume` look the same to the extension.
@@ -1232,6 +1232,7 @@ Sent once after every `local_llm.*` / `llama_server_override.*` mutation (§7.6)
     "Mistral-5-Flash-Preview": { "family": "ds4_mistral5_reasoning_effort",
                                   "tiers": ["off", "low", "high", "max"],
                                   "default": "high" },
+    "Ergo": { "family": "ds4_ergo_reasoning", "tiers": ["off", "on"], "default": "on" },
     "MuseGlimmer-30B": { "family": "muse_glimmer_reasoning_strength",
                           "tiers": ["low", "medium", "high", "xhigh"], "default": "high" },
     "anthropic": { "family": "anthropic_effort",
@@ -3316,40 +3317,69 @@ Control connection only. Backs the search-as-you-type field of kodo-vsix's
 
 Control connection only (since 2026-12-19). Backs the "DwarfStar" section of
 kodo-vsix's Kōdo Settings → Local Inference, below "Llama.cpp"
-(doc/DS4_BACKEND.md §4). DwarfStar has no releases: kodo builds exactly one
-pinned commit (`kodo.llms.ds4.DS4_COMMIT`) from GitHub's source tarball, whose
-SHA-256 is pinned too (`DS4_TARBALL_SHA256`), so the commit hash is the version
-the panel shows and moving it is a kodo release.
+(doc/DS4_BACKEND.md §4). DwarfStar has no releases: kodo builds pinned commits
+from GitHub's source tarballs, whose SHA-256s are pinned too, so a commit hash
+is the version the panel shows and moving one is a kodo release. Since
+2026-12-20 (D33) there is one pinned build per DwarfStar *branch* a shipped
+model needs (`kodo.llms.ds4.DS4_BUILDS`): the **main** build
+(`DS4_MAIN_BUILD`, `DS4_COMMIT`), which every model runs on unless its spec
+names another, and the **ergo** build (`DS4_ERGO_BUILD`, DwarfStar's `ergo`
+branch), which only Amazon Ergo needs. They live side by side under
+`~/.kodo/ds4/<commit[:12]>/`.
 
 ```json
 { "type": "ds4.status" }
 { "type": "ds4.status.ack", "installed_commit": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
-  "pinned_commit": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02", "up_to_date": true, "problem": "" }
+  "pinned_commit": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02", "up_to_date": true, "problem": "",
+  "all_up_to_date": false,
+  "builds": [
+    { "branch": "main", "pinned_commit": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
+      "installed_commit": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02", "up_to_date": true,
+      "needed_by": ["antirez-deepseek-v41-flash-1214-q2"] },
+    { "branch": "ergo", "pinned_commit": "c980180a044d720ca3188ed25d21c7306e40553d",
+      "installed_commit": null, "up_to_date": false,
+      "needed_by": ["antirez-ergo-iq2-xxs-q2-k"] } ] }
 { "type": "ds4.install" }
 { "type": "ds4.uninstall" }
-{ "type": "ds4.uninstall.ack", "installed_commit": null }
+{ "type": "ds4.uninstall.ack", "installed_commit": null, "builds": [ ... ] }
 ```
 
-- `ds4.status`: `installed_commit` is `null` when nothing is built.
-  `up_to_date` means the pinned commit is built. (Until 2026-12-20 it also
-  required the quantizer library `gguf-tools/libds4quants.dylib`, which the
-  removed model conversion needed.)
+- `ds4.status`: the top-level `installed_commit`, `pinned_commit` and
+  `up_to_date` are the **main** build's, unchanged since 2026-12-19, so a
+  kodo-vsix that predates D33 keeps working. `installed_commit` is `null`
+  when nothing is built, or the commit of an older main build (then
+  `up_to_date` is false). `up_to_date` means the pinned commit is built.
+  (Until 2026-12-20 it also required the quantizer library
+  `gguf-tools/libds4quants.dylib`, which the removed model conversion needed.)
   `problem` is `""`, or why this machine can't build DwarfStar (not an Apple
   Silicon Mac, no Xcode Command Line Tools); the panel then disables Install.
-- `ds4.install`: streams `ds4.install.progress` (§5.12) on the requesting
-  connection: download (measured against the pinned tarball size), checksum
-  check, unpack, `make ds4-server`, done. Already up
-  to date → one `percent: 100, up_to_date: true` frame and nothing else. A
-  checksum mismatch fails with `percent: -1` and installs nothing. Replacing
-  an older pin's build first stops a running ds4-server (with a `llama.state
-  {running: false}` on the connection).
-- `ds4.uninstall`: stops a running ds4-server, deletes `~/.kodo/ds4`, then acks
-  what is still on disk. A failed delete sends `EVT_ERROR` with code
-  `ds4_uninstall_failed` first. Models built for DwarfStar stay installed;
-  launching one says to install DwarfStar again.
+  `builds` (since 2026-12-20) has one row per pinned build, main first, with
+  the same three fields per build plus `branch` and `needed_by`: the
+  installed catalog entries that launch on it. A build is *wanted* when it is
+  the main build, an installed model needs it, or it is on disk;
+  `all_up_to_date` is true when every wanted build is at its pin, which is
+  what the panel's Install/Update button should follow.
+- `ds4.install`: brings every wanted build that isn't at its pin up to it,
+  main first, in one `ds4.install.progress` (§5.12) stream on the requesting
+  connection whose percentages span all of them (each build: download
+  measured against its pinned tarball size, checksum check, unpack,
+  `make ds4-server`); only the last build's 100 ends it. Nothing to do → one
+  `percent: 100, up_to_date: true` frame and nothing else. A checksum
+  mismatch fails with `percent: -1`, and the failing build installs nothing.
+  A build deletes every build directory whose commit kodo no longer pins
+  (never another pinned build), so when one exists a running ds4-server is
+  stopped first (with a `llama.state {running: false}` on the connection).
+- `ds4.uninstall`: stops a running ds4-server, deletes `~/.kodo/ds4` (every
+  build), then acks what is still on disk: the main build's
+  `installed_commit`, and `builds` as in `ds4.status`. A failed delete sends
+  `EVT_ERROR` with code `ds4_uninstall_failed` first. Models built for
+  DwarfStar stay installed; launching one says to install DwarfStar again.
 
-`local_llm.install` of a DwarfStar model builds DwarfStar itself when needed
-(the same lock serializes it with `ds4.install`), so the section is optional.
+`local_llm.install` of a DwarfStar model builds the DwarfStar build that
+model needs (the main one, or the ergo one for Amazon Ergo) when it is
+missing (the same lock serializes it with `ds4.install`), so the section is
+optional. Launching a model whose build is missing or at an older commit
+fails with a message naming the build and pointing here.
 
 ### 7.7 ⟪planned⟫ — standalone rules management, credential push
 

@@ -17,6 +17,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.request
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -28,6 +29,7 @@ from aiohttp.test_utils import TestServer
 import kodo.llms.ds4
 from kodo.common import Envelope
 from kodo.llms import (
+    DS4_ERGO_REASONING_FAMILY,
     DS4_GLM_REASONING_EFFORT_FAMILY,
     DS4_MISTRAL5_REASONING_EFFORT_FAMILY,
     DS4_THINKING_FAMILIES,
@@ -42,12 +44,17 @@ from kodo.llms import (
     resolve_effective_llama_config,
 )
 from kodo.llms.ds4 import (
+    DS4_BUILDS,
     DS4_COMMIT,
+    DS4_MAIN_BUILD,
     DS4_TARBALL_SHA256,
+    Ds4Build,
     Ds4ModelSpec,
+    ds4_build_for,
     ds4_install_problem,
     ds4_model_for,
     find_ds4_install,
+    find_ds4_installs,
     install_ds4,
     install_ds4_model,
     uninstall_ds4,
@@ -436,6 +443,66 @@ def test_a_ds4_build_of_another_commit_does_not_launch(tmp_path: Path) -> None:
         resolve_llama_launch(_a_ds4_entry(tmp_path), tmp_path)
 
 
+def _record_build(kodo_dir: Path, branch: str, commit: str) -> Path:
+    """A build recorded the way the installer records one since D33; returns its binary."""
+    source = kodo_dir / "ds4" / commit[:12]
+    source.mkdir(parents=True, exist_ok=True)
+    exe = source / "ds4-server"
+    exe.write_text("#!/bin/sh\n")
+    (source / "kodo-ds4-build.json").write_text(json.dumps({"branch": branch, "commit": commit}))
+    return exe
+
+
+def _entries_on_another_build(kodo_dir: Path) -> list[object]:
+    entries = [
+        e for e in _ds4_entries(kodo_dir) if ds4_build_for(e.repo_id, e.filename) != DS4_MAIN_BUILD
+    ]
+    assert entries, "this test needs a shipped ds4 entry on a non-main DwarfStar build"
+    return entries
+
+
+def test_every_ds4_entry_launches_from_its_own_build_side_by_side(tmp_path: Path) -> None:
+    """With every pinned build installed, each entry's ``ds4-server`` is its build's."""
+    exes = {b: _record_build(tmp_path, b.branch, b.commit) for b in DS4_BUILDS}
+    for entry in _ds4_entries(tmp_path):
+        build = ds4_build_for(entry.repo_id, entry.filename)
+        launch = resolve_llama_launch(entry, tmp_path)
+        assert launch.executable == exes[build], entry.name
+        assert launch.llama_args["--chdir"] == str(exes[build].parent), entry.name
+
+
+def test_a_ds4_entry_on_another_build_does_not_launch_from_the_main_build(
+    tmp_path: Path,
+) -> None:
+    _install_fake_ds4(tmp_path)  # the main build only
+    for entry in _entries_on_another_build(tmp_path):
+        build = ds4_build_for(entry.repo_id, entry.filename)
+        with pytest.raises(RuntimeError) as info:
+            resolve_llama_launch(entry, tmp_path)
+        message = str(info.value)
+        assert entry.name in message and build.short_commit in message
+        assert "not installed" in message and "Kōdo Settings" in message
+
+
+def test_a_ds4_entry_on_an_outdated_extra_build_does_not_launch(tmp_path: Path) -> None:
+    for entry in _entries_on_another_build(tmp_path):
+        build = ds4_build_for(entry.repo_id, entry.filename)
+        _record_build(tmp_path, build.branch, "1" * 40)
+        with pytest.raises(RuntimeError) as info:
+            resolve_llama_launch(entry, tmp_path)
+        message = str(info.value)
+        assert "111111111111" in message and build.short_commit in message
+        assert "update it" in message
+
+
+def test_main_build_entries_never_launch_from_an_extra_build(tmp_path: Path) -> None:
+    for build in DS4_BUILDS:
+        if build != DS4_MAIN_BUILD:
+            _record_build(tmp_path, build.branch, build.commit)
+    with pytest.raises(RuntimeError, match="DwarfStar is not installed"):
+        resolve_llama_launch(_a_ds4_entry(tmp_path), tmp_path)
+
+
 def test_a_ds4_command_has_no_llama_server_only_flags(tmp_path: Path) -> None:
     cfg = LlamaServerConfig(
         executable=Path("/x/ds4-server"),
@@ -597,6 +664,60 @@ def test_a_recorded_build_whose_binary_is_gone_is_not_installed(tmp_path: Path) 
     assert find_ds4_install(tmp_path) is None
 
 
+def test_a_build_recorded_before_per_build_records_is_the_main_build(tmp_path: Path) -> None:
+    """The pre-D33 ``ds4-meta.json`` keeps working: no rebuild after an upgrade."""
+    exe = _install_fake_ds4(tmp_path)
+    assert [i.executable for i in find_ds4_installs(tmp_path)] == [exe]
+    install = find_ds4_install(tmp_path, DS4_MAIN_BUILD)
+    assert install is not None and install.branch == DS4_MAIN_BUILD.branch
+
+
+def test_a_build_of_one_branch_is_not_another_branchs(tmp_path: Path) -> None:
+    other = next(b for b in DS4_BUILDS if b != DS4_MAIN_BUILD)
+    _record_build(tmp_path, other.branch, other.commit)
+    assert find_ds4_install(tmp_path, DS4_MAIN_BUILD) is None
+    found = find_ds4_install(tmp_path, other)
+    assert found is not None and found.commit == other.commit
+
+
+def test_an_outdated_build_of_the_branch_is_found_for_replacement(tmp_path: Path) -> None:
+    _record_build(tmp_path, "main", "2" * 40)
+    install = find_ds4_install(tmp_path, DS4_MAIN_BUILD)
+    assert install is not None and install.commit == "2" * 40
+
+
+def test_a_build_directory_without_its_record_is_not_installed(tmp_path: Path) -> None:
+    """``make`` failed or was interrupted: the directory holds no record yet."""
+    exe = _record_build(tmp_path, "main", DS4_COMMIT)
+    (exe.parent / "kodo-ds4-build.json").unlink()
+    assert find_ds4_installs(tmp_path) == ()
+
+
+def test_every_model_build_is_pinned_and_every_extra_pin_serves_a_model() -> None:
+    specs = [v for v in vars(kodo.llms.ds4).values() if isinstance(v, Ds4ModelSpec)]
+    assert specs, "kodo.llms.ds4 exports no pinned model"
+    used = {spec.build for spec in specs}
+    assert used <= set(DS4_BUILDS)
+    assert set(DS4_BUILDS) - used <= {DS4_MAIN_BUILD}
+    assert DS4_BUILDS[0] == DS4_MAIN_BUILD
+    assert len({b.branch for b in DS4_BUILDS}) == len(DS4_BUILDS), "one pin per branch"
+    assert len({b.short_commit for b in DS4_BUILDS}) == len(DS4_BUILDS)
+
+
+def test_the_main_build_keeps_its_pre_d33_names() -> None:
+    assert DS4_MAIN_BUILD.commit == DS4_COMMIT
+    assert DS4_MAIN_BUILD.tarball_sha256 == DS4_TARBALL_SHA256
+
+
+@pytest.mark.parametrize(
+    ("commit", "sha"),
+    [("abc", "0" * 64), ("0" * 40, "xyz"), ("A" * 40, "0" * 64)],
+)
+def test_a_build_pin_must_be_a_full_commit_and_checksum(commit: str, sha: str) -> None:
+    with pytest.raises(ValueError):
+        Ds4Build(branch="main", commit=commit, tarball_sha256=sha, tarball_size=1)
+
+
 def test_dwarfstar_is_refused_off_apple_silicon(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     assert "Apple Silicon" in ds4_install_problem()
@@ -650,6 +771,7 @@ def test_the_pinned_checksum_is_a_sha256() -> None:
 
 @pytest.mark.usefixtures("_buildable")
 def test_an_up_to_date_build_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Recorded before D33 (``ds4-meta.json`` only), the main build is not rebuilt."""
     _install_fake_ds4(tmp_path)
     made: list[str] = []
     _fake_make(monkeypatch, made)
@@ -659,11 +781,107 @@ def test_an_up_to_date_build_is_left_alone(tmp_path: Path, monkeypatch: pytest.M
     assert reports[-1][0] == 100
 
 
+def _source_tarball(commit: str) -> bytes:
+    """A GitHub-style source archive: one ``ds4-<commit>/`` directory."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as archive:
+        data = b"ds4-server: ; touch ds4-server\n"
+        info = tarfile.TarInfo(f"ds4-{commit}/Makefile")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def _a_test_build(branch: str, commit: str) -> tuple[Ds4Build, bytes]:
+    """A build kodo doesn't pin, with a tarball that passes its checksum."""
+    payload = _source_tarball(commit)
+    build = Ds4Build(
+        branch=branch,
+        commit=commit,
+        tarball_sha256=hashlib.sha256(payload).hexdigest(),
+        tarball_size=len(payload),
+    )
+    return build, payload
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_a_new_build_sits_beside_every_pinned_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Building one commit never deletes another pinned build, recorded either way."""
+    _install_fake_ds4(tmp_path)  # the main build, recorded before D33
+    others = [b for b in DS4_BUILDS if b != DS4_MAIN_BUILD]
+    for other in others:
+        _record_build(tmp_path, other.branch, other.commit)
+    build, payload = _a_test_build("test", "ab" * 20)
+    _serve_tarball(monkeypatch, payload)
+    made: list[str] = []
+    _fake_make(monkeypatch, made)
+    install = install_ds4(tmp_path, build=build)
+    assert made == ["ds4-server"]
+    assert install.commit == build.commit and install.executable.is_file()
+    assert {i.commit for i in find_ds4_installs(tmp_path)} == {
+        DS4_COMMIT,
+        build.commit,
+        *(o.commit for o in others),
+    }
+    found = find_ds4_install(tmp_path, DS4_MAIN_BUILD)
+    assert found is not None and found.commit == DS4_COMMIT
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_a_build_deletes_builds_kodo_no_longer_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = _install_fake_ds4(tmp_path, commit="3" * 40)  # an older main pin, pre-D33 record
+    old_extra = _record_build(tmp_path, "ergo", "4" * 40)
+    build, payload = _a_test_build("test", "cd" * 20)
+    _serve_tarball(monkeypatch, payload)
+    _fake_make(monkeypatch, [])
+    install_ds4(tmp_path, build=build)
+    assert not stale.exists() and not old_extra.exists()
+    assert not (tmp_path / "ds4" / "ds4-meta.json").exists()
+    assert [i.commit for i in find_ds4_installs(tmp_path)] == [build.commit]
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_a_main_build_is_still_recorded_where_an_older_kodo_looks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """kodo before D33 reads only ``ds4-meta.json``; a downgrade must not rebuild."""
+    build, payload = _a_test_build("main", "ef" * 20)
+    _serve_tarball(monkeypatch, payload)
+    _fake_make(monkeypatch, [])
+    install = install_ds4(tmp_path, build=build)
+    legacy = json.loads((tmp_path / "ds4" / "ds4-meta.json").read_text())
+    assert legacy == {
+        "commit": build.commit,
+        "source_dir": str(install.source_dir),
+        "executable": str(install.executable),
+    }
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_an_extra_build_leaves_the_main_builds_record_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = _install_fake_ds4(tmp_path)
+    before = (tmp_path / "ds4" / "ds4-meta.json").read_text()
+    build, payload = _a_test_build("ergo", "12" * 20)
+    _serve_tarball(monkeypatch, payload)
+    _fake_make(monkeypatch, [])
+    install_ds4(tmp_path, build=build)
+    assert (tmp_path / "ds4" / "ds4-meta.json").read_text() == before
+    assert exe.is_file()
+
+
 def test_uninstalling_dwarfstar_removes_every_build(tmp_path: Path) -> None:
     _install_fake_ds4(tmp_path)
+    for build in DS4_BUILDS:
+        _record_build(tmp_path, build.branch, build.commit)
     uninstall_ds4(tmp_path)
     assert not (tmp_path / "ds4").exists()
-    assert find_ds4_install(tmp_path) is None
+    assert find_ds4_installs(tmp_path) == ()
     uninstall_ds4(tmp_path)  # nothing left: still fine
 
 
@@ -788,3 +1006,82 @@ async def test_a_ds4_model_is_not_downloaded_where_dwarfstar_cannot_be_built(
     monkeypatch.setattr(LocalModelManager, "produce_model", download)
     with pytest.raises(DownloadError, match="Apple Silicon"):
         await install_ds4_model(LocalModelManager(tmp_path / "models"), "m", spec, tmp_path)
+
+
+async def test_a_ds4_model_installs_on_the_build_its_spec_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With its own build installed, a model on another build downloads without building."""
+    entry = _entries_on_another_build(tmp_path)[0]
+    spec = ds4_model_for(entry.repo_id, entry.filename)
+    assert spec is not None and not spec.is_split, "this test assumes a single-file model"
+    _record_build(tmp_path, spec.build.branch, spec.build.commit)
+    monkeypatch.setattr(sys, "platform", "linux")  # any build attempt would fail
+
+    async def download(_self: LocalModelManager, model_id: str, *_a: object, **_k: object) -> str:
+        return model_id
+
+    monkeypatch.setattr(LocalModelManager, "download_model", download)
+    manager = LocalModelManager(tmp_path / "models")
+    assert await install_ds4_model(manager, entry.name, spec, tmp_path) == entry.name
+
+
+async def test_the_main_build_does_not_stand_in_for_a_models_own_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _entries_on_another_build(tmp_path)[0]
+    spec = ds4_model_for(entry.repo_id, entry.filename)
+    assert spec is not None
+    _install_fake_ds4(tmp_path)  # the main build only
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    async def download(*_a: object, **_k: object) -> None:
+        raise AssertionError("nothing may be downloaded without the model's DwarfStar build")
+
+    monkeypatch.setattr(LocalModelManager, "download_model", download)
+    with pytest.raises(DownloadError, match="Apple Silicon"):
+        await install_ds4_model(LocalModelManager(tmp_path / "models"), "m", spec, tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Amazon Ergo (its own DwarfStar build, no MTP, on/off reasoning)
+# ---------------------------------------------------------------------------
+
+
+def _ergo_entries(kodo_dir: Path) -> list[object]:
+    entries = [e for e in _ds4_entries(kodo_dir) if e.base_llm in DS4_ERGO_REASONING_FAMILY]
+    assert entries, "these tests need the shipped Amazon Ergo DwarfStar entry"
+    return entries
+
+
+def test_ergo_runs_on_a_dwarfstar_build_other_than_main(tmp_path: Path) -> None:
+    """Only DwarfStar's ergo branch loads Ergo; main falls back to DeepSeek's validator."""
+    for entry in _ergo_entries(tmp_path):
+        assert ds4_build_for(entry.repo_id, entry.filename) != DS4_MAIN_BUILD, entry.name
+
+
+def test_ergo_streams_and_never_launches_with_flags_its_loader_refuses(tmp_path: Path) -> None:
+    """Ergo's open refuses ``--mtp-model`` and ``--dspark``; it has no MTP layer for ``--mtp``.
+
+    Resident needs about 340 GiB of GPU budget, so every entry streams.
+    """
+    unwanted = {"--mtp", "--mtp-model", "--dspark", "--mtp-exact-sampling", "--vision"}
+    for entry in _ergo_entries(tmp_path):
+        assert not entry.mtp_supported and DS4_MTP_KNOB not in entry.knobs, entry.name
+        args = resolve_default_profile_args(tmp_path, entry)
+        assert "--ssd-streaming" in args, entry.name
+        assert not unwanted & set(args), entry.name
+        for knob in entry.knobs:
+            assert not unwanted & knob_owned_flags(knob), (entry.name, knob.id)
+
+
+def test_ergo_context_stops_where_a_128gb_mac_keeps_a_working_expert_cache(
+    tmp_path: Path,
+) -> None:
+    """Measured: 256K leaves 347 cached expert pairs, 512K 9, and 1M doesn't start."""
+    for entry in _ergo_entries(tmp_path):
+        context = next(k for k in entry.knobs if "--ctx" in knob_owned_flags(k))
+        sizes = [int(o.llama_args["--ctx"]) for o in context.options]
+        assert max(sizes) == 262_144, entry.name
+        default = context.option(entry.knob_defaults.get(context.id, context.resolved_default()))
+        assert default is not None and default.llama_args == {"--ctx": "65536"}, entry.name

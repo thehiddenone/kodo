@@ -33,7 +33,7 @@ from kodo.llms import (
     resolve_profile_id,
     stale_mtp_sidecar_model_ids,
 )
-from kodo.llms.ds4 import DS4_COMMIT, find_ds4_install
+from kodo.llms.ds4 import DS4_MAIN_BUILD, ds4_build_for, find_ds4_install
 from kodo.llms.local import LocalModelError, LocalModelManager
 
 from ._installer import LlamaInstall, find_installed
@@ -440,25 +440,39 @@ def _resolve_ds4_launch(
 ) -> LlamaLaunch:
     """:func:`resolve_llama_launch` for a DwarfStar entry (doc/DS4_BACKEND.md §6).
 
-    ``ds4-server`` with the entry's resolved ds4 flags plus ``--chdir`` at the
-    source tree, where it compiles its Metal kernels. No llama.cpp binary
-    override, MTP head or reasoning budget applies; built-in MTP is the
-    ``ds4-mtp`` knob's own flags.
+    ``ds4-server`` from the DwarfStar build the entry's model needs (the main
+    build unless its spec names another, D33) with the entry's resolved ds4
+    flags plus ``--chdir`` at that build's source tree, where it compiles its
+    Metal kernels. No llama.cpp binary override, MTP head or reasoning budget
+    applies; built-in MTP is the ``ds4-mtp`` knob's own flags.
 
     Raises:
-        RuntimeError: If DwarfStar is not built, or built from another commit
-            than kodo's pin (the model's layout was verified against the pin).
+        RuntimeError: If the entry's DwarfStar build is not installed, or is
+            installed at another commit than kodo's pin for it (the model's
+            layout was verified against the pin). The message names the fix.
     """
-    install = find_ds4_install(kodo_dir)
-    if install is None:
-        raise RuntimeError(
-            "DwarfStar is not installed — install it in Kōdo Settings → Local Inference → DwarfStar"
-        )
-    if install.commit != DS4_COMMIT:
-        raise RuntimeError(
-            f"DwarfStar {install.commit[:12]} is installed but kodo needs {DS4_COMMIT[:12]} — "
-            "update it in Kōdo Settings → Local Inference → DwarfStar"
-        )
+    build = ds4_build_for(entry.repo_id, entry.filename)
+    install = find_ds4_install(kodo_dir, build)
+    where = "Kōdo Settings → Local Inference → DwarfStar"
+    if build == DS4_MAIN_BUILD:
+        if install is None:
+            raise RuntimeError(f"DwarfStar is not installed — install it in {where}")
+        if install.commit != build.commit:
+            raise RuntimeError(
+                f"DwarfStar {install.commit[:12]} is installed but kodo needs "
+                f"{build.short_commit} — update it in {where}"
+            )
+    else:
+        if install is None:
+            raise RuntimeError(
+                f"{entry.name} needs DwarfStar's {build.branch} build ({build.short_commit}), "
+                f"which is not installed — install it in {where}"
+            )
+        if install.commit != build.commit:
+            raise RuntimeError(
+                f"DwarfStar's {build.branch} build {install.commit[:12]} is installed but "
+                f"{entry.name} needs {build.short_commit} — update it in {where}"
+            )
     llama_args, _ = resolve_effective_llama_config(kodo_dir, entry, choice)
     llama_args["--chdir"] = str(install.source_dir)
     return LlamaLaunch(

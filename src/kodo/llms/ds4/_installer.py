@@ -1,22 +1,27 @@
-"""Install DwarfStar (``ds4``) from source at a pinned commit.
+"""Install DwarfStar (``ds4``) from source, one build per pinned commit.
 
 DwarfStar publishes no binaries: its README's install is ``git clone`` and
-``make``. kodo does the same without needing git — it downloads the pinned
+``make``. kodo does the same without needing git — it downloads a pinned
 commit's source tarball from GitHub, checks it against a pinned SHA-256,
-unpacks it under ``~/.kodo/ds4/<commit>/`` and runs ``make ds4-server`` there.
-The build needs a C compiler and ``make`` (on macOS, the Xcode Command Line Tools; Metal shaders
-are compiled by ``ds4-server`` itself at startup from ``metal/*.metal``, which
-is why the server is always launched with ``--chdir`` pointing at the source
-tree).
+unpacks it under ``~/.kodo/ds4/<commit[:12]>/`` and runs ``make ds4-server``
+there. The build needs a C compiler and ``make`` (on macOS, the Xcode Command
+Line Tools; Metal shaders are compiled by ``ds4-server`` itself at startup from
+``metal/*.metal``, which is why the server is always launched with ``--chdir``
+pointing at the source tree).
 
-The commit is pinned (:data:`DS4_COMMIT`) because DwarfStar changes fast and
-its GGUF layout checks are strict: the model files kodo ships were checked
-against this commit's loader and its ``download_model.sh`` (doc/DS4_BACKEND.md §3). DwarfStar has no
-releases, so the commit *is* the version the settings panel shows. Moving the
-pin is a code change, like a ``llamacpp_version`` bump, and comes with the new
-tarball's :data:`DS4_TARBALL_SHA256` and :data:`DS4_TARBALL_SIZE` (GitHub's
-generated archives have been byte-stable since 2023; a mismatch fails the
-install rather than building unverified source).
+The commits are pinned (:mod:`._build`) because DwarfStar changes fast and its
+GGUF layout checks are strict: the model files kodo ships were checked against
+their build's loader (doc/DS4_BACKEND.md §3). Most models run on the ``main``
+build; a model only another DwarfStar branch loads (Amazon Ergo) names its own
+build in its spec, and the builds live side by side (D33).
+
+On disk, each build directory holds its own record (``kodo-ds4-build.json``:
+branch and commit) once ``make`` has succeeded, so a half-built directory is
+never mistaken for an install. Before D33 there was one build and one record,
+``~/.kodo/ds4/ds4-meta.json``; it is still read (as the ``main`` build), so an
+existing install is not rebuilt, and the main build keeps writing it, so an
+older kodo still finds that build. A build deletes only directories whose
+commit kodo no longer pins, never another pinned build.
 
 Only macOS on Apple Silicon (Metal) is supported for now; DwarfStar's CUDA and
 ROCm builds need their own make targets and toolkits (doc/DS4_BACKEND.md §8).
@@ -41,30 +46,25 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from ._build import DS4_BUILDS, DS4_MAIN_BUILD, Ds4Build
+
 __all__ = [
-    "DS4_COMMIT",
-    "DS4_TARBALL_SHA256",
-    "DS4_TARBALL_SIZE",
     "Ds4Install",
     "ds4_install_problem",
     "ensure_ds4_installed",
     "find_ds4_install",
+    "find_ds4_installs",
     "install_ds4",
     "uninstall_ds4",
 ]
 
 _log = logging.getLogger(__name__)
 
-#: The DwarfStar commit kodo builds (antirez/ds4, 2026-12-19).
-DS4_COMMIT = "dd23541a2df726dae82fbba1cbb4fb233a6e5f02"
-#: SHA-256 of GitHub's ``archive/<DS4_COMMIT>.tar.gz`` (two downloads agreed, 2026-12-19).
-DS4_TARBALL_SHA256 = "b16525aa9f6f7385ead55d4bb43c46d236d46313727ed7b36dedd60f4d031889"
-#: Its size in bytes: GitHub streams archives without a Content-Length, so the
-#: download's progress is measured against this.
-DS4_TARBALL_SIZE = 16721471
-
 _TARBALL_URL = "https://github.com/antirez/ds4/archive/{commit}.tar.gz"
-_META_NAME = "ds4-meta.json"
+#: The one record before D33, at ``~/.kodo/ds4/``: always the main build.
+_LEGACY_META_NAME = "ds4-meta.json"
+#: Each build's own record, inside its directory.
+_BUILD_META_NAME = "kodo-ds4-build.json"
 _SERVER_BINARY = "ds4-server"
 
 #: ``progress(percent, message)``: 0-99 while working, 100 once done.
@@ -79,31 +79,39 @@ class Ds4Install:
         commit: The source commit it was built from.
         source_dir: The unpacked source tree (``ds4-server --chdir`` target).
         executable: The ``ds4-server`` binary.
+        branch: The DwarfStar branch it was built for (``"main"`` for every
+            build recorded before D33).
     """
 
     commit: str
     source_dir: Path
     executable: Path
+    branch: str = DS4_MAIN_BUILD.branch
 
 
 def _root(kodo_dir: Path) -> Path:
     return kodo_dir / "ds4"
 
 
-def find_ds4_install(kodo_dir: Path) -> Ds4Install | None:
-    """The DwarfStar build recorded in ``~/.kodo/ds4/ds4-meta.json``, if it still exists.
-
-    Args:
-        kodo_dir (Path): User-level ``~/.kodo`` directory.
-
-    Returns:
-        Ds4Install | None: The build, or ``None`` if none is recorded or its
-        binary is gone. A build of another commit than :data:`DS4_COMMIT` is
-        still returned; :func:`install_ds4` replaces it.
-    """
-    meta = _root(kodo_dir) / _META_NAME
+def _read_build_record(source_dir: Path) -> Ds4Install | None:
+    """The build recorded inside *source_dir*, if its binary is still there."""
     try:
-        data = json.loads(meta.read_text(encoding="utf-8"))
+        data = json.loads((source_dir / _BUILD_META_NAME).read_text(encoding="utf-8"))
+        install = Ds4Install(
+            commit=str(data["commit"]),
+            source_dir=source_dir,
+            executable=source_dir / _SERVER_BINARY,
+            branch=str(data["branch"]),
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return install if install.executable.is_file() else None
+
+
+def _read_legacy_record(root: Path) -> Ds4Install | None:
+    """The pre-D33 ``ds4-meta.json`` build (always ``main``), if its binary is still there."""
+    try:
+        data = json.loads((root / _LEGACY_META_NAME).read_text(encoding="utf-8"))
         install = Ds4Install(
             commit=str(data["commit"]),
             source_dir=Path(str(data["source_dir"])),
@@ -112,6 +120,58 @@ def find_ds4_install(kodo_dir: Path) -> Ds4Install | None:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return install if install.executable.is_file() else None
+
+
+def find_ds4_installs(kodo_dir: Path) -> tuple[Ds4Install, ...]:
+    """Every DwarfStar build recorded under ``~/.kodo/ds4`` whose binary still exists.
+
+    Pinned or not: a build of a commit kodo no longer pins is listed too (the
+    next build deletes it). The pre-D33 ``ds4-meta.json`` record counts as a
+    ``main`` build.
+
+    Args:
+        kodo_dir (Path): User-level ``~/.kodo`` directory.
+
+    Returns:
+        tuple[Ds4Install, ...]: The builds, ``main`` first, then by branch.
+    """
+    root = _root(kodo_dir)
+    found: dict[Path, Ds4Install] = {}
+    try:
+        children = sorted(p for p in root.iterdir() if p.is_dir())
+    except OSError:
+        children = []
+    for child in children:
+        install = _read_build_record(child)
+        if install is not None:
+            found[child.resolve()] = install
+    legacy = _read_legacy_record(root)
+    if legacy is not None:
+        found.setdefault(legacy.source_dir.resolve(), legacy)
+    return tuple(
+        sorted(
+            found.values(), key=lambda i: (i.branch != DS4_MAIN_BUILD.branch, i.branch, i.commit)
+        )
+    )
+
+
+def find_ds4_install(kodo_dir: Path, build: Ds4Build = DS4_MAIN_BUILD) -> Ds4Install | None:
+    """The installed DwarfStar build for *build*'s branch, if any.
+
+    Args:
+        kodo_dir (Path): User-level ``~/.kodo`` directory.
+        build (Ds4Build): Which build (default: the main one).
+
+    Returns:
+        Ds4Install | None: The build of *build*'s commit if it is installed,
+        else a build of the same branch at another commit (out of date;
+        :func:`install_ds4` replaces it), else ``None``.
+    """
+    same_branch = [i for i in find_ds4_installs(kodo_dir) if i.branch == build.branch]
+    for install in same_branch:
+        if install.commit == build.commit:
+            return install
+    return same_branch[0] if same_branch else None
 
 
 def ds4_install_problem() -> str:
@@ -129,10 +189,12 @@ def ds4_install_problem() -> str:
     return ""
 
 
-def _download(url: str, target: Path, progress: ProgressFn) -> None:
-    """Fetch *url* into *target*, refusing it unless its SHA-256 is the pinned one."""
+def _download(build: Ds4Build, target: Path, progress: ProgressFn) -> None:
+    """Fetch *build*'s tarball into *target*, refusing it unless its SHA-256 is the pinned one."""
     digest = hashlib.sha256()
     done = 0
+    size = build.tarball_size
+    url = _TARBALL_URL.format(commit=build.commit)
     request = urllib.request.Request(url, headers={"User-Agent": "kodo-ds4-installer"})
     with urllib.request.urlopen(request, timeout=300) as response, target.open("wb") as out:
         while True:
@@ -142,18 +204,18 @@ def _download(url: str, target: Path, progress: ProgressFn) -> None:
             out.write(chunk)
             digest.update(chunk)
             done += len(chunk)
-            pct = 2 + 48 * min(done, DS4_TARBALL_SIZE) // DS4_TARBALL_SIZE
+            pct = 2 + 48 * min(done, size) // size
             progress(
                 pct,
-                f"Downloading DwarfStar source: {done / 1e6:.1f} / {DS4_TARBALL_SIZE / 1e6:.1f} MB",
+                f"Downloading {build.label} source: {done / 1e6:.1f} / {size / 1e6:.1f} MB",
             )
     progress(52, "Verifying the source tarball's SHA-256")
     actual = digest.hexdigest()
-    if actual != DS4_TARBALL_SHA256:
+    if actual != build.tarball_sha256:
         target.unlink(missing_ok=True)
         raise RuntimeError(
-            f"the DwarfStar source tarball failed its checksum (expected {DS4_TARBALL_SHA256}, "
-            f"got {actual}); nothing was installed"
+            f"the {build.label} source tarball failed its checksum (expected "
+            f"{build.tarball_sha256}, got {actual}); nothing was installed"
         )
 
 
@@ -171,32 +233,60 @@ def _make(cwd: Path, target: str) -> None:
         raise RuntimeError(f"building DwarfStar ({target}) failed:\n{tail}")
 
 
-def _write_meta(root: Path, install: Ds4Install) -> None:
-    (root / _META_NAME).write_text(
-        json.dumps(
-            {
-                "commit": install.commit,
-                "source_dir": str(install.source_dir),
-                "executable": str(install.executable),
-            },
-            indent=2,
-        ),
+def _write_records(root: Path, install: Ds4Install) -> None:
+    """Record *install* in its directory, and the main build also in ``ds4-meta.json``.
+
+    The legacy file is what kodo before D33 reads; keeping it for the main
+    build means a downgraded kodo finds its build instead of rebuilding.
+    """
+    (install.source_dir / _BUILD_META_NAME).write_text(
+        json.dumps({"branch": install.branch, "commit": install.commit}, indent=2),
         encoding="utf-8",
     )
+    if install.branch == DS4_MAIN_BUILD.branch:
+        (root / _LEGACY_META_NAME).write_text(
+            json.dumps(
+                {
+                    "commit": install.commit,
+                    "source_dir": str(install.source_dir),
+                    "executable": str(install.executable),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
 
-def _build_sync(kodo_dir: Path, progress: ProgressFn) -> Ds4Install:
+def _prune(root: Path, keep: Ds4Build) -> None:
+    """Delete every build directory whose commit kodo no longer pins.
+
+    Pinned builds (:data:`DS4_BUILDS`) and *keep* survive. A pre-D33
+    ``ds4-meta.json`` that records a deleted build is deleted with it.
+    Called with the build lock held, so no other build's temporary
+    directory is in use.
+    """
+    pinned = {b.short_commit for b in DS4_BUILDS} | {keep.short_commit}
+    for child in root.iterdir():
+        if child.is_dir() and child.name not in pinned:
+            shutil.rmtree(child, ignore_errors=True)
+    legacy = _read_legacy_record(root)
+    legacy_file = root / _LEGACY_META_NAME
+    if legacy_file.exists() and (legacy is None or legacy.commit[:12] not in pinned):
+        legacy_file.unlink(missing_ok=True)
+
+
+def _build_sync(kodo_dir: Path, build: Ds4Build, progress: ProgressFn) -> Ds4Install:
     problem = ds4_install_problem()
     if problem:
         raise RuntimeError(problem)
     root = _root(kodo_dir)
     root.mkdir(parents=True, exist_ok=True)
-    source_dir = root / DS4_COMMIT[:12]
+    source_dir = root / build.short_commit
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         tarball = Path(tmp) / "ds4.tar.gz"
-        progress(0, f"Downloading DwarfStar {DS4_COMMIT[:12]}")
-        _download(_TARBALL_URL.format(commit=DS4_COMMIT), tarball, progress)
-        progress(55, "Unpacking the DwarfStar source")
+        progress(0, f"Downloading {build.label}")
+        _download(build, tarball, progress)
+        progress(55, f"Unpacking the {build.label} source")
         unpack = Path(tmp) / "src"
         with tarfile.open(tarball) as archive:
             archive.extractall(unpack, filter="data")
@@ -205,35 +295,41 @@ def _build_sync(kodo_dir: Path, progress: ProgressFn) -> Ds4Install:
             raise RuntimeError("unexpected DwarfStar source archive layout")
         shutil.rmtree(source_dir, ignore_errors=True)
         tops[0].replace(source_dir)
-    progress(60, "Building DwarfStar (make ds4-server); this takes about a minute")
+    progress(60, f"Building {build.label} (make ds4-server); this takes about a minute")
     _make(source_dir, _SERVER_BINARY)
     executable = source_dir / _SERVER_BINARY
     if not executable.is_file():
         raise RuntimeError("the DwarfStar build produced no ds4-server")
-    install = Ds4Install(commit=DS4_COMMIT, source_dir=source_dir, executable=executable)
+    install = Ds4Install(
+        commit=build.commit, source_dir=source_dir, executable=executable, branch=build.branch
+    )
     progress(98, "Recording the install")
-    _write_meta(root, install)
-    for other in root.iterdir():
-        if other.is_dir() and other != source_dir:
-            shutil.rmtree(other, ignore_errors=True)
+    _write_records(root, install)
+    _prune(root, build)
     return install
 
 
+#: One lock for every build and uninstall in this process, whatever the
+#: commit: builds share ``~/.kodo/ds4`` (the temporary download directory, the
+#: legacy record and the prune), so two builds never run at once.
 _build_lock = threading.Lock()
 
 
-def install_ds4(kodo_dir: Path, progress: ProgressFn | None = None) -> Ds4Install:
-    """Build DwarfStar at :data:`DS4_COMMIT` unless that build is already installed.
+def install_ds4(
+    kodo_dir: Path, progress: ProgressFn | None = None, build: Ds4Build = DS4_MAIN_BUILD
+) -> Ds4Install:
+    """Build *build* unless it is already installed.
 
     Blocking; serialized with every other install or uninstall in this
     process, so the settings panel's install and a model install that needs
-    DwarfStar never build at the same time. A build of an older pin is
-    replaced.
+    DwarfStar never build at the same time. A build of the same branch at an
+    older pin is replaced; other pinned builds are never touched.
 
     Args:
         kodo_dir (Path): User-level ``~/.kodo`` directory.
         progress (ProgressFn | None): ``(percent, message)`` reports; the
             last one is ``100``.
+        build (Ds4Build): Which build (default: the main one).
 
     Returns:
         Ds4Install: The pinned build.
@@ -245,24 +341,27 @@ def install_ds4(kodo_dir: Path, progress: ProgressFn | None = None) -> Ds4Instal
     """
     report = progress if progress is not None else (lambda _pct, msg: _log.info("%s", msg))
     with _build_lock:
-        install = find_ds4_install(kodo_dir)
-        if install is None or install.commit != DS4_COMMIT:
-            install = _build_sync(kodo_dir, report)
-        report(100, f"DwarfStar {DS4_COMMIT[:12]} is installed")
+        install = find_ds4_install(kodo_dir, build)
+        if install is None or install.commit != build.commit:
+            install = _build_sync(kodo_dir, build, report)
+        report(100, f"{build.label} is installed")
         return install
 
 
-async def ensure_ds4_installed(kodo_dir: Path, progress: ProgressFn | None = None) -> Ds4Install:
+async def ensure_ds4_installed(
+    kodo_dir: Path, progress: ProgressFn | None = None, build: Ds4Build = DS4_MAIN_BUILD
+) -> Ds4Install:
     """:func:`install_ds4` off the event loop.
 
     Args:
         kodo_dir (Path): User-level ``~/.kodo`` directory.
         progress (ProgressFn | None): ``(percent, message)`` reports.
+        build (Ds4Build): Which build (default: the main one).
 
     Returns:
         Ds4Install: The pinned build.
     """
-    return await asyncio.to_thread(install_ds4, kodo_dir, progress)
+    return await asyncio.to_thread(install_ds4, kodo_dir, progress, build)
 
 
 def uninstall_ds4(kodo_dir: Path) -> None:

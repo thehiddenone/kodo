@@ -176,6 +176,15 @@ def test_mistral5_on_dwarfstar_offers_low_high_and_max() -> None:
     assert family.default_tier == "high"
 
 
+def test_ergo_on_dwarfstar_is_on_or_off() -> None:
+    """ds4 writes no effort text for Ergo: every enabled level renders the same prompt."""
+    family = ds4_thinking_family("ds4_ergo_reasoning")
+    assert family is not None
+    assert family.tiers == ("off", "on")
+    assert [family.wire_value(t) for t in family.tiers] == ["none", "high"]
+    assert family.default_tier == "on"
+
+
 @pytest.mark.parametrize(
     ("tiers", "default", "wire_values"),
     [

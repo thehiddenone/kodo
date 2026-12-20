@@ -36,7 +36,7 @@ from kodo.llms import (
 )
 from kodo.llms.bedrock import BedrockToken, BedrockTokenError
 from kodo.llms.cloud_catalog import CloudCatalogStore
-from kodo.llms.ds4 import DS4_COMMIT, Ds4Install
+from kodo.llms.ds4 import DS4_BUILDS, DS4_COMMIT, DS4_MAIN_BUILD, Ds4Build, ds4_build_for
 from kodo.llms.llamacpp import LlamaInstall, LlamaServer, LlamaServerConfig, RunningServer
 from kodo.llms.local import LocalModelError, LocalModelManager, ModelRecord
 from kodo.llms.local_registry import (
@@ -237,88 +237,245 @@ def _install(build: int) -> LlamaInstall:
 # ---------------------------------------------------------------------------
 
 
-def _ds4_install(home: Path, commit: str = DS4_COMMIT) -> Ds4Install:
+def _record_ds4_build(home: Path, branch: str = "main", commit: str = DS4_COMMIT) -> None:
+    """A DwarfStar build on disk under the temp home, as the installer records it.
+
+    The on-disk layout (one ``<commit[:12]>/`` directory per build with its own
+    ``kodo-ds4-build.json``) is a compatibility contract: a build an earlier
+    run recorded must be found without rebuilding.
+    """
     source = home / ".kodo" / "ds4" / commit[:12]
     source.mkdir(parents=True, exist_ok=True)
-    return Ds4Install(commit=commit, source_dir=source, executable=source / "ds4-server")
+    (source / "ds4-server").write_text("#!/bin/sh\n")
+    (source / "kodo-ds4-build.json").write_text(json.dumps({"branch": branch, "commit": commit}))
+
+
+def _record_every_pinned_ds4_build(home: Path) -> None:
+    for build in DS4_BUILDS:
+        _record_ds4_build(home, build.branch, build.commit)
+
+
+def _an_entry_on_another_ds4_build() -> tuple[str, Ds4Build]:
+    """A shipped ds4 entry whose model needs a DwarfStar build other than the main one."""
+    from kodo.llms import ENGINE_DS4, get_local_registry
+
+    for entry in get_local_registry(kodo_user_dir()).values():
+        build = ds4_build_for(entry.repo_id, entry.filename)
+        if entry.engine == ENGINE_DS4 and build != DS4_MAIN_BUILD:
+            return entry.name, build
+    raise AssertionError("this test needs a shipped ds4 entry on a non-main DwarfStar build")
+
+
+def _pretend_installed(monkeypatch: pytest.MonkeyPatch, home: Path, *names: str) -> None:
+    """The model manager reports these models (and no others) as downloaded."""
+
+    def _path(_self: LocalModelManager, model_id: str) -> Path | None:
+        return home / "models" / model_id / "model.gguf" if model_id in names else None
+
+    monkeypatch.setattr(LocalModelManager, "get_model_path", _path)
+
+
+def _ds4_row(reply: dict[str, object], branch: str) -> dict[str, object]:
+    rows = cast(list[dict[str, object]], reply["builds"])
+    return next(row for row in rows if row["branch"] == branch)
+
+
+class _RecordedDs4Installs:
+    """Stands in for ``install_ds4``: records each build it is asked for."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, fail: str = "") -> None:
+        self.builds: list[Ds4Build] = []
+
+        def _install(
+            _dir: Path, progress: Callable[[int, str], None], build: Ds4Build = DS4_MAIN_BUILD
+        ) -> None:
+            self.builds.append(build)
+            progress(52, f"Verifying {build.label}")
+            if fail:
+                raise RuntimeError(fail)
+            progress(100, f"{build.label} is installed")
+
+        monkeypatch.setattr(f"{_APP}.install_ds4", _install)
 
 
 async def test_ds4_status_reports_the_pinned_and_installed_commits(
     ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch, _temp_home: Path
 ) -> None:
+    """The pre-D33 fields still describe the main build, which a shipped kodo-vsix reads."""
     old = "0" * 40
-    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: _ds4_install(_temp_home, old))
+    _record_ds4_build(_temp_home, "main", old)
     monkeypatch.setattr(f"{_APP}.ds4_install_problem", lambda: "")
-    assert await _request(ws, "ds4.status") == {
+    reply = await _request(ws, "ds4.status")
+    assert {k: reply[k] for k in ("type", "installed_commit", "pinned_commit", "up_to_date")} == {
         "type": "ds4.status.ack",
         "installed_commit": old,
         "pinned_commit": DS4_COMMIT,
         "up_to_date": False,
-        "problem": "",
     }
+    assert reply["problem"] == ""
+    assert reply["all_up_to_date"] is False
+    assert [row["branch"] for row in cast(list[dict[str, object]], reply["builds"])] == [
+        b.branch for b in DS4_BUILDS
+    ]
+    assert _ds4_row(reply, "main") == {
+        "branch": "main",
+        "pinned_commit": DS4_COMMIT,
+        "installed_commit": old,
+        "up_to_date": False,
+        "needed_by": [],
+    }
+
+
+async def test_ds4_status_finds_a_build_recorded_before_per_build_records(
+    ws: aiohttp.ClientWebSocketResponse, _temp_home: Path
+) -> None:
+    """An install from before D33 (one ``ds4-meta.json``) is the main build, up to date."""
+    source = _temp_home / ".kodo" / "ds4" / DS4_COMMIT[:12]
+    source.mkdir(parents=True)
+    (source / "ds4-server").write_text("#!/bin/sh\n")
+    (_temp_home / ".kodo" / "ds4" / "ds4-meta.json").write_text(
+        json.dumps(
+            {
+                "commit": DS4_COMMIT,
+                "source_dir": str(source),
+                "executable": str(source / "ds4-server"),
+            }
+        )
+    )
+    reply = await _request(ws, "ds4.status")
+    assert reply["installed_commit"] == DS4_COMMIT and reply["up_to_date"] is True
+    assert reply["all_up_to_date"] is True, "no installed model needs another build"
 
 
 async def test_ds4_status_without_a_build(
     ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: None)
     monkeypatch.setattr(f"{_APP}.ds4_install_problem", lambda: "not a Mac")
     reply = await _request(ws, "ds4.status")
     assert reply["installed_commit"] is None
     assert reply["up_to_date"] is False
     assert reply["problem"] == "not a Mac"
+    for row in cast(list[dict[str, object]], reply["builds"]):
+        assert row["installed_commit"] is None and row["needed_by"] == [], row
+
+
+async def test_ds4_status_names_the_installed_models_an_extra_build_serves(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch, _temp_home: Path
+) -> None:
+    name, build = _an_entry_on_another_ds4_build()
+    _record_ds4_build(_temp_home)  # the main build only
+    _pretend_installed(monkeypatch, _temp_home, name)
+    reply = await _request(ws, "ds4.status")
+    assert reply["up_to_date"] is True, "the main build's own fields don't change"
+    assert _ds4_row(reply, build.branch) == {
+        "branch": build.branch,
+        "pinned_commit": build.commit,
+        "installed_commit": None,
+        "up_to_date": False,
+        "needed_by": [name],
+    }
+    assert reply["all_up_to_date"] is False
 
 
 async def test_ds4_install_when_up_to_date_is_a_single_frame(
     ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch, _temp_home: Path
 ) -> None:
-    def _must_not_run(*_a: object, **_k: object) -> object:
-        raise AssertionError("install_ds4 must not run")
-
-    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: _ds4_install(_temp_home))
-    monkeypatch.setattr(f"{_APP}.install_ds4", _must_not_run)
+    name, _build = _an_entry_on_another_ds4_build()
+    _record_every_pinned_ds4_build(_temp_home)
+    _pretend_installed(monkeypatch, _temp_home, name)
+    installs = _RecordedDs4Installs(monkeypatch)
     await _send(ws, "ds4.install")
     frame = await _event(ws)
     assert frame["type"] == "ds4.install.progress"
     assert frame["percent"] == 100 and frame["up_to_date"] is True
     await _assert_silent(ws)
+    assert installs.builds == []
 
 
-async def test_ds4_install_streams_progress_and_replaces_an_older_build(
+async def test_ds4_install_builds_only_the_main_build_when_no_model_needs_another(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installs = _RecordedDs4Installs(monkeypatch)
+    await _send(ws, "ds4.install")
+    assert (await _event(ws))["percent"] == 52
+    assert (await _event(ws))["percent"] == 100
+    await _assert_silent(ws)
+    assert installs.builds == [DS4_MAIN_BUILD]
+
+
+async def test_ds4_install_brings_every_needed_build_up_to_its_pin_in_one_progress_run(
     ws: aiohttp.ClientWebSocketResponse,
     monkeypatch: pytest.MonkeyPatch,
     rec: _Recorder,
     _temp_home: Path,
 ) -> None:
+    """An older main build is replaced and an installed model's missing build is built.
+
+    Building deletes the build kodo no longer pins, so a running ds4-server is
+    stopped first. The percentages span both builds: only the last one's 100
+    ends the stream.
+    """
+    name, extra = _an_entry_on_another_ds4_build()
+    _record_ds4_build(_temp_home, "main", "0" * 40)
+    _pretend_installed(monkeypatch, _temp_home, name)
     rec.active = _FakeLlamaServer("deepseek", engine="ds4")
-    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: _ds4_install(_temp_home, "0" * 40))
-
-    def _install(_dir: Path, progress: Callable[[int, str], None]) -> Ds4Install:
-        progress(52, "Verifying")
-        progress(100, "installed")
-        return _ds4_install(_temp_home)
-
-    monkeypatch.setattr(f"{_APP}.install_ds4", _install)
+    installs = _RecordedDs4Installs(monkeypatch)
     await _send(ws, "ds4.install")
     assert (await _event(ws)) == {"type": "llama.state", "running": False, "model": None}
-    assert (await _event(ws))["percent"] == 52
-    done = await _event(ws)
-    assert done["type"] == "ds4.install.progress" and done["percent"] == 100
+    percents = []
+    while not percents or percents[-1] < 100:
+        frame = await _event(ws)
+        assert frame["type"] == "ds4.install.progress"
+        percents.append(frame["percent"])
     await _assert_silent(ws)
+    assert installs.builds == [DS4_MAIN_BUILD, extra]
+    assert percents == sorted(percents) and percents.count(100) == 1
     assert rec.active.stops == 1
+
+
+async def test_ds4_install_leaves_a_running_server_alone_when_only_adding_a_missing_build(
+    ws: aiohttp.ClientWebSocketResponse,
+    monkeypatch: pytest.MonkeyPatch,
+    rec: _Recorder,
+    _temp_home: Path,
+) -> None:
+    """Every build on disk is pinned, so nothing a running ds4-server uses is pruned."""
+    name, extra = _an_entry_on_another_ds4_build()
+    _record_ds4_build(_temp_home)  # the main build at its pin, no extra build
+    _pretend_installed(monkeypatch, _temp_home, name)
+    rec.active = _FakeLlamaServer("deepseek", engine="ds4")
+    installs = _RecordedDs4Installs(monkeypatch)
+    await _send(ws, "ds4.install")
+    percents = []
+    while not percents or percents[-1] < 100:
+        frame = await _event(ws)
+        assert frame["type"] == "ds4.install.progress", frame
+        percents.append(frame["percent"])
+    await _assert_silent(ws)
+    assert installs.builds == [extra]
+    assert rec.active.stops == 0
+
+
+async def test_ds4_install_keeps_an_extra_build_already_on_disk_current(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch, _temp_home: Path
+) -> None:
+    """An extra build of an older pin is updated even when no installed model needs it now."""
+    _name, extra = _an_entry_on_another_ds4_build()
+    _record_ds4_build(_temp_home)
+    _record_ds4_build(_temp_home, extra.branch, "1" * 40)
+    installs = _RecordedDs4Installs(monkeypatch)
+    await _send(ws, "ds4.install")
+    while (await _event(ws))["percent"] < 100:
+        pass
+    assert installs.builds == [extra]
 
 
 async def test_ds4_install_failure_ends_in_one_failure_frame(
     ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _broken(_dir: Path, progress: Callable[[int, str], None]) -> Ds4Install:
-        progress(2, "Downloading")
-        raise RuntimeError("checksum mismatch")
-
-    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: None)
-    monkeypatch.setattr(f"{_APP}.install_ds4", _broken)
+    _RecordedDs4Installs(monkeypatch, fail="checksum mismatch")
     await _send(ws, "ds4.install")
-    assert (await _event(ws))["percent"] == 2
+    assert (await _event(ws))["percent"] == 52
     failed = await _event(ws)
     assert failed["percent"] == -1
     assert failed["message"] == "DwarfStar operation failed: checksum mismatch"
@@ -336,11 +493,22 @@ async def test_ds4_uninstall_stops_only_a_dwarfstar_server(
     removed: list[Path] = []
     rec.active = _FakeLlamaServer("m", engine=engine)
     monkeypatch.setattr(f"{_APP}.uninstall_ds4", removed.append)
-    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: None)
     reply = await _request(ws, "ds4.uninstall")
-    assert reply == {"type": "ds4.uninstall.ack", "installed_commit": None}
+    assert reply["type"] == "ds4.uninstall.ack"
+    assert reply["installed_commit"] is None
     assert rec.active.stops == stops
     assert len(removed) == 1
+
+
+async def test_ds4_uninstall_removes_every_build(
+    ws: aiohttp.ClientWebSocketResponse, _temp_home: Path
+) -> None:
+    _record_every_pinned_ds4_build(_temp_home)
+    reply = await _request(ws, "ds4.uninstall")
+    assert reply["installed_commit"] is None
+    for row in cast(list[dict[str, object]], reply["builds"]):
+        assert row["installed_commit"] is None, row
+    assert not (_temp_home / ".kodo" / "ds4").exists()
 
 
 async def test_ds4_uninstall_failure_reports_what_is_still_on_disk(
@@ -349,14 +517,16 @@ async def test_ds4_uninstall_failure_reports_what_is_still_on_disk(
     def _locked(_dir: Path) -> None:
         raise PermissionError("busy")
 
+    _record_every_pinned_ds4_build(_temp_home)
     monkeypatch.setattr(f"{_APP}.uninstall_ds4", _locked)
-    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: _ds4_install(_temp_home))
     req_id = await _send(ws, "ds4.uninstall")
     error = await _recv(ws)
     assert error.payload["code"] == "ds4_uninstall_failed"
     ack = await _recv(ws)
     assert ack.correlation_id == req_id
     assert ack.payload["installed_commit"] == DS4_COMMIT
+    for build in DS4_BUILDS:
+        assert _ds4_row(ack.payload, build.branch)["installed_commit"] == build.commit
 
 
 # ---------------------------------------------------------------------------
@@ -1727,6 +1897,39 @@ async def test_startup_does_not_adopt_a_server_whose_model_is_not_downloaded(
 
     assert _AdoptingLlamaServer.adopted == []
     assert purged_keep == [()]
+
+
+class _AdoptingByExecutable(_AdoptingLlamaServer):
+    """Records the binary each adopted server's config names."""
+
+    executables: list[Path] = []
+
+    def __init__(self, config: LlamaServerConfig) -> None:
+        super().__init__(config)
+        type(self).executables.append(config.executable)
+
+
+async def test_startup_adopts_a_ds4_server_with_its_models_own_build(
+    monkeypatch: pytest.MonkeyPatch, _temp_home: Path
+) -> None:
+    """A surviving ds4-server of a model on an extra build is that build's binary."""
+    name, build = _an_entry_on_another_ds4_build()
+    _record_every_pinned_ds4_build(_temp_home)
+    running = RunningServer(pid=424242, host="127.0.0.1", port=8042, model=name, engine="ds4")
+    _AdoptingByExecutable.adopted = []
+    _AdoptingByExecutable.executables = []
+    monkeypatch.setattr(f"{_APP}.LlamaServer", _AdoptingByExecutable)
+    monkeypatch.setattr(f"{_APP}.find_running_server", lambda _dir: running)
+    monkeypatch.setattr(f"{_APP}.purge_unknown_local_models", lambda _d, *, keep: None)
+    _pretend_installed(monkeypatch, _temp_home, name)
+
+    srv = TestServer(create_app(Config()))
+    await srv.start_server()
+    await srv.close()
+
+    assert _AdoptingByExecutable.executables == [
+        _temp_home / ".kodo" / "ds4" / build.short_commit / "ds4-server"
+    ]
 
 
 async def test_shutdown_stops_a_running_llama_server(rec: _Recorder) -> None:

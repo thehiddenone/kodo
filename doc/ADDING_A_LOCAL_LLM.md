@@ -47,6 +47,13 @@
 > a model whose KV cache is large gets context options sized from its
 > measured plans, since with SSD streaming every GiB of KV comes out of the
 > expert cache (D37).
+> The fifth is `catalog/Ergo/`: a model that only another DwarfStar branch
+> loads gets that branch's commit as a `Ds4Build` in `kodo.llms.ds4._build`
+> (added to `DS4_BUILDS`, with the tarball's SHA-256 and size) and names it in
+> its spec's `build`; installing the model builds it beside the main build,
+> and only that entry launches from it (D33). A model with no effort levels
+> gets an on/off thinking row (D41), and a slow one a default context sized
+> by how long it takes to fill (D40).
 
 A working guide to adding a new local model family to kodo's shipped catalog,
 or more quants to an existing family. It holds the rules and traps that came

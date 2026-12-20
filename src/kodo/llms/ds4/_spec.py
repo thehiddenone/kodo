@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ._build import DS4_MAIN_BUILD, Ds4Build
+
 __all__ = [
     "Ds4ModelSpec",
 ]
@@ -26,6 +28,9 @@ class Ds4ModelSpec:
         size: The runnable file's size in bytes.
         sha256: The runnable file's SHA-256, as its publisher lists it. A
             merged file is checked against it before it is used.
+        build: The DwarfStar build that loads it (doc/DS4_BACKEND.md D33):
+            the main build unless only another DwarfStar branch supports
+            the model.
     """
 
     repo_id: str
@@ -34,6 +39,7 @@ class Ds4ModelSpec:
     output_filename: str
     size: int
     sha256: str
+    build: Ds4Build = DS4_MAIN_BUILD
 
     @property
     def is_split(self) -> bool:

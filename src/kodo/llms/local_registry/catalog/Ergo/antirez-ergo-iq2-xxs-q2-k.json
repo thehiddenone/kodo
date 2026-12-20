@@ -1,0 +1,24 @@
+{
+  "description": "Amazon Ergo IQ2_XXS-Q2_K by antirez (DwarfStar)",
+  "repo_id": "antirez/ergo-gguf",
+  "filename": "Ergo-IQ2_XXS-Q2_K.gguf",
+  "quant_author": "antirez",
+  "quant_type": "IQ2_XXS-Q2_K",
+  "size_hint": "368 GB",
+  "llm_author": "Amazon",
+  "license_name": "Amazon Ergo Open-Weights License",
+  "license_url": "https://huggingface.co/Amazon-FMR/Ergo/blob/main/LICENSE.md",
+  "gpu_tip": "Apple Silicon only: kodo runs this model on DwarfStar's Metal backend with SSD streaming, which has no NVIDIA or Windows path in kodo yet. The model needs 368GB of free disk.",
+  "mac_tip": "DwarfStar's Amazon Ergo file, published by its author: calibrated IQ2_XXS up and Q2_K down routed experts, BF16 attention, shared experts and router. One 368GB file. Very slow on a Mac: DwarfStar's author measured about 1.7 tokens a second of generation and about 60 of prompt reading on an M5 Max with 128GB, so it suits a patient question more than an agent session. It runs only on DwarfStar's separate ergo build, which kodo builds beside the main one when you install the model. SSD streaming is required: 39.5GB of weights stay resident, and at the default 64K context on a 128GB Mac DwarfStar caches about 11GB of experts (its startup plan, measured by kodo); the automatic cache deliberately leaves the rest of memory to macOS for caching SSD reads. Not tested on a 64GB Mac. Keep the file on the internal SSD.",
+  "context_window": 1048576,
+  "min_memory": 128,
+  "memory": 128,
+  "mtp_supported": false,
+  "engine": "ds4",
+  "knobs": [
+    "ds4-context-ergo",
+    "ds4-ssd-streaming",
+    "ds4-expert-cache"
+  ],
+  "knob_defaults": {}
+}

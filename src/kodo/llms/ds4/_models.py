@@ -3,9 +3,11 @@
 DwarfStar loads only GGUFs in its own layout. kodo ships the files DwarfStar's
 author publishes for it (``antirez/deepseek-v4.1-flash-gguf``,
 ``antirez/qwen3.8-flash-next-gguf``, ``antirez/glm-5.3-flash-gguf``,
-``antirez/mistral-5-flash-gguf``), each repo pinned to one commit, so
-nothing is converted or quantized on the user's machine (doc/DS4_BACKEND.md
-§3). A single-file model is an ordinary download. A split one is merged back
+``antirez/mistral-5-flash-gguf``, ``antirez/ergo-gguf``), each repo pinned to
+one commit, so nothing is converted or quantized on the user's machine
+(doc/DS4_BACKEND.md §3). Each spec names the DwarfStar build that loads it
+(the main one unless only another DwarfStar branch does, D33), and installing
+the model builds that one. A single-file model is an ordinary download. A split one is merged back
 into one file while it downloads (:mod:`._merge`), recorded through the model
 manager (``LocalModelManager.produce_model``) so its progress, pause, resume
 and uninstall work like any download.
@@ -19,6 +21,7 @@ from pathlib import Path
 
 from kodo.llms.local import DownloadError, LocalModelManager, ModelRecord, ProduceReport
 
+from ._build import DS4_ERGO_BUILD, DS4_MAIN_BUILD, Ds4Build
 from ._installer import ensure_ds4_installed
 from ._merge import Ds4ShardMerger, MergeProgress
 from ._spec import Ds4ModelSpec
@@ -26,6 +29,7 @@ from ._spec import Ds4ModelSpec
 __all__ = [
     "ANTIREZ_DS41_1214_MXFP4",
     "ANTIREZ_DS41_1214_Q2",
+    "ANTIREZ_ERGO_IQ2_XXS_Q2_K",
     "ANTIREZ_GLM_53_FLASH_Q2",
     "ANTIREZ_GLM_53_FLASH_Q4_K",
     "ANTIREZ_MISTRAL_5_FLASH_IQ2_XXS_Q2_K",
@@ -33,6 +37,7 @@ __all__ = [
     "ANTIREZ_MISTRAL_5_FLASH_Q2_K",
     "ANTIREZ_QWEN38_FLASH_NEXT_Q2",
     "ANTIREZ_QWEN38_FLASH_NEXT_Q4",
+    "ds4_build_for",
     "ds4_model_for",
     "install_ds4_model",
 ]
@@ -175,6 +180,22 @@ ANTIREZ_MISTRAL_5_FLASH_MXFP4 = Ds4ModelSpec(
     sha256="2014790432c82d61df1ee5089be0dfc91ac8685097d6c4e8cdfa54726241b519",
 )
 
+#: Amazon Ergo (``Amazon-FMR/Ergo``, 1.1T total, 55B active) in antirez's one
+#: DwarfStar file: IQ2_XXS up and Q2_K down routed experts, BF16 attention,
+#: shared experts, router, dense FFN and output, F32 embeddings. Repo commit
+#: 2026-12-02; the size and SHA-256 are Hugging Face's LFS values, and the
+#: ergo branch's README quotes both (its ``download_model.sh`` checks only the
+#: size). Only DwarfStar's ``ergo`` branch loads it.
+ANTIREZ_ERGO_IQ2_XXS_Q2_K = Ds4ModelSpec(
+    repo_id="antirez/ergo-gguf",
+    revision="6d4d3445d2d0a91250a5c898e1a4fbe05584ef16",
+    files=("Ergo-IQ2_XXS-Q2_K.gguf",),
+    output_filename="Ergo-IQ2_XXS-Q2_K.gguf",
+    size=368_112_467_968,
+    sha256="5458f08f965cbdb78a3b891db497e603f266ba306b818567966c8cf4b3c74e72",
+    build=DS4_ERGO_BUILD,
+)
+
 _MODELS: dict[tuple[str, str], Ds4ModelSpec] = {
     (spec.repo_id, spec.files[0]): spec
     for spec in (
@@ -187,6 +208,7 @@ _MODELS: dict[tuple[str, str], Ds4ModelSpec] = {
         ANTIREZ_MISTRAL_5_FLASH_Q2_K,
         ANTIREZ_MISTRAL_5_FLASH_IQ2_XXS_Q2_K,
         ANTIREZ_MISTRAL_5_FLASH_MXFP4,
+        ANTIREZ_ERGO_IQ2_XXS_Q2_K,
     )
 }
 
@@ -208,6 +230,21 @@ def ds4_model_for(repo_id: str, filename: str) -> Ds4ModelSpec | None:
     return _MODELS.get((repo_id, filename))
 
 
+def ds4_build_for(repo_id: str, filename: str) -> Ds4Build:
+    """The DwarfStar build a catalog entry launches on.
+
+    Args:
+        repo_id (str): The catalog entry's ``repo_id``.
+        filename (str): Its ``filename``.
+
+    Returns:
+        Ds4Build: Its pinned model's build, or the main build for a file
+        kodo ships no spec for.
+    """
+    spec = ds4_model_for(repo_id, filename)
+    return spec.build if spec is not None else DS4_MAIN_BUILD
+
+
 async def install_ds4_model(
     manager: LocalModelManager,
     model_id: str,
@@ -217,10 +254,11 @@ async def install_ds4_model(
     token: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> ModelRecord:
-    """Build DwarfStar if needed, then download *spec* as *model_id*.
+    """Build the DwarfStar *spec* needs if missing, then download *spec* as *model_id*.
 
-    Installing a DwarfStar model therefore installs DwarfStar too, exactly
-    like the settings panel's "Install DwarfStar" would. Calling this again
+    Installing a DwarfStar model therefore installs its DwarfStar build too
+    (:attr:`Ds4ModelSpec.build`): the main build, exactly like the settings
+    panel's "Install DwarfStar", or the other branch's build it names. Calling this again
     resumes an interrupted download: a single file continues from its
     ``.part`` file, a merge from the journal beside its partial output.
 
@@ -241,7 +279,7 @@ async def install_ds4_model(
     """
     say = log if log is not None else (lambda _msg: None)
     try:
-        await ensure_ds4_installed(kodo_dir, lambda _pct, msg: say(msg))
+        await ensure_ds4_installed(kodo_dir, lambda _pct, msg: say(msg), spec.build)
     except (RuntimeError, OSError) as exc:
         raise DownloadError(str(exc)) from exc
     if not spec.is_split:

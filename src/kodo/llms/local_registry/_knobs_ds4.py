@@ -18,6 +18,7 @@ and min-p 0.05, and a session's sampling overrides still reach it per request.
   - :data:`DS4_CONTEXT_GLM53_KNOB` — GLM-5.3-Flash (``ds4-context-glm53``).
   - :data:`DS4_CONTEXT_MISTRAL5_KNOB` — Mistral 5 Flash Preview
     (``ds4-context-mistral5``).
+  - :data:`DS4_CONTEXT_ERGO_KNOB` — Amazon Ergo (``ds4-context-ergo``).
 
 - :data:`DS4_SSD_STREAMING_KNOB` — ``--ssd-streaming``. On: the dense weights
   stay resident and routed experts are read from the GGUF through an
@@ -43,6 +44,7 @@ from ._knobs import KnobKind, KnobOption, LlamaKnob
 
 __all__ = [
     "DS4_BASE_ARGS",
+    "DS4_CONTEXT_ERGO_KNOB",
     "DS4_CONTEXT_GLM53_KNOB",
     "DS4_CONTEXT_KNOB",
     "DS4_CONTEXT_MISTRAL5_KNOB",
@@ -329,6 +331,71 @@ DS4_CONTEXT_MISTRAL5_KNOB = LlamaKnob(
     default_option="128k",
 )
 
+#: Amazon Ergo's context knob. Its native length is 1,048,576 tokens, but
+#: Ergo keeps a plain f32 KV cache: K and V of 8 heads of 128 for its 16
+#: global-attention layers at every position (128 KiB per token), plus its 48
+#: sliding-window layers at 2,560 positions (0.94 GiB), all allocated up front,
+#: plus about 1.3 GiB of prefill scratch. The figures are DwarfStar's own
+#: startup plans on a 128GB Mac (2026-12-20, ergo build ``c980180a044d``, a
+#: sparse stand-in file, catalog/Ergo/README.md): the automatic expert cache
+#: is a fifth of what is left after the 39.5 GiB of resident weights and the
+#: context, so it shrinks as the context grows; 512K starts with 9 cached
+#: expert pairs and 1M doesn't start, so neither is offered. The default is
+#: 64K, not 128K: DwarfStar measured Ergo's prefill at 57-69 tokens a second
+#: on an M5 Max, so 64K already takes about 20 minutes to fill
+#: (doc/DS4_BACKEND.md D40).
+DS4_CONTEXT_ERGO_KNOB = LlamaKnob(
+    id="ds4-context-ergo",
+    name="Context window",
+    description=(
+        "How many tokens DwarfStar allocates for the conversation. Amazon Ergo keeps a full KV "
+        "cache, about 13GB per 100K tokens, and DwarfStar reserves it all up front and sizes "
+        "its expert cache from what is left. Ergo reads a prompt at about 60 tokens a second "
+        "on an M5 Max, so filling 64K tokens already takes about 20 minutes."
+    ),
+    kind=KnobKind.DROPDOWN,
+    options=(
+        KnobOption(
+            id="32k",
+            name="32K",
+            description=(
+                "4.9GB of KV cache and 12.0GB of expert cache on a 128GB Mac. Tight for an agent "
+                "session that reads files."
+            ),
+            llama_args={"--ctx": "32768"},
+        ),
+        KnobOption(
+            id="64k",
+            name="64K (default)",
+            description=(
+                "8.9GB of KV cache. Measured on a 128GB Mac: 11.2GB of expert cache, within 7% of "
+                "32K's."
+            ),
+            llama_args={"--ctx": "65536"},
+        ),
+        KnobOption(
+            id="128k",
+            name="128K",
+            description=(
+                "16.9GB of KV cache, and the expert cache falls to 9.6GB on a 128GB Mac. "
+                "Filling it takes over half an hour."
+            ),
+            llama_args={"--ctx": "131072"},
+        ),
+        KnobOption(
+            id="256k",
+            name="256K",
+            description=(
+                "32.9GB of KV cache, which leaves 6.4GB of expert cache on a 128GB Mac, so many "
+                "more experts come from the SSD. The longest context that keeps a working cache "
+                "there."
+            ),
+            llama_args={"--ctx": "262144"},
+        ),
+    ),
+    default_option="64k",
+)
+
 #: On by default. An entry whose file DwarfStar intends to run fully resident
 #: on a 128GB Mac, where the measured streaming plan caches only part of its
 #: experts, turns it off in its ``knob_defaults`` (the GLM-5.3-Flash Q2 file,
@@ -461,6 +528,7 @@ DS4_KNOBS: tuple[LlamaKnob, ...] = (
     DS4_CONTEXT_QWEN38_KNOB,
     DS4_CONTEXT_GLM53_KNOB,
     DS4_CONTEXT_MISTRAL5_KNOB,
+    DS4_CONTEXT_ERGO_KNOB,
     DS4_SSD_STREAMING_KNOB,
     DS4_EXPERT_CACHE_KNOB,
     DS4_MTP_KNOB,
