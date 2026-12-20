@@ -92,7 +92,15 @@ from kodo.llms import (
     user_catalog_entry_names,
 )
 from kodo.llms.bedrock import BedrockTokenError, list_bedrock_profiles, mint_bedrock_token
-from kodo.llms.ds4 import ds4_conversion_for, find_ds4_install, install_ds4_model
+from kodo.llms.ds4 import (
+    DS4_COMMIT,
+    ds4_conversion_for,
+    ds4_install_problem,
+    find_ds4_install,
+    install_ds4,
+    install_ds4_model,
+    uninstall_ds4,
+)
 from kodo.llms.llamacpp import (
     LlamaInstall,
     LlamaServer,
@@ -146,6 +154,7 @@ from kodo.titling import (
     stop_titling,
 )
 from kodo.transport import (
+    EVT_DS4_INSTALL_PROGRESS,
     EVT_ERROR,
     EVT_HF_TOKEN_REVOKE,
     EVT_LLAMA_STATE,
@@ -176,6 +185,9 @@ from kodo.transport import (
     MSG_CONFIG_RELOAD,
     MSG_DEFAULT_AGENT_GET,
     MSG_DEFAULT_AGENT_SET,
+    MSG_DS4_INSTALL,
+    MSG_DS4_STATUS,
+    MSG_DS4_UNINSTALL,
     MSG_EDIT_CONTROL_SET,
     MSG_HARBOR_OPTIONS,
     MSG_HARBOR_RUN,
@@ -2145,7 +2157,11 @@ def _make_config_reload_handler(config: Config) -> HandlerFn:
 
 
 async def _stream_llamacpp_progress(
-    req: Request, work: Callable[[Callable[[int, str], None]], object]
+    req: Request,
+    work: Callable[[Callable[[int, str], None]], object],
+    *,
+    event: str = EVT_LLAMACPP_INSTALL_PROGRESS,
+    what: str = "llama.cpp",
 ) -> bool:
     """Run *work* (``install_llamacpp``/``update_llamacpp``) off-thread, streaming progress.
 
@@ -2163,6 +2179,9 @@ async def _stream_llamacpp_progress(
     deliberately suppressed when *work* already sent one of its own
     (``install_llamacpp``'s ``_fail`` emits -1 and then raises), so a normal
     install failure still produces exactly one error toast.
+
+    ``ds4.install`` streams through here too, with *event* and *what* naming
+    DwarfStar's progress event and engine.
 
     Returns:
         bool: ``True`` if *work* completed without raising.
@@ -2186,7 +2205,7 @@ async def _stream_llamacpp_progress(
             # Logged here rather than swallowed silently: before this, a
             # failure left no trace in the server log *and* no event on the
             # wire, which made the whole operation look like a hang.
-            _log.exception("llama.cpp install/update failed")
+            _log.exception("%s install/update failed", what)
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
@@ -2198,15 +2217,13 @@ async def _stream_llamacpp_progress(
         pct, msg = item
         if pct >= 100 or pct < 0:
             terminal_sent = True
-        await req.connection.send(
-            Envelope.make_event(EVT_LLAMACPP_INSTALL_PROGRESS, {"percent": pct, "message": msg})
-        )
+        await req.connection.send(Envelope.make_event(event, {"percent": pct, "message": msg}))
 
     if not ok and not terminal_sent:
         await req.connection.send(
             Envelope.make_event(
-                EVT_LLAMACPP_INSTALL_PROGRESS,
-                {"percent": -1, "message": f"llama.cpp operation failed: {failure}"},
+                event,
+                {"percent": -1, "message": f"{what} operation failed: {failure}"},
             )
         )
     return ok
@@ -2461,6 +2478,84 @@ async def _handle_llamacpp_version_info(req: Request) -> None:
             "installed_version": installed_version,
             "latest_version": latest_version,
             "error": error,
+        }
+    )
+
+
+def _ds4_status_payload() -> dict[str, object]:
+    install = find_ds4_install(kodo_user_dir())
+    return {
+        "installed_commit": install.commit if install is not None else None,
+        "pinned_commit": DS4_COMMIT,
+        "up_to_date": install is not None
+        and install.commit == DS4_COMMIT
+        and install.quants_library.is_file(),
+        "problem": ds4_install_problem(),
+    }
+
+
+async def _handle_ds4_status(req: Request) -> None:
+    await req.reply({"type": "ds4.status.ack", **_ds4_status_payload()})
+
+
+async def _stop_ds4_server(req: Request) -> None:
+    """Stop the managed server if DwarfStar runs it (its build is about to change)."""
+    server = LlamaServer.get_active_llama_server()
+    if server is not None and server.engine == ENGINE_DS4 and server.is_running:
+        await server.stop()
+        await req.connection.send(
+            Envelope.make_event(EVT_LLAMA_STATE, {"running": False, "model": None})
+        )
+
+
+async def _handle_ds4_install(req: Request) -> None:
+    """``ds4.install``: build the pinned DwarfStar, streaming ``ds4.install.progress``."""
+    status = _ds4_status_payload()
+    if status["up_to_date"]:
+        await req.connection.send(
+            Envelope.make_event(
+                EVT_DS4_INSTALL_PROGRESS,
+                {
+                    "percent": 100,
+                    "message": f"DwarfStar {DS4_COMMIT[:12]} is already installed",
+                    "up_to_date": True,
+                },
+            )
+        )
+        return
+    if status["installed_commit"] not in (None, DS4_COMMIT):
+        # Replacing the build deletes the binary a running ds4-server uses.
+        await _stop_ds4_server(req)
+    await _stream_llamacpp_progress(
+        req,
+        lambda progress_cb: install_ds4(kodo_user_dir(), progress_cb),
+        event=EVT_DS4_INSTALL_PROGRESS,
+        what="DwarfStar",
+    )
+
+
+async def _handle_ds4_uninstall(req: Request) -> None:
+    """``ds4.uninstall``: stop a running ds4-server, then delete ``~/.kodo/ds4``."""
+    await _stop_ds4_server(req)
+    try:
+        await asyncio.to_thread(uninstall_ds4, kodo_user_dir())
+    except OSError as exc:
+        _log.exception("DwarfStar uninstall failed")
+        await req.connection.send(
+            Envelope.make_event(
+                EVT_ERROR,
+                {
+                    "code": "ds4_uninstall_failed",
+                    "message": f"Could not remove DwarfStar: {exc}",
+                    "recoverable": True,
+                },
+            )
+        )
+    install = find_ds4_install(kodo_user_dir())
+    await req.reply(
+        {
+            "type": "ds4.uninstall.ack",
+            "installed_commit": install.commit if install is not None else None,
         }
     )
 
@@ -3622,6 +3717,9 @@ def create_app(config: Config) -> web.Application:
     conn_registry.register_handler(MSG_LLAMACPP_UPDATE, _make_llamacpp_update_handler(jobs))
     conn_registry.register_handler(MSG_LLAMACPP_UNINSTALL, _make_llamacpp_uninstall_handler(jobs))
     conn_registry.register_handler(MSG_LLAMACPP_VERSION_INFO, _handle_llamacpp_version_info)
+    conn_registry.register_handler(MSG_DS4_STATUS, _handle_ds4_status)
+    conn_registry.register_handler(MSG_DS4_INSTALL, _handle_ds4_install)
+    conn_registry.register_handler(MSG_DS4_UNINSTALL, _handle_ds4_uninstall)
     conn_registry.register_handler(MSG_LOCAL_LLM_INSTALL, _handle_local_llm_install)
     conn_registry.register_handler(MSG_LOCAL_LLM_RESUME, _handle_local_llm_resume)
     conn_registry.register_handler(MSG_LOCAL_LLM_PAUSE, _handle_local_llm_pause)

@@ -18,12 +18,15 @@ from pathlib import Path
 from kodo.llms.local import DownloadError, LocalModelManager, ModelRecord, ProduceReport
 
 from ._convert import (
+    UNSLOTH_DS41_1214_Q2_SPEC,
     UNSLOTH_DS41_1214_Q4_SPEC,
+    UNSLOTH_DS41_1214_Q8_SPEC,
     ConversionProgress,
     Ds41ConversionSpec,
     Ds41UnslothConverter,
 )
 from ._installer import ensure_ds4_installed
+from ._quants import Ds4Quants
 
 __all__ = [
     "ds4_conversion_for",
@@ -31,9 +34,12 @@ __all__ = [
 ]
 
 _CONVERSIONS: dict[tuple[str, str], Ds41ConversionSpec] = {
-    (UNSLOTH_DS41_1214_Q4_SPEC.repo_id, UNSLOTH_DS41_1214_Q4_SPEC.shard_files[0]): (
-        UNSLOTH_DS41_1214_Q4_SPEC
-    ),
+    (spec.repo_id, spec.shard_files[0]): spec
+    for spec in (
+        UNSLOTH_DS41_1214_Q2_SPEC,
+        UNSLOTH_DS41_1214_Q4_SPEC,
+        UNSLOTH_DS41_1214_Q8_SPEC,
+    )
 }
 
 #: Parallel range requests per conversion. One Hugging Face stream gives about
@@ -65,8 +71,10 @@ async def install_ds4_model(
 ) -> ModelRecord:
     """Build DwarfStar if needed, then build *spec*'s model file as *model_id*'s download.
 
-    Resumes an interrupted build: the converter's journal sits next to the
-    partial output in the model directory.
+    Installing a DwarfStar model therefore installs DwarfStar too, exactly
+    like the settings panel's "Install DwarfStar" would. Resumes an
+    interrupted build: the converter's journal sits next to the partial
+    output in the model directory.
 
     Args:
         manager (LocalModelManager): The models directory's manager.
@@ -83,15 +91,19 @@ async def install_ds4_model(
         kodo.llms.local.DownloadError: If DwarfStar can't be built here, the
             sources can't be read, or the conversion failed.
     """
+    say = log if log is not None else (lambda _msg: None)
     try:
-        await ensure_ds4_installed(kodo_dir, log)
+        install = await ensure_ds4_installed(kodo_dir, lambda _pct, msg: say(msg))
+        quantizer = Ds4Quants(install.quants_library)
         planner = Ds41UnslothConverter(spec, Path(spec.output_filename), token=token)
         size = await asyncio.to_thread(planner.plan)
     except (RuntimeError, OSError, ValueError) as exc:
         raise DownloadError(str(exc)) from exc
 
     def produce(target: Path, report: ProduceReport, cancelled: Callable[[], bool]) -> None:
-        converter = Ds41UnslothConverter(spec, target, token=token, workers=_WORKERS)
+        converter = Ds41UnslothConverter(
+            spec, target, token=token, workers=_WORKERS, quantizer=quantizer
+        )
 
         def progress(p: ConversionProgress) -> None:
             report(p.done_bytes, p.bytes_per_second or None)

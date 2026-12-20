@@ -9,8 +9,14 @@ manager, and how a DwarfStar build is found.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import io
 import json
+import platform
+import shutil
+import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -27,10 +33,15 @@ from kodo.llms import (
 )
 from kodo.llms.ds4 import (
     DS4_COMMIT,
+    DS4_TARBALL_SHA256,
+    UNSLOTH_DS41_1214_Q2_SPEC,
     UNSLOTH_DS41_1214_Q4_SPEC,
+    UNSLOTH_DS41_1214_Q8_SPEC,
     ds4_conversion_for,
     ds4_install_problem,
     find_ds4_install,
+    install_ds4,
+    uninstall_ds4,
 )
 from kodo.llms.llamacpp import (
     LlamaServerConfig,
@@ -232,10 +243,104 @@ def test_dwarfstar_is_refused_off_apple_silicon(monkeypatch: pytest.MonkeyPatch)
     assert "Apple Silicon" in ds4_install_problem()
 
 
-def test_the_shipped_recipe_is_looked_up_by_its_source_files() -> None:
-    spec = UNSLOTH_DS41_1214_Q4_SPEC
+@pytest.mark.parametrize(
+    "spec",
+    [UNSLOTH_DS41_1214_Q2_SPEC, UNSLOTH_DS41_1214_Q4_SPEC, UNSLOTH_DS41_1214_Q8_SPEC],
+    ids=["q2", "q4", "q8"],
+)
+def test_the_shipped_recipes_are_looked_up_by_their_source_files(spec: object) -> None:
+    assert isinstance(spec, type(UNSLOTH_DS41_1214_Q4_SPEC))
     assert ds4_conversion_for(spec.repo_id, spec.shard_files[0]) is spec
     assert ds4_conversion_for(spec.repo_id, "other.gguf") is None
+
+
+# ---------------------------------------------------------------------------
+# DwarfStar install (tarball checksum, quantizer library, uninstall)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _buildable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pretend to be an Apple Silicon Mac with the Command Line Tools, on any CI host."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+
+
+def _serve_tarball(monkeypatch: pytest.MonkeyPatch, payload: bytes) -> None:
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(payload))
+
+
+def _fake_make(monkeypatch: pytest.MonkeyPatch, made: list[str]) -> None:
+    """``make <target>`` creates the target file in its working directory."""
+
+    def run(cmd: list[str], *, cwd: Path, **_k: object) -> subprocess.CompletedProcess[str]:
+        made.append(cmd[-1])
+        (Path(cwd) / cmd[-1]).write_text("built")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_a_tarball_failing_its_checksum_installs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _serve_tarball(monkeypatch, b"not the pinned tarball")
+    made: list[str] = []
+    _fake_make(monkeypatch, made)
+    with pytest.raises(RuntimeError, match="checksum"):
+        install_ds4(tmp_path)
+    assert made == []
+    assert find_ds4_install(tmp_path) is None
+
+
+def test_the_pinned_checksum_is_a_sha256() -> None:
+    assert len(DS4_TARBALL_SHA256) == len(hashlib.sha256().hexdigest())
+    int(DS4_TARBALL_SHA256, 16)
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_a_pinned_build_without_the_quantizer_library_gets_just_the_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = _install_fake_ds4(tmp_path)
+    (exe.parent / "gguf-tools").mkdir()
+    made: list[str] = []
+    _fake_make(monkeypatch, made)
+    reports: list[tuple[int, str]] = []
+    install = install_ds4(tmp_path, lambda pct, msg: reports.append((pct, msg)))
+    assert made == ["libds4quants.dylib"]
+    assert install.quants_library.is_file()
+    assert reports[-1][0] == 100
+    found = find_ds4_install(tmp_path)
+    assert found is not None and found.quants_library == install.quants_library
+
+
+@pytest.mark.usefixtures("_buildable")
+def test_an_up_to_date_build_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    exe = _install_fake_ds4(tmp_path)
+    (exe.parent / "gguf-tools").mkdir()
+    (exe.parent / "gguf-tools" / "libds4quants.dylib").write_text("built")
+    made: list[str] = []
+    _fake_make(monkeypatch, made)
+    install_ds4(tmp_path)
+    assert made == []
+
+
+def test_an_old_meta_file_locates_the_library_in_the_source_tree(tmp_path: Path) -> None:
+    exe = _install_fake_ds4(tmp_path)
+    install = find_ds4_install(tmp_path)
+    assert install is not None
+    assert install.quants_library == exe.parent / "gguf-tools" / "libds4quants.dylib"
+
+
+def test_uninstalling_dwarfstar_removes_every_build(tmp_path: Path) -> None:
+    _install_fake_ds4(tmp_path)
+    uninstall_ds4(tmp_path)
+    assert not (tmp_path / "ds4").exists()
+    assert find_ds4_install(tmp_path) is None
+    uninstall_ds4(tmp_path)  # nothing left: still fine
 
 
 # ---------------------------------------------------------------------------

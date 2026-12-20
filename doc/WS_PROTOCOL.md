@@ -414,6 +414,9 @@ by DwarfStar's `ds4-server` (doc/DS4_BACKEND.md). A `ds4` entry's
 DwarfStar and rebuilds the source quant into DwarfStar's layout, recorded in
 `manager-state.json` like a download (one file, the built GGUF), so progress,
 `local_llm.pause` and `local_llm.resume` look the same to the extension.
+kodo-vsix's sidebar reads `engine` to name its button after the engine a click
+starts or stops ("▶ Start DwarfStar", "■ Stop DwarfStar"); a selected model on
+the *other* engine than the running one shows "Start", not "Restart".
 
 Both of these are also re-checked, extension-host-side, immediately before an
 actual `llama.start` — either the sidebar's explicit button or a local-mode
@@ -1164,7 +1167,10 @@ These drive the sidebar's llama.cpp / model controls; they carry no workflow mea
 { "type": "llama.state", "running": false, "model": null, "error": "..." }
 { "type": "llamacpp.install.progress", "percent": 42, "message": "..." }
 { "type": "llamacpp.install.progress", "percent": 100, "message": "llama.cpp b9876 is already up to date.", "up_to_date": true }
+{ "type": "ds4.install.progress", "percent": 52, "message": "Verifying the source tarball's SHA-256" }
 ```
+
+`ds4.install.progress` (since 2026-12-19) is `ds4.install`'s stream (§7.6p), in the same shape and with the same terminal-frame guarantee as `llamacpp.install.progress`.
 
 `percent: -1` signals failure (the `message` carries the reason). `llama.state` with `starting: true` ⟪planned⟫ may precede a running/error update; the client treats a missing `running` field as "still starting." Selecting a `custom_server_url` local entry (§7.6, doc/LLM_REGISTRY.md) reports `llama.state {running: false, model: null}` — that entry isn't a process kodo manages, so "running" here always describes kodo's *own* llama-server, which stays stopped until a kodo-managed local model is selected again.
 
@@ -3295,6 +3301,45 @@ Control connection only. Backs the search-as-you-type field of kodo-vsix's
   inline rather than as a toast.
 - The server never sends `hf_token.request` for a search; it uses its own
   `HF_TOKEN`, if any.
+
+### 7.6p `ds4.status` / `ds4.install` / `ds4.uninstall` — DwarfStar engine
+
+Control connection only (since 2026-12-19). Backs the "DwarfStar" section of
+kodo-vsix's Kōdo Settings → Local Inference, below "Llama.cpp"
+(doc/DS4_BACKEND.md §4). DwarfStar has no releases: kodo builds exactly one
+pinned commit (`kodo.llms.ds4.DS4_COMMIT`) from GitHub's source tarball, whose
+SHA-256 is pinned too (`DS4_TARBALL_SHA256`), so the commit hash is the version
+the panel shows and moving it is a kodo release.
+
+```json
+{ "type": "ds4.status" }
+{ "type": "ds4.status.ack", "installed_commit": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
+  "pinned_commit": "dd23541a2df726dae82fbba1cbb4fb233a6e5f02", "up_to_date": true, "problem": "" }
+{ "type": "ds4.install" }
+{ "type": "ds4.uninstall" }
+{ "type": "ds4.uninstall.ack", "installed_commit": null }
+```
+
+- `ds4.status`: `installed_commit` is `null` when nothing is built.
+  `up_to_date` means the pinned commit is built, including its quantizer
+  library (`gguf-tools/libds4quants.dylib`, which the model conversion needs).
+  `problem` is `""`, or why this machine can't build DwarfStar (not an Apple
+  Silicon Mac, no Xcode Command Line Tools); the panel then disables Install.
+- `ds4.install`: streams `ds4.install.progress` (§5.12) on the requesting
+  connection: download (measured against the pinned tarball size), checksum
+  check, unpack, `make ds4-server`, `make libds4quants.dylib`, done. Already up
+  to date → one `percent: 100, up_to_date: true` frame and nothing else. A
+  checksum mismatch fails with `percent: -1` and installs nothing. Replacing
+  an older pin's build first stops a running ds4-server (with a `llama.state
+  {running: false}` on the connection). A build of the pinned commit that
+  lacks only the library gets just the library.
+- `ds4.uninstall`: stops a running ds4-server, deletes `~/.kodo/ds4`, then acks
+  what is still on disk. A failed delete sends `EVT_ERROR` with code
+  `ds4_uninstall_failed` first. Models built for DwarfStar stay installed;
+  launching one says to install DwarfStar again.
+
+`local_llm.install` of a DwarfStar model builds DwarfStar itself when needed
+(the same lock serializes it with `ds4.install`), so the section is optional.
 
 ### 7.7 ⟪planned⟫ — standalone rules management, credential push
 

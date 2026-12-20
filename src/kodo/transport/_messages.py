@@ -693,6 +693,30 @@ MSG_LOCAL_LLM_UPDATE = "local_llm.update"
 MSG_LLAMA_START = "llama.start"
 MSG_LLAMA_STOP = "llama.stop"
 
+# Client → Server. DwarfStar (doc/DS4_BACKEND.md §4), the second local engine,
+# from the "Kōdo Settings" panel's DwarfStar section. DwarfStar has no
+# releases: kodo builds one pinned commit (``kodo.llms.ds4.DS4_COMMIT``) from a
+# tarball whose SHA-256 is pinned too, so the commit is the version.
+#   ds4.status    {} → ds4.status.ack {installed_commit, pinned_commit,
+#                  up_to_date, problem} — ``installed_commit`` is null when
+#                  not built; ``problem`` is "" or why this machine can't
+#                  build it (not an Apple Silicon Mac, no Command Line Tools).
+#   ds4.install   {} — build the pinned commit (replacing an older pin's build)
+#                  and stream EVT_DS4_INSTALL_PROGRESS on the requesting
+#                  connection, ending in exactly one terminal frame
+#                  (``percent`` 100 or -1) like ``llamacpp.install``. Already
+#                  up to date → a single ``percent: 100, up_to_date: true``.
+#                  Stops a running ds4-server before replacing its build.
+#   ds4.uninstall {} → ds4.uninstall.ack {installed_commit} — deletes
+#                  ``~/.kodo/ds4`` (stopping a running ds4-server first);
+#                  models built for DwarfStar stay installed. A failure is an
+#                  EVT_ERROR ``ds4_uninstall_failed`` before the ack.
+# ``local_llm.install`` of a DwarfStar model still builds DwarfStar itself
+# when needed, so the panel section is optional.
+MSG_DS4_STATUS = "ds4.status"
+MSG_DS4_INSTALL = "ds4.install"
+MSG_DS4_UNINSTALL = "ds4.uninstall"
+
 # Client → Server. Shut the singleton server process down NOW, taking every
 # llama-server it owns (the chat model's and the titler's) with it —
 # ``{reason?: str}``, ``reason`` being free text logged server-side.  Replies
@@ -1349,6 +1373,8 @@ EVT_AGENT_TOOL_CALL_CYCLIC_CRITICAL = "agent.tool_call_cyclic_critical"
 # ``onLlamaState`` in kodo-vsix), not only after explicit
 # ``llama.start``/``llama.stop``.
 EVT_LLAMACPP_INSTALL_PROGRESS = "llamacpp.install.progress"
+# Same ``{percent, message, up_to_date?}`` shape, for ``ds4.install``.
+EVT_DS4_INSTALL_PROGRESS = "ds4.install.progress"
 EVT_LLAMA_STATE = "llama.state"
 
 # Server → Client event. Sent once after every ``local_llm.*``/

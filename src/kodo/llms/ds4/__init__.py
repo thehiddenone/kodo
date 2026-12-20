@@ -9,7 +9,9 @@ doc/DS4_BACKEND.md.
 """
 
 from ._convert import (
+    UNSLOTH_DS41_1214_Q2_SPEC,
     UNSLOTH_DS41_1214_Q4_SPEC,
+    UNSLOTH_DS41_1214_Q8_SPEC,
     ByteSource,
     ConversionProgress,
     Ds41ConversionSpec,
@@ -19,28 +21,41 @@ from ._convert import (
 from ._gguf import GgufHeader, GgufTensor, read_gguf_header
 from ._installer import (
     DS4_COMMIT,
+    DS4_TARBALL_SHA256,
+    DS4_TARBALL_SIZE,
     Ds4Install,
     ds4_install_problem,
     ensure_ds4_installed,
     find_ds4_install,
+    install_ds4,
+    uninstall_ds4,
 )
 from ._models import ds4_conversion_for, install_ds4_model
+from ._quants import Ds4Quantizer, Ds4Quants
 
 __all__ = [
     "DS4_COMMIT",
+    "DS4_TARBALL_SHA256",
+    "DS4_TARBALL_SIZE",
+    "UNSLOTH_DS41_1214_Q2_SPEC",
     "UNSLOTH_DS41_1214_Q4_SPEC",
+    "UNSLOTH_DS41_1214_Q8_SPEC",
     "ByteSource",
     "SourceOpener",
     "ConversionProgress",
     "Ds41ConversionSpec",
     "Ds41UnslothConverter",
     "Ds4Install",
+    "Ds4Quantizer",
+    "Ds4Quants",
     "GgufHeader",
     "GgufTensor",
     "ds4_conversion_for",
     "ds4_install_problem",
     "ensure_ds4_installed",
     "find_ds4_install",
+    "install_ds4",
     "install_ds4_model",
     "read_gguf_header",
+    "uninstall_ds4",
 ]

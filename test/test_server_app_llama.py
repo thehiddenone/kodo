@@ -36,6 +36,7 @@ from kodo.llms import (
 )
 from kodo.llms.bedrock import BedrockToken, BedrockTokenError
 from kodo.llms.cloud_catalog import CloudCatalogStore
+from kodo.llms.ds4 import DS4_COMMIT, Ds4Install
 from kodo.llms.llamacpp import LlamaInstall, LlamaServer, LlamaServerConfig, RunningServer
 from kodo.llms.local import LocalModelError, LocalModelManager, ModelRecord
 from kodo.llms.local_registry import (
@@ -57,8 +58,16 @@ _APP = "kodo.server._app"
 class _FakeLlamaServer:
     """Stands in for a managed llama-server: records stops, never touches a process."""
 
-    def __init__(self, model_name: str = "", *, running: bool = True, port: int = 8042) -> None:
+    def __init__(
+        self,
+        model_name: str = "",
+        *,
+        running: bool = True,
+        port: int = 8042,
+        engine: str = "llamacpp",
+    ) -> None:
         self.model_name = model_name
+        self.engine = engine
         self.port = port
         self.is_running = running
         self.stops = 0
@@ -221,6 +230,140 @@ def _install(build: int) -> LlamaInstall:
     return LlamaInstall(
         build=build, install_dir=Path(f"/fake/b{build}"), executable=Path("/fake/llama-server")
     )
+
+
+# ---------------------------------------------------------------------------
+# ds4.status / install / uninstall (DwarfStar)
+# ---------------------------------------------------------------------------
+
+
+def _ds4_install(home: Path, commit: str = DS4_COMMIT, *, library: bool = True) -> Ds4Install:
+    source = home / ".kodo" / "ds4" / commit[:12]
+    (source / "gguf-tools").mkdir(parents=True, exist_ok=True)
+    if library:
+        (source / "gguf-tools" / "libds4quants.dylib").write_text("built")
+    return Ds4Install(
+        commit=commit,
+        source_dir=source,
+        executable=source / "ds4-server",
+        quants_library=source / "gguf-tools" / "libds4quants.dylib",
+    )
+
+
+async def test_ds4_status_reports_the_pinned_and_installed_commits(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch, _temp_home: Path
+) -> None:
+    old = "0" * 40
+    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: _ds4_install(_temp_home, old))
+    monkeypatch.setattr(f"{_APP}.ds4_install_problem", lambda: "")
+    assert await _request(ws, "ds4.status") == {
+        "type": "ds4.status.ack",
+        "installed_commit": old,
+        "pinned_commit": DS4_COMMIT,
+        "up_to_date": False,
+        "problem": "",
+    }
+
+
+async def test_ds4_status_without_a_build(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: None)
+    monkeypatch.setattr(f"{_APP}.ds4_install_problem", lambda: "not a Mac")
+    reply = await _request(ws, "ds4.status")
+    assert reply["installed_commit"] is None
+    assert reply["up_to_date"] is False
+    assert reply["problem"] == "not a Mac"
+
+
+async def test_ds4_install_when_up_to_date_is_a_single_frame(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch, _temp_home: Path
+) -> None:
+    def _must_not_run(*_a: object, **_k: object) -> object:
+        raise AssertionError("install_ds4 must not run")
+
+    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: _ds4_install(_temp_home))
+    monkeypatch.setattr(f"{_APP}.install_ds4", _must_not_run)
+    await _send(ws, "ds4.install")
+    frame = await _event(ws)
+    assert frame["type"] == "ds4.install.progress"
+    assert frame["percent"] == 100 and frame["up_to_date"] is True
+    await _assert_silent(ws)
+
+
+async def test_ds4_install_streams_progress_and_replaces_an_older_build(
+    ws: aiohttp.ClientWebSocketResponse,
+    monkeypatch: pytest.MonkeyPatch,
+    rec: _Recorder,
+    _temp_home: Path,
+) -> None:
+    rec.active = _FakeLlamaServer("deepseek", engine="ds4")
+    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: _ds4_install(_temp_home, "0" * 40))
+
+    def _install(_dir: Path, progress: Callable[[int, str], None]) -> Ds4Install:
+        progress(52, "Verifying")
+        progress(100, "installed")
+        return _ds4_install(_temp_home)
+
+    monkeypatch.setattr(f"{_APP}.install_ds4", _install)
+    await _send(ws, "ds4.install")
+    assert (await _event(ws)) == {"type": "llama.state", "running": False, "model": None}
+    assert (await _event(ws))["percent"] == 52
+    done = await _event(ws)
+    assert done["type"] == "ds4.install.progress" and done["percent"] == 100
+    await _assert_silent(ws)
+    assert rec.active.stops == 1
+
+
+async def test_ds4_install_failure_ends_in_one_failure_frame(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _broken(_dir: Path, progress: Callable[[int, str], None]) -> Ds4Install:
+        progress(2, "Downloading")
+        raise RuntimeError("checksum mismatch")
+
+    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: None)
+    monkeypatch.setattr(f"{_APP}.install_ds4", _broken)
+    await _send(ws, "ds4.install")
+    assert (await _event(ws))["percent"] == 2
+    failed = await _event(ws)
+    assert failed["percent"] == -1
+    assert failed["message"] == "DwarfStar operation failed: checksum mismatch"
+    await _assert_silent(ws)
+
+
+@pytest.mark.parametrize(("engine", "stops"), [("ds4", 1), ("llamacpp", 0)])
+async def test_ds4_uninstall_stops_only_a_dwarfstar_server(
+    ws: aiohttp.ClientWebSocketResponse,
+    monkeypatch: pytest.MonkeyPatch,
+    rec: _Recorder,
+    engine: str,
+    stops: int,
+) -> None:
+    removed: list[Path] = []
+    rec.active = _FakeLlamaServer("m", engine=engine)
+    monkeypatch.setattr(f"{_APP}.uninstall_ds4", removed.append)
+    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: None)
+    reply = await _request(ws, "ds4.uninstall")
+    assert reply == {"type": "ds4.uninstall.ack", "installed_commit": None}
+    assert rec.active.stops == stops
+    assert len(removed) == 1
+
+
+async def test_ds4_uninstall_failure_reports_what_is_still_on_disk(
+    ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch, _temp_home: Path
+) -> None:
+    def _locked(_dir: Path) -> None:
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(f"{_APP}.uninstall_ds4", _locked)
+    monkeypatch.setattr(f"{_APP}.find_ds4_install", lambda _dir: _ds4_install(_temp_home))
+    req_id = await _send(ws, "ds4.uninstall")
+    error = await _recv(ws)
+    assert error.payload["code"] == "ds4_uninstall_failed"
+    ack = await _recv(ws)
+    assert ack.correlation_id == req_id
+    assert ack.payload["installed_commit"] == DS4_COMMIT
 
 
 # ---------------------------------------------------------------------------

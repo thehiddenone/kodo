@@ -446,13 +446,12 @@ def _resolve_ds4_launch(
     install = find_ds4_install(kodo_dir)
     if install is None:
         raise RuntimeError(
-            "DwarfStar is not installed — install this model again from Kōdo Settings, "
-            "which builds it"
+            "DwarfStar is not installed — install it in Kōdo Settings → Local Inference → DwarfStar"
         )
     if install.commit != DS4_COMMIT:
         raise RuntimeError(
             f"DwarfStar {install.commit[:12]} is installed but kodo needs {DS4_COMMIT[:12]} — "
-            "install this model again from Kōdo Settings to rebuild it"
+            "update it in Kōdo Settings → Local Inference → DwarfStar"
         )
     llama_args, _ = resolve_effective_llama_config(kodo_dir, entry, choice)
     llama_args["--chdir"] = str(install.source_dir)

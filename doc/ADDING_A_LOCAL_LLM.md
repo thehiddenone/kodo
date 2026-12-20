@@ -16,6 +16,13 @@
 > `llamacpp_version` and thinking rules: it lists only ds4 knobs, has
 > `llamacpp_version` 0, and needs a conversion recipe in `kodo.llms.ds4`
 > for its source quant. The first one is `catalog/DeepSeek-V4.1-Flash-1214/`.
+> A recipe (`Ds41ConversionSpec`) copies what DwarfStar loads and converts the
+> rest by fixed rules (DS4_BACKEND.md §3a): BF16 and dense types through
+> DwarfStar's own quantizer or a `fallback_files` quant, experts through
+> `expert_types`. Before adding a quant, read its header against DwarfStar's
+> `weights_validate_layout`, and test the planned header in a sparse file
+> with `ds4-server --ssd-streaming` (§3a shows how); loading alone is not
+> enough, since one request can still fail.
 
 A working guide to adding a new local model family to kodo's shipped catalog,
 or more quants to an existing family. It holds the rules and traps that came

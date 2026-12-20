@@ -50,7 +50,20 @@ one is added later, it needs its own family slug or an engine-aware thinking
 table, because `DS4_REASONING_EFFORT_FAMILY` keys this slug to ds4's request
 format.
 
-## The one shipped entry: UD-Q4_K_XL
+## Shipped entries
+
+Three of unsloth's quants ship, all rebuilt into DwarfStar's layout at install
+(doc/DS4_BACKEND.md §3 and §3a). UD-Q2_K_XL and UD-Q8_K_XL were added the same
+day, on the maintainer's request "add UD-Q2_K_XL, UD-Q8_K_XL … expand
+conversion procedure if needed".
+
+| entry | built file | what runs |
+|---|---|---|
+| UD-Q2_K_XL | 365.7 GB | DwarfStar's Q2 layout: IQ2_XXS gate/up, Q2_K down, Q8_0 dense |
+| UD-Q4_K_XL | 501.6 GB | native MXFP4 experts, unsloth's Q8_0 dense |
+| UD-Q8_K_XL | 501.6 GB | DwarfStar's reference build: MXFP4 experts, Q8_0 and F16 from BF16 |
+
+### UD-Q4_K_XL
 
 - **Why this quant.** "4 bit quant from unsloth." UD-Q4_K_XL is unsloth's
   only 4-bit rung that mainline tools can read (UD-Q8_K_XL's MXFP8 Engram
@@ -61,13 +74,43 @@ format.
   byte, 70 small tensors as F16, and the Engram tables taken losslessly from
   unsloth's `engram/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file` instead
   of the quant's own Q8_0 table. `size_hint` is that built file's size.
-- **Not shipped**: the 1-3 bit rungs. UD-IQ1_S/IQ1_M ship an IQ4_NL Engram
-  table, IQ2/Q2 a Q5_K one, and IQ3 a Q6_K one. DwarfStar's loader needs its
-  native FP8 Engram encoding, so each would need the MXFP8 table swapped in,
-  and their non-MXFP4 expert types need checking against ds4's kernels. One
-  4-bit entry was the goal. DwarfStar's own Q2 (`antirez/deepseek-v4.1-flash-gguf`)
-  would be the natural low-memory addition; it needs no conversion, only a
-  plain-download path for ds4 entries.
+
+### UD-Q8_K_XL
+
+unsloth's UD-Q8_K_XL keeps the checkpoint's MXFP4 experts and stores every
+other matrix as BF16. DwarfStar loads no BF16 matrix, so at install the dense
+matrices become Q8_0 and the small ones F16, made by DwarfStar's own quantizer
+(`libds4quants`). The result is DwarfStar's own reference conversion: sampled
+tensors were byte-identical to antirez's `DeepSeek-V4.1-Flash-1214-MXFP4-experts`
+release. Its Q8_0 is also byte-identical to the UD-Q4_K_XL's, so the two
+builds differ only in 70 small F16 tensors, exact here and rounded through
+Q8_0 in Q4. Same size, memory and speed as Q4. It exists because it was asked
+for, and because it is the reference build.
+
+### UD-Q2_K_XL
+
+The smaller rung. DwarfStar can't run it as unsloth made it, for three
+reasons:
+
+- most of its expert types (IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S) have no DwarfStar
+  kernels;
+- its 13 Q6_K dense layers aren't a dense type DwarfStar loads;
+- DwarfStar's SSD-streaming expert cache holds one expert size. A sparse-file
+  test of a mixed build showed half the layers bypassing the cache, and its
+  V4.1 path serves 2-bit experts only as IQ2_XXS gate/up with Q2_K down.
+
+So the experts follow DwarfStar's own Q2 recipe. unsloth's IQ2_XXS gate/up
+(layers 2–14) are kept. Every other expert is quantized from the checkpoint's
+native MXFP4 at install, weighted by unsloth's published imatrix
+(`imatrix_unsloth.gguf_file`). The dense layers are unsloth's, with the Q6_K
+ones taken as Q8_0 from the UD-Q4_K_XL shards. Each expert is 9.49 MiB
+instead of 18.8 MiB, so the same expert cache holds about twice as many
+experts. Building it reads about 470 GB and quantizes for about 50 minutes on
+16 cores. The details and rejected variants are in doc/DS4_BACKEND.md §3a.
+
+- **Not shipped**: UD-IQ1_*, UD-IQ2_XXS, UD-IQ3_*, UD-Q3_K_XL. Like Q2, all
+  use expert types DwarfStar can't load, so each would become the same
+  DwarfStar recipe applied to the native weights.
 
 ## Thinking: `ds4_reasoning_effort`
 
@@ -102,7 +145,9 @@ A session's sampling overrides reach ds4 per request.
 
 ## Memory and tips
 
-`min_memory` is **64** and `memory` is **128** (GB). DwarfStar needs SSD
+`min_memory` is **64** and `memory` is **128** (GB) for all three. Q2 would
+plausibly run below 64 GB (9.4 GB dense weights plus a smaller cache), but
+that wasn't measured, so it carries the same floor. DwarfStar needs SSD
 streaming for the 4-bit build on anything smaller than a 512 GB Mac. 128 GB is
 where it was built and run. 64 GB ran in emulation at about half the speed.
 `gpu_tip` says plainly that there is no PC path: the entry runs on DwarfStar's

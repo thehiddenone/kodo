@@ -18,11 +18,22 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 __all__ = [
+    "GGML_TYPE_BF16",
     "GGML_TYPE_F16",
     "GGML_TYPE_F32",
     "GGML_TYPE_I8",
+    "GGML_TYPE_IQ2_S",
+    "GGML_TYPE_IQ2_XS",
+    "GGML_TYPE_IQ2_XXS",
+    "GGML_TYPE_IQ3_S",
+    "GGML_TYPE_IQ3_XXS",
     "GGML_TYPE_MXFP4",
     "GGML_TYPE_MXFP8_UNSLOTH",
+    "GGML_TYPE_Q2_K",
+    "GGML_TYPE_Q4_0",
+    "GGML_TYPE_Q4_K",
+    "GGML_TYPE_Q5_K",
+    "GGML_TYPE_Q6_K",
     "GGML_TYPE_Q8_0",
     "GGUF_ARRAY",
     "GGUF_BOOL",
@@ -53,8 +64,19 @@ GGUF_UINT64 = 10
 
 GGML_TYPE_F32 = 0
 GGML_TYPE_F16 = 1
+GGML_TYPE_Q4_0 = 2
 GGML_TYPE_Q8_0 = 8
+GGML_TYPE_Q2_K = 10
+GGML_TYPE_Q4_K = 12
+GGML_TYPE_Q5_K = 13
+GGML_TYPE_Q6_K = 14
+GGML_TYPE_IQ2_XXS = 16
+GGML_TYPE_IQ2_XS = 17
+GGML_TYPE_IQ3_XXS = 18
+GGML_TYPE_IQ3_S = 21
+GGML_TYPE_IQ2_S = 22
 GGML_TYPE_I8 = 24
+GGML_TYPE_BF16 = 30
 GGML_TYPE_MXFP4 = 39
 #: unsloth's own type 43: one E8M0 scale byte followed by 32 E4M3 bytes. Mainline
 #: llama.cpp gives the same number to a scale-less F8_E4M3 (one byte per value),
@@ -65,8 +87,19 @@ GGML_TYPE_MXFP8_UNSLOTH = 43
 _BLOCKS: dict[int, tuple[int, int]] = {
     GGML_TYPE_F32: (1, 4),
     GGML_TYPE_F16: (1, 2),
+    GGML_TYPE_Q4_0: (32, 18),
     GGML_TYPE_Q8_0: (32, 34),
+    GGML_TYPE_Q2_K: (256, 84),
+    GGML_TYPE_Q4_K: (256, 144),
+    GGML_TYPE_Q5_K: (256, 176),
+    GGML_TYPE_Q6_K: (256, 210),
+    GGML_TYPE_IQ2_XXS: (256, 66),
+    GGML_TYPE_IQ2_XS: (256, 74),
+    GGML_TYPE_IQ3_XXS: (256, 98),
+    GGML_TYPE_IQ3_S: (256, 110),
+    GGML_TYPE_IQ2_S: (256, 82),
     GGML_TYPE_I8: (1, 1),
+    GGML_TYPE_BF16: (1, 2),
     GGML_TYPE_MXFP4: (32, 17),
     GGML_TYPE_MXFP8_UNSLOTH: (32, 33),
 }

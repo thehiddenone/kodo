@@ -406,6 +406,11 @@ class LlamaServer:
         return self.__config.model_name
 
     @property
+    def engine(self) -> str:
+        """The engine serving the model: ``"llamacpp"`` or ``"ds4"`` (DwarfStar)."""
+        return self.__config.engine
+
+    @property
     def command(self) -> tuple[str, ...]:
         """The argv the running process was launched with (:func:`build_llama_command`).
 
