@@ -125,7 +125,14 @@ class _FakeLlamaServer:
 
     last_llama_args: dict[str, str] | None = None
 
-    def __init__(self, config: object, llama_args: dict[str, str], *, profile_id: str = "") -> None:
+    def __init__(
+        self,
+        config: object,
+        llama_args: dict[str, str],
+        *,
+        profile_id: str = "",
+        env: dict[str, str] | None = None,
+    ) -> None:
         type(self).last_llama_args = dict(llama_args)
         self.model_name = getattr(config, "model_name", "")
 

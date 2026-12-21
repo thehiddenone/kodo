@@ -37,6 +37,7 @@ from kodo.llms import (
     DS4_THINKING_FAMILIES,
     ENGINE_DS4,
     ENGINE_LLAMACPP,
+    LaunchChoice,
     LlmProfile,
     Message,
     get_local_registry,
@@ -171,14 +172,58 @@ def test_every_shipped_ds4_entry_sizes_itself_from_its_pinned_model(tmp_path: Pa
         assert f"{gb}GB of free disk" in entry.gpu_tip, entry.name
 
 
-def test_every_shipped_ds4_entry_has_one_context_knob_within_its_native_window(
-    tmp_path: Path,
-) -> None:
+def test_every_shipped_ds4_entry_has_one_context_knob(tmp_path: Path) -> None:
     for entry in _ds4_entries(tmp_path):
         owners = [k for k in entry.knobs if "--ctx" in knob_owned_flags(k)]
         assert len(owners) == 1, entry.name
-        sizes = [int(o.llama_args["--ctx"]) for o in owners[0].options if "--ctx" in o.llama_args]
-        assert sizes and max(sizes) <= entry.context_window, entry.name
+        assert any("--ctx" in o.llama_args for o in owners[0].options), entry.name
+
+
+def test_a_ds4_context_past_the_native_window_always_turns_on_rope_scaling(
+    tmp_path: Path,
+) -> None:
+    """DwarfStar would allocate a longer context without it, but the model would not reach it.
+
+    Within the native window no option sets any environment; past it, every
+    option does (DwarfStar's rope scaling is an environment variable).
+    """
+    for entry in _ds4_entries(tmp_path):
+        owner = next(k for k in entry.knobs if "--ctx" in knob_owned_flags(k))
+        for option in owner.options:
+            past_native = int(option.llama_args["--ctx"]) > entry.context_window
+            assert bool(option.env) == past_native, (entry.name, option.id)
+
+
+def _qwen38_entries(kodo_dir: Path) -> list[object]:
+    entries = [e for e in _ds4_entries(kodo_dir) if e.base_llm == "Qwen38-Flash-Next-DwarfStar"]
+    assert entries, "this test needs the shipped Qwen3.8-Flash-Next DwarfStar entries"
+    return entries
+
+
+def test_qwen38_offers_512k_and_1m_with_the_model_cards_yarn_factor(tmp_path: Path) -> None:
+    """Factor = context ÷ native 262,144: 2 for 512K, 4 for 1M (the card's recipe)."""
+    for entry in _qwen38_entries(tmp_path):
+        owner = next(k for k in entry.knobs if "--ctx" in knob_owned_flags(k))
+        extended = {
+            o.id: o.env for o in owner.options if int(o.llama_args["--ctx"]) > entry.context_window
+        }
+        assert extended == {
+            "512k": {"DS4_QWEN4_YARN_FACTOR": "2"},
+            "1m": {"DS4_QWEN4_YARN_FACTOR": "4"},
+        }, entry.name
+        assert owner.resolved_default() == "128k", "a YaRN context must never be the default"
+
+
+def test_qwen38_launches_with_yarn_only_when_a_context_past_256k_is_chosen(
+    tmp_path: Path,
+) -> None:
+    _install_fake_ds4(tmp_path)
+    for entry in _qwen38_entries(tmp_path):
+        owner = next(k for k in entry.knobs if "--ctx" in knob_owned_flags(k))
+        assert resolve_llama_launch(entry, tmp_path).env == {}, entry.name
+        long = resolve_llama_launch(entry, tmp_path, LaunchChoice(knobs={owner.id: "1m"}))
+        assert long.llama_args["--ctx"] == "1048576", entry.name
+        assert long.env == {"DS4_QWEN4_YARN_FACTOR": "4"}, entry.name
 
 
 def test_ds4_context_knobs_are_per_family(tmp_path: Path) -> None:
@@ -525,6 +570,22 @@ def test_main_build_entries_never_launch_from_an_extra_build(tmp_path: Path) -> 
             _record_build(tmp_path, build.branch, build.commit)
     with pytest.raises(RuntimeError, match="DwarfStar is not installed"):
         resolve_llama_launch(_a_ds4_entry(tmp_path), tmp_path)
+
+
+def test_a_launch_env_leads_the_planned_command_the_way_a_shell_spells_it(
+    tmp_path: Path,
+) -> None:
+    """The env is part of what a running server is compared by, so it is in the command."""
+    cfg = LlamaServerConfig(
+        executable=Path("/x/ds4-server"),
+        model_path=Path("/m/model.gguf"),
+        kodo_dir=tmp_path,
+        engine=ENGINE_DS4,
+    )
+    plain = build_llama_command(cfg, {"--ctx": "1048576"})
+    stretched = build_llama_command(cfg, {"--ctx": "1048576"}, {"DS4_QWEN4_YARN_FACTOR": "4"})
+    assert stretched == ["DS4_QWEN4_YARN_FACTOR=4", *plain]
+    assert build_llama_command(cfg, {"--ctx": "1048576"}, {}) == plain
 
 
 def test_a_ds4_command_has_no_llama_server_only_flags(tmp_path: Path) -> None:

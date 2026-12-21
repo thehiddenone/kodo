@@ -99,16 +99,22 @@ def _local_params(
             "Profile", profile_id, "", {"display": names.get(profile_id, "Default")}
         )
         try:
-            launch = resolve_llama_launch(entry, kodo_dir, choice).llama_args
-            default = resolve_llama_launch(entry, kodo_dir, LaunchChoice()).llama_args
+            chosen = resolve_llama_launch(entry, kodo_dir, choice)
+            shipped = resolve_llama_launch(entry, kodo_dir, LaunchChoice())
+            launch, default = chosen.llama_args, shipped.llama_args
+            launch_env, default_env = chosen.env, shipped.env
         except RuntimeError:
-            launch, default = {}, {}
+            launch, default, launch_env, default_env = {}, {}, {}, {}
         for flag in [*default, *(f for f in launch if f not in default)]:
             if flag in _HIDDEN_FLAGS:
                 continue
             rows[f"flag:{flag}"] = ParamValue(
                 _FLAG_LABELS.get(flag, flag), _flag_value(flag, launch), _flag_value(flag, default)
             )
+        # A knob option's environment variable (DwarfStar's Qwen3.8 YaRN
+        # factor) changes the model's behavior as much as a flag does.
+        for name in sorted({*launch_env, *default_env}):
+            rows[f"env:{name}"] = ParamValue(name, launch_env.get(name), default_env.get(name))
     for name, value in sorted(sampling.get(selection.entry, {}).items()):
         spec = sampling_param_spec(name)
         rows[f"sampling:{name}"] = ParamValue(

@@ -35,6 +35,7 @@ from kodo.llms.local_registry import (
     SHARED_KNOBS,
     KnobKind,
     KnobOption,
+    LaunchChoice,
     LlamaKnob,
     LlmProfile,
     LocalLLMEntry,
@@ -47,6 +48,7 @@ from kodo.llms.local_registry import (
     get_profiles,
     knob_owned_flags,
     knob_selection_args,
+    knob_selection_env,
     make_yarn_context_knob,
     parse_llama_args_text,
     prune_unknown_model_state,
@@ -55,6 +57,7 @@ from kodo.llms.local_registry import (
     resolve_context_window,
     resolve_default_profile_args,
     resolve_effective_llama_config,
+    resolve_effective_llama_env,
     set_active_profile,
     set_knobs,
     update_profile,
@@ -340,6 +343,116 @@ def test_knob_selection_args_ignores_a_knob_the_entry_does_not_offer() -> None:
 
 def test_knob_selection_args_falls_back_when_the_stored_option_is_gone() -> None:
     assert knob_selection_args((_MODE_KNOB,), {"test-mode": "removed-option"}, {}) == {}
+
+
+# ---------------------------------------------------------------------------
+# Environment variables a knob option sets
+# ---------------------------------------------------------------------------
+
+#: A dropdown whose long option needs an environment variable as well as a
+#: flag — the shape of DwarfStar's Qwen3.8 YaRN context options.
+_ENV_KNOB = LlamaKnob(
+    id="test-env",
+    name="Reach",
+    kind=KnobKind.DROPDOWN,
+    options=(
+        KnobOption(id="short", name="Short", llama_args={"--test-reach": "1"}),
+        KnobOption(
+            id="long",
+            name="Long",
+            llama_args={"--test-reach": "4"},
+            env={"TEST_STRETCH": "4"},
+        ),
+    ),
+    default_option="short",
+)
+
+
+def _env_entry(monkeypatch: pytest.MonkeyPatch) -> LocalLLMEntry:
+    entry = replace(_BASE_ENTRY, knobs=(_MODE_KNOB, _ENV_KNOB))
+    monkeypatch.setattr(_catalog, "_HARDCODED_LOCAL_MODELS", (entry,))
+    return entry
+
+
+def test_knob_selection_env_is_empty_for_an_option_without_env() -> None:
+    assert knob_selection_env((_MODE_KNOB, _ENV_KNOB), {"test-mode": "fast"}, {}) == {}
+
+
+def test_knob_selection_env_carries_the_selected_options_env() -> None:
+    env = knob_selection_env((_MODE_KNOB, _ENV_KNOB), {"test-env": "long"}, {})
+    assert env == {"TEST_STRETCH": "4"}
+
+
+def test_knob_selection_env_entry_default_applies_when_unset() -> None:
+    assert knob_selection_env((_ENV_KNOB,), {}, {"test-env": "long"}) == {"TEST_STRETCH": "4"}
+
+
+def test_an_env_option_still_contributes_its_flags() -> None:
+    assert knob_selection_args((_ENV_KNOB,), {"test-env": "long"}, {}) == {"--test-reach": "4"}
+
+
+def test_validate_knobs_rejects_two_knobs_setting_the_same_environment_variable() -> None:
+    other = LlamaKnob(
+        id="test-other",
+        name="Other",
+        kind=KnobKind.DROPDOWN,
+        options=(
+            KnobOption(id="off", name="Off"),
+            KnobOption(id="on", name="On", env={"TEST_STRETCH": "2"}),
+        ),
+    )
+    with pytest.raises(ValueError, match="both set the environment variable 'TEST_STRETCH'"):
+        validate_knobs((_ENV_KNOB, other), context="entry")
+
+
+@pytest.mark.parametrize("name", ["lower_case", "1LEADING_DIGIT", "HAS-DASH", "HAS SPACE", ""])
+def test_validate_knobs_rejects_a_malformed_environment_variable_name(name: str) -> None:
+    bad = LlamaKnob(
+        id="test-bad-env",
+        name="Bad",
+        kind=KnobKind.DROPDOWN,
+        options=(KnobOption(id="a", name="A"), KnobOption(id="b", name="B", env={name: "1"})),
+    )
+    with pytest.raises(ValueError, match="environment variable"):
+        validate_knobs((bad,), context="entry")
+
+
+def test_the_default_profile_launches_with_the_selected_options_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _env_entry(monkeypatch)
+    set_knobs(tmp_path, entry.name, {"test-env": "long"})
+
+    assert resolve_effective_llama_env(tmp_path, _entry(tmp_path)) == {"TEST_STRETCH": "4"}
+    args, _ = resolve_effective_llama_config(tmp_path, _entry(tmp_path))
+    assert args["--test-reach"] == "4"
+
+
+def test_a_sessions_own_knob_choice_decides_the_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _env_entry(monkeypatch)
+    set_knobs(tmp_path, "fake-model", {"test-env": "long"})
+
+    choice = LaunchChoice(knobs={"test-env": "short"})
+    assert resolve_effective_llama_env(tmp_path, _entry(tmp_path), choice) == {}
+
+
+def test_a_user_defined_profile_launches_with_no_knob_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A profile is launch args only: the Default profile's knob env doesn't leak into it."""
+    entry = _env_entry(monkeypatch)
+    set_knobs(tmp_path, entry.name, {"test-env": "long"})
+    profile = add_profile(tmp_path, entry.name, "Own", llama_args={"--test-reach": "4"})
+    set_active_profile(tmp_path, entry.name, profile.id)
+
+    assert resolve_effective_llama_env(tmp_path, _entry(tmp_path)) == {}
+
+
+def test_a_self_hosted_entry_has_no_launch_env(tmp_path: Path) -> None:
+    remote = LocalLLMEntry(name="remote", kind="custom_server_url", url="http://h:1")
+    assert resolve_effective_llama_env(tmp_path, remote) == {}
 
 
 def test_number_knob_emits_nothing_when_unset() -> None:

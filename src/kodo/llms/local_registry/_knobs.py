@@ -35,6 +35,16 @@ own trained length", and a context knob's non-default option overrides it).
 Base args are the floor, knob args are layered on top and win — that
 direction is fixed and is the only precedence rule in the system.
 
+Environment variables
+---------------------
+
+An option may also set environment variables for the launched server
+(:attr:`KnobOption.env`), for an engine setting that has no CLI flag:
+DwarfStar's Qwen3.8 YaRN factor is the case (``DS4_QWEN4_YARN_FACTOR``). The
+same invariant holds for them: two knobs on one entry may never own the same
+variable (:func:`knob_owned_env`), so :func:`knob_selection_env` composes them
+by plain update too. Base args have no environment counterpart.
+
 Selections
 ----------
 
@@ -56,6 +66,7 @@ definition it was written against.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -63,13 +74,18 @@ __all__ = [
     "KnobKind",
     "KnobOption",
     "LlamaKnob",
+    "knob_owned_env",
     "knob_owned_flags",
     "knob_selection_args",
+    "knob_selection_env",
     "resolve_knob_selections",
     "validate_knobs",
 ]
 
 _log = logging.getLogger(__name__)
+
+#: What an environment variable a knob option sets may be called.
+_ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
 
 class KnobKind(StrEnum):
@@ -109,12 +125,16 @@ class KnobOption:
         llama_args: The CLI flags this state contributes, ``{flag: value}``
             with ``""`` for a bare/valueless flag. May be empty, which is the
             normal shape of a "leave it to llama.cpp" default option.
+        env: Environment variables this state sets for the launched server,
+            ``{NAME: value}``, for a setting the engine reads only from its
+            environment. Empty for almost every option.
     """
 
     id: str
     name: str
     description: str = ""
     llama_args: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -211,6 +231,22 @@ class LlamaKnob:
         chosen = self.option(selection) or self.option(self.resolved_default())
         return dict(chosen.llama_args) if chosen is not None else {}
 
+    def env_for(self, selection: str) -> dict[str, str]:
+        """The environment variables this knob sets when set to *selection*.
+
+        Args:
+            selection: As for :meth:`llama_args_for`, with the same fallback
+                to :meth:`resolved_default`.
+
+        Returns:
+            dict[str, str]: A fresh dict, safe for the caller to mutate. Always
+            empty for a ``NUMBER`` knob, which has no options.
+        """
+        if self.kind is KnobKind.NUMBER:
+            return {}
+        chosen = self.option(selection) or self.option(self.resolved_default())
+        return dict(chosen.env) if chosen is not None else {}
+
 
 def knob_owned_flags(knob: LlamaKnob) -> frozenset[str]:
     """Every CLI flag *knob* can write, across all of its states.
@@ -225,6 +261,15 @@ def knob_owned_flags(knob: LlamaKnob) -> frozenset[str]:
     if knob.kind is KnobKind.NUMBER:
         return frozenset({knob.flag}) if knob.flag else frozenset()
     return frozenset(flag for option in knob.options for flag in option.llama_args)
+
+
+def knob_owned_env(knob: LlamaKnob) -> frozenset[str]:
+    """Every environment variable *knob* can set, across all of its options.
+
+    The environment counterpart of :func:`knob_owned_flags`, compared the same
+    way by :func:`validate_knobs`.
+    """
+    return frozenset(name for option in knob.options for name in option.env)
 
 
 def validate_knobs(knobs: tuple[LlamaKnob, ...], *, context: str) -> None:
@@ -255,6 +300,7 @@ def validate_knobs(knobs: tuple[LlamaKnob, ...], *, context: str) -> None:
     """
     seen: dict[str, LlamaKnob] = {}
     owners: dict[str, str] = {}
+    env_owners: dict[str, str] = {}
     for knob in knobs:
         previous = seen.get(knob.id)
         if previous is not None:
@@ -276,6 +322,15 @@ def validate_knobs(knobs: tuple[LlamaKnob, ...], *, context: str) -> None:
                     "on one entry may never write the same llama-server flag"
                 )
             owners[flag] = knob.id
+
+        for name in sorted(knob_owned_env(knob)):
+            other = env_owners.get(name)
+            if other is not None:
+                raise ValueError(
+                    f"{context}: knobs {other!r} and {knob.id!r} both set the environment "
+                    f"variable {name!r} — two knobs on one entry may never set the same one"
+                )
+            env_owners[name] = knob.id
 
 
 def _validate_knob_shape(knob: LlamaKnob, *, context: str) -> None:
@@ -308,6 +363,12 @@ def _validate_knob_shape(knob: LlamaKnob, *, context: str) -> None:
         raise ValueError(
             f"{where} has default_option {knob.default_option!r}, which is not one of its options"
         )
+    for name in sorted(knob_owned_env(knob)):
+        if not _ENV_NAME.match(name):
+            raise ValueError(
+                f"{where} sets the environment variable {name!r}, which is not an "
+                "upper-case name of letters, digits and underscores"
+            )
 
 
 def knob_selection_args(
@@ -337,6 +398,28 @@ def knob_selection_args(
         selection = selections.get(knob.id) or defaults.get(knob.id, "")
         args.update(knob.llama_args_for(selection))
     return args
+
+
+def knob_selection_env(
+    knobs: tuple[LlamaKnob, ...],
+    selections: dict[str, str],
+    defaults: dict[str, str],
+) -> dict[str, str]:
+    """The combined environment variables *knobs* set given *selections*.
+
+    The environment counterpart of :func:`knob_selection_args`, with the same
+    arguments and the same fallbacks; a plain update is safe because
+    :func:`validate_knobs` keeps any two knobs from setting the same variable.
+
+    Returns:
+        dict[str, str]: ``{NAME: value}`` for the launched server; empty when
+        no selected option sets any.
+    """
+    env: dict[str, str] = {}
+    for knob in knobs:
+        selection = selections.get(knob.id) or defaults.get(knob.id, "")
+        env.update(knob.env_for(selection))
+    return env
 
 
 def resolve_knob_selections(

@@ -133,7 +133,9 @@ class Supervisor:
             alias=entry.name,
             engine=entry.engine,
         )
-        server = LlamaServer(config, launch.llama_args, profile_id=launch.profile_id)
+        server = LlamaServer(
+            config, launch.llama_args, profile_id=launch.profile_id, env=launch.env
+        )
         try:
             await server.start()
             StandaloneState(

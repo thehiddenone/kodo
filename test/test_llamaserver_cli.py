@@ -175,6 +175,7 @@ class _FakeLlamaServer:
         config: LlamaServerConfig,
         llama_args: dict[str, str] | None = None,
         profile_id: str = "",
+        env: dict[str, str] | None = None,
     ) -> None:
         self.__config = config
         self.__started = False

@@ -14,7 +14,7 @@ import json
 import logging
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from kodo.llms import (
@@ -30,6 +30,7 @@ from kodo.llms import (
     mtp_sidecar_model_id,
     prune_unknown_model_state,
     resolve_effective_llama_config,
+    resolve_effective_llama_env,
     resolve_profile_id,
     stale_mtp_sidecar_model_ids,
 )
@@ -294,7 +295,7 @@ def plan_llama_command(
             installed, or the model is not present.
     """
     cfg, launch = _launch_config(entry, kodo_dir, choice)
-    return tuple(build_llama_command(cfg, launch.llama_args))
+    return tuple(build_llama_command(cfg, launch.llama_args, launch.env))
 
 
 async def ensure_llama_running(
@@ -344,7 +345,7 @@ async def ensure_llama_running(
             fails to start.
     """
     cfg, launch = _launch_config(entry, kodo_dir, choice)
-    planned = tuple(build_llama_command(cfg, launch.llama_args))
+    planned = tuple(build_llama_command(cfg, launch.llama_args, launch.env))
 
     server = LlamaServer.get_active_llama_server()
     if server is not None and server.is_running:
@@ -357,7 +358,7 @@ async def ensure_llama_running(
         )
         await server.stop()
 
-    server = LlamaServer(cfg, launch.llama_args, profile_id=launch.profile_id)
+    server = LlamaServer(cfg, launch.llama_args, profile_id=launch.profile_id, env=launch.env)
     await server.start()
     return server
 
@@ -373,11 +374,15 @@ class LlamaLaunch:
         llama_args: The complete resolved launch flags for the entry's active
             profile, including any flag the engine forces regardless of it.
         profile_id: The active user-defined profile's id, ``""`` for Default.
+        env: Environment variables the selected knob options set for the
+            server process (:func:`kodo.llms.resolve_effective_llama_env`);
+            empty for almost every launch.
     """
 
     executable: Path
     llama_args: dict[str, str]
     profile_id: str
+    env: dict[str, str] = field(default_factory=dict)
 
 
 def resolve_llama_launch(
@@ -432,7 +437,12 @@ def resolve_llama_launch(
         # whose knobs never write these flags in the first place.
         llama_args["--reasoning-budget"] = "-1"
         llama_args["--reasoning-budget-message"] = REASONING_BUDGET_MESSAGE
-    return LlamaLaunch(executable=executable, llama_args=llama_args, profile_id=profile_id)
+    return LlamaLaunch(
+        executable=executable,
+        llama_args=llama_args,
+        profile_id=profile_id,
+        env=resolve_effective_llama_env(kodo_dir, entry, choice),
+    )
 
 
 def _resolve_ds4_launch(
@@ -479,6 +489,7 @@ def _resolve_ds4_launch(
         executable=install.executable,
         llama_args=llama_args,
         profile_id=resolve_profile_id(kodo_dir, entry, choice),
+        env=resolve_effective_llama_env(kodo_dir, entry, choice),
     )
 
 

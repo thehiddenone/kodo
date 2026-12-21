@@ -248,8 +248,11 @@ first, so its change carries the shared groundwork (D23–D28).
   sized from that model's KV cost and native length and texts about that
   model. All of them own `--ctx`, so an entry lists exactly one, and a test
   checks every option fits the entries' `context_window`. Qwen3.8's knob
-  stops at its native 256K, because DwarfStar runs longer contexts only with
-  the `DS4_QWEN4_YARN_FACTOR` environment variable, which a knob can't set.
+  stopped at its native 256K, because DwarfStar runs longer contexts only with
+  the `DS4_QWEN4_YARN_FACTOR` environment variable, which a knob couldn't set.
+  *Superseded by D44: knob options can set environment variables, Qwen3.8
+  offers 512K and 1M, and the test now requires an option past
+  `context_window` to set one.*
   No option below 32K: at DwarfStar's default 8192-token prefill chunk the
   buffers dominate (9.2 GiB at 32K against 8.1 GiB estimated at 8K), so a
   smaller context buys almost nothing. A prefill-chunk knob was not added
@@ -588,6 +591,48 @@ calls:
   - Cost: an ergo build (~19 MB download, ~15 s `make`) for users who never
     run Ergo. Rejected: keeping "wanted" builds (the user's call).
 
+- **D44: Qwen3.8-Flash-Next offers 512K and 1M through YaRN, set by a knob
+  option's environment** (the maintainer's decision, 2026-12-21: "Env on knob
+  options"). DwarfStar's pinned main build applies the model card's static
+  YaRN (HF `_compute_yarn_parameters`, beta_fast 32 / beta_slow 1) whenever
+  `DS4_QWEN4_YARN_FACTOR` is above 1 (ds4.c:7775-7808); there is no flag. A
+  longer `--ctx` without it is allocated but only warned about (ds4.c:62160).
+  The llama.cpp family already offered both sizes (`context-qwen4exp`,
+  `--rope-scale` 2 and 4).
+  - `KnobOption.env: dict[str, str]` (default empty), beside `llama_args`.
+    `validate_knobs` refuses two knobs on one entry setting the same variable
+    (`knob_owned_env`, the flag invariant's twin) and names that aren't
+    `[A-Z_][A-Z0-9_]*`. `knob_selection_env` composes like
+    `knob_selection_args`; `resolve_effective_llama_env(kodo_dir, entry,
+    choice)` is the Default profile's env, empty for a user-defined profile
+    (launch args only) and for a `custom_server_url`.
+  - `LlamaLaunch.env` carries it, for both engines. `LlamaServer(…, env=)`
+    spawns with `os.environ` plus it. Base args have no env counterpart.
+  - **The env is part of the server's identity.** `build_llama_command(cfg,
+    args, env)` puts `NAME=VALUE` elements, in name order, before the argv,
+    the way a shell spells it. That one list is what `plan_llama_command`
+    returns, what `LlamaServer.command` and `llama-server.json` record, and
+    what the lease compares, so a server is never reused for a launch whose
+    environment it lacks. Without env the list is unchanged, so no runtime
+    file or binding written before this restarts anything.
+  - `ds4-context-qwen38` gains `512k` (`--ctx 524288`, factor 2) and `1m`
+    (`--ctx 1048576`, factor 4), named "512K (YaRN-extended)" and "1M
+    (YaRN-extended)" like the llama.cpp knob. The default stays 128K: static
+    YaRN applies to the whole session and costs some quality even on short
+    prompts (DwarfStar's own comment).
+  - Measured plans (2026-12-21, sparse stand-ins, same machine and argv as
+    §7, YaRN line printed: "factor 2 … mscale 1.0693", "factor 4 … mscale
+    1.1386"): graph reserve 32.35 GiB at 512K and 57.01 GiB at 1M. Q2 plans
+    74.19 and 98.86 GiB with every expert cached; Q4 plans 104.66 GiB with
+    every expert at 512K, and 105.52 GiB at 1M with only 15,668 of 25,088
+    experts cached (39.60 GiB).
+  - Wire and UI: each knob option on `knob_defs` gains `env`; kodo-vsix's
+    Configure modal shows it first in the option's launch line
+    (`DS4_QWEN4_YARN_FACTOR=4, --ctx 1048576`). A session's parameters list
+    an `env:<NAME>` row beside the `flag:` rows.
+  - Not done: a user-defined profile can't set an environment variable, so a
+    hand-written ds4 profile with `--ctx 1048576` runs without YaRN.
+
 ## 3. The model files: antirez's ready-made GGUFs
 
 **Update 2026-12-20 (Amazon Ergo):** one single GGUF from `antirez/ergo-gguf`
@@ -794,7 +839,7 @@ exactly one context knob, its family's. kodo adds no
 | knob id | flag | options (default bold) | used by |
 |---|---|---|---|
 | `ds4-context` | `--ctx` | 32K, 64K, **128K**, 256K, 384K, 1M | DeepSeek V4.1 |
-| `ds4-context-qwen38` | `--ctx` | 32K, 64K, **128K**, Native (256K) | Qwen3.8-Flash-Next |
+| `ds4-context-qwen38` | `--ctx` (+ `DS4_QWEN4_YARN_FACTOR` past 256K, D44) | 32K, 64K, **128K**, Native (256K), 512K and 1M (YaRN-extended) | Qwen3.8-Flash-Next |
 | `ds4-context-glm53` | `--ctx` | 32K, 64K, **128K**, 256K, 384K (lets `max` effort apply), Native (1M) | GLM-5.3-Flash |
 | `ds4-context-mistral5` | `--ctx` | 32K, 64K, **128K**, 256K, 512K, Native (1M) | Mistral 5 Flash Preview |
 | `ds4-context-ergo` | `--ctx` | 32K, **64K**, 128K, 256K | Amazon Ergo (D40) |
@@ -1046,9 +1091,10 @@ cache. That is why the default became **128K**, not the 64K first written: on
   times over (Qwen3.8 at 128K: about 5.8 GiB instead of 13.85). kodo always
   runs DwarfStar's default (8192 for Qwen3.8), which is why the Qwen3.8
   entries' floor is 64 GB rather than the 32 GiB DwarfStar ran them on.
-- **Contexts past a model's native length** that DwarfStar runs only with an
-  environment variable (`DS4_QWEN4_YARN_FACTOR` for Qwen3.8) can't be
-  offered: a knob option sets flags, not environment variables.
+- **Qwen3.8 at 512K and 1M** (D44) is measured only as memory plans. Long
+  prompts on real weights, with YaRN on, have not been run, so recall at
+  those lengths and prefill time are unknown. A user-defined profile can't
+  set the YaRN variable.
 - **Vision** for Qwen3.8 (`--vision` with ggml-org's mmproj) is not wired.
 - **GLM-5.3-Flash is measured only as memory plans** (sparse files, streaming
   only): no speed, quality, real download or kodo session, no resident Q2

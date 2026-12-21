@@ -256,8 +256,12 @@ class LlamaServerConfig:
     engine: str = "llamacpp"
 
 
-def build_llama_command(config: LlamaServerConfig, llama_args: dict[str, str]) -> list[str]:
-    """The exact argv :meth:`LlamaServer.start` launches for *config* and *llama_args*.
+def build_llama_command(
+    config: LlamaServerConfig,
+    llama_args: dict[str, str],
+    env: dict[str, str] | None = None,
+) -> list[str]:
+    """The exact command :meth:`LlamaServer.start` launches for *config*, *llama_args* and *env*.
 
     The single builder for both launching and planning: a session's binding
     records this list, and :func:`~kodo.llms.llamacpp.ensure_llama_running`
@@ -266,15 +270,34 @@ def build_llama_command(config: LlamaServerConfig, llama_args: dict[str, str]) -
     argv with no shell involved, so an argument containing spaces (e.g.
     ``--reasoning-budget-message``'s sentence) is one element, unquoted.
 
+    The environment variables the server is launched with come first, as
+    ``NAME=VALUE`` elements in name order, the way ``env(1)`` and a shell
+    spell them; then the argv. So two launches that differ only in their
+    environment never compare equal, and a server is never reused for a
+    launch whose environment it doesn't have.
+
     Args:
         config (LlamaServerConfig): Executable, model path, bind address,
             port, log file and alias.
         llama_args (dict[str, str]): The resolved launch flags; a bare flag
             has an empty-string value.
+        env (dict[str, str] | None): Environment variables added to kodo's
+            own for the server process (see
+            :func:`kodo.llms.resolve_effective_llama_env`); ``None`` or empty
+            for none, which is almost every launch.
 
     Returns:
-        list[str]: The argv, executable first.
+        list[str]: The ``NAME=VALUE`` assignments, if any, then the argv,
+        executable first.
     """
+    return [*_env_assignments(env), *_build_argv(config, llama_args)]
+
+
+def _env_assignments(env: dict[str, str] | None) -> list[str]:
+    return [f"{name}={value}" for name, value in sorted((env or {}).items())]
+
+
+def _build_argv(config: LlamaServerConfig, llama_args: dict[str, str]) -> list[str]:
     if config.engine == _ENGINE_DS4:
         ds4_cmd: list[str] = [
             str(config.executable),
@@ -338,12 +361,16 @@ class LlamaServer:
             ``kodo.llms.resolve_effective_llama_config``) — the model's own
             launch behavior, kept separate from *config* since it varies with
             the active profile and knob selection while *config* doesn't.
+        env (dict[str, str] | None): Environment variables the selected knob
+            options set (``kodo.llms.resolve_effective_llama_env``), added to
+            kodo's own environment for the server process.
     """
 
     __active_llama_server: LlamaServer | None = None
 
     __config: LlamaServerConfig
     __llama_args: dict[str, str]
+    __env: dict[str, str]
     __profile_id: str
     __pid: int | None
     __active_host: str
@@ -355,6 +382,7 @@ class LlamaServer:
         config: LlamaServerConfig,
         llama_args: dict[str, str] | None = None,
         profile_id: str = "",
+        env: dict[str, str] | None = None,
     ) -> None:
         """Initialise without starting the subprocess.
 
@@ -370,9 +398,13 @@ class LlamaServer:
                 crash message raised by :meth:`start`: if the process exits
                 before becoming ready with a user-defined profile active, the
                 message suggests switching back to the Default profile.
+            env (dict[str, str] | None): Environment variables to add to
+                kodo's own for the server process; ``None`` (default) adds
+                none.
         """
         self.__config = config
         self.__llama_args = dict(llama_args) if llama_args else {}
+        self.__env = dict(env) if env else {}
         self.__profile_id = profile_id
         self.__pid = None
         self.__active_host = config.host
@@ -412,7 +444,10 @@ class LlamaServer:
 
     @property
     def command(self) -> tuple[str, ...]:
-        """The argv the running process was launched with (:func:`build_llama_command`).
+        """The command the running process was launched with (:func:`build_llama_command`).
+
+        Its ``NAME=VALUE`` environment assignments first, if it had any, then
+        the argv.
 
         ``()`` before :meth:`start`, and for an adopted process whose runtime
         file predates the recorded argv.
@@ -463,16 +498,18 @@ class LlamaServer:
         self.__active_host = self.__config.host
         self.__active_port = self.__config.port
 
-        cmd = build_llama_command(self.__config, self.__llama_args)
+        cmd = build_llama_command(self.__config, self.__llama_args, self.__env)
+        argv = _build_argv(self.__config, self.__llama_args)
         _log.debug("Starting llama-server: %s", shlex.join(cmd))
 
         startup_log_path = self.__startup_log_path()
         startup_log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(startup_log_path, "wb") as startup_log:
             proc = await asyncio.create_subprocess_exec(
-                *cmd,
+                *argv,
                 stdout=startup_log,
                 stderr=asyncio.subprocess.STDOUT,
+                env={**os.environ, **self.__env} if self.__env else None,
             )
         self.__pid = proc.pid
 

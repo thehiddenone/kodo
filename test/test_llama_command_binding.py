@@ -36,10 +36,17 @@ class _FakeServer:
     active: _FakeServer | None = None
     started: list[_FakeServer] = []
 
-    def __init__(self, config: object, llama_args: dict[str, str], *, profile_id: str = "") -> None:
+    def __init__(
+        self,
+        config: object,
+        llama_args: dict[str, str],
+        *,
+        profile_id: str = "",
+        env: dict[str, str] | None = None,
+    ) -> None:
         from kodo.llms.llamacpp import build_llama_command
 
-        self.command = tuple(build_llama_command(config, llama_args))  # type: ignore[arg-type]
+        self.command = tuple(build_llama_command(config, llama_args, env))  # type: ignore[arg-type]
         self.is_running = False
         self.stops = 0
         self.model_name = getattr(config, "model_name", "")

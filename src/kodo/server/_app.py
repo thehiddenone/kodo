@@ -504,6 +504,7 @@ def _knob_defs_payload(registry: dict[str, LocalLLMEntry]) -> dict[str, object]:
                         "name": option.name,
                         "description": option.description,
                         "llama_args": option.llama_args,
+                        "env": option.env,
                     }
                     for option in knob.options
                 ],

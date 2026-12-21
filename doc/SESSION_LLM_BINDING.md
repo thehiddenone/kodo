@@ -123,7 +123,9 @@ compaction, resume) finishes, and the engine releases it when it stops.
 
 Under the lease, `ensure_llama_running(entry, kodo_dir, choice)` compares the
 running server's command line with the planned one (`build_llama_command`, the
-same function `LlamaServer.start` uses) and restarts on any difference. The
+same function `LlamaServer.start` uses) and restarts on any difference. A
+launch with environment variables from a knob option (doc/DS4_BACKEND.md D44)
+has them first in that list, as `NAME=VALUE`, so they are compared too. The
 command line is written into `llama-server.json`, so an adopted server is
 compared too; a runtime file from before this change has none, which counts
 as a difference (one restart).

@@ -2964,6 +2964,7 @@ class KnobOption:
     name: str                                                 # display name
     description: str = ""                                     # what picking this state does
     llama_args: dict[str, str] = field(default_factory=dict)  # what it contributes
+    env: dict[str, str] = field(default_factory=dict)         # env vars for the server process
 
 @dataclass(frozen=True)
 class LlamaKnob:
@@ -2989,6 +2990,15 @@ because a collision cannot exist. The comparison is over each knob's
 *reachable* flags (`knob_owned_flags`, the union across all of its options),
 not the flags its current selection happens to set: a collision only some
 option pairs would produce is still a collision.
+
+An option may also set **environment variables** for the launched server
+(`KnobOption.env`), for an engine setting with no CLI flag; the one shipped
+case is DwarfStar's Qwen3.8 YaRN factor (doc/DS4_BACKEND.md D44). The same
+invariant covers them (`knob_owned_env`), and names must be
+`[A-Z_][A-Z0-9_]*`. `resolve_effective_llama_env` gives the Default
+profile's env (a user-defined profile sets none), `LlamaLaunch.env` carries
+it, and `build_llama_command` puts it first as `NAME=VALUE` elements, so it
+is part of the command a running server is compared by.
 
 The shared knobs — offered by every launchable entry, `_knobs_shared.py`:
 

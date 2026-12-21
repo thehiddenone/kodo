@@ -136,12 +136,16 @@ trunk experts, not the MTP layer's 512); in Q4 they are cached with the rest.
 ## Context
 
 `context_window` is the native 262144. The knob is `ds4-context-qwen38`
-(D24): 32K, 64K, **128K** (default) and Native (256K). Longer contexts need
-DwarfStar's `DS4_QWEN4_YARN_FACTOR` environment variable, which a knob can't
-set, so none is offered. DwarfStar reserves the context up front, and at its
-default 8192-token prefill chunk the buffers dominate: the graph reserve is
-9.22 GiB at 32K, 13.85 GiB at 128K and 20.01 GiB at 256K (measured plans
-below). On 128 GB every option still leaves every expert cached, so the
+(D24, D44): 32K, 64K, **128K** (default), Native (256K), and 512K and 1M
+(YaRN-extended). The last two also set DwarfStar's `DS4_QWEN4_YARN_FACTOR`
+environment variable to 2 and 4, the model card's recipe; DwarfStar has no
+flag for it. That YaRN applies to the whole session and costs some quality
+even on short prompts, so the default stays below the native length.
+DwarfStar reserves the context up front, and at its default 8192-token
+prefill chunk the buffers dominate: the graph reserve is 9.22 GiB at 32K,
+13.85 GiB at 128K, 20.01 GiB at 256K, 32.35 GiB at 512K and 57.01 GiB at 1M
+(measured plans below). On 128 GB every option up to 512K leaves every expert
+cached, and so does Q2 at 1M; Q4 at 1M caches 62% of its experts. The
 default is the long-session 128K, as for DeepSeek. kodo has no prefill-chunk
 knob; DwarfStar's own 64 GB starting point is `--ctx 8192 --prefill-chunk
 1024`, which kodo can't express (see Not verified).
@@ -209,6 +213,15 @@ plans only, no speed and no quality**.
 | Q4 | 64K | 2.08 | 8.68 | 6.32 | 63.40 | 2.59 | 83.08 |
 | Q4 | **128K (default)** | 4.17 | 9.68 | 6.32 | 63.40 | 2.59 | 86.16 |
 | Q4 | 256K | 8.33 | 11.68 | 6.32 | 63.40 | 2.59 | 92.33 |
+| Q2 | 512K (YaRN ×2) | 16.66 | 15.68 | 6.32 | 34.10 | 1.42 | 74.19 |
+| Q2 | 1M (YaRN ×4) | 33.33 | 23.68 | 6.32 | 34.10 | 1.42 | 98.86 |
+| Q4 | 512K (YaRN ×2) | 16.66 | 15.68 | 6.32 | 63.40 | 2.59 | 104.66 |
+| Q4 | 1M (YaRN ×4) | 33.33 | 23.68 | 6.32 | 39.60 (15,668 of 25,088 experts) | 2.59 | 105.52 |
+
+The 512K and 1M rows were measured 2026-12-21 with `DS4_QWEN4_YARN_FACTOR`
+set to 2 and 4, as kodo launches them; DwarfStar printed its YaRN line
+("factor 4 over 262144 native tokens (pairs 14..22 blended, mscale
+1.1386)").
 
 KV is raw 3.25 + compressed 0.91 GiB at 128K. The expert cache is every
 expert in all four contexts: 48 × 512 = 24,576 for Q2 (the MTP layer's
@@ -234,3 +247,5 @@ estimator reserves the MTP state whenever the model has a predictor. The
   card's claim).
 - A prefill-chunk knob, which DwarfStar's guide uses on 64 GB and smaller
   Macs, doesn't exist in kodo.
+- 512K and 1M on real weights: recall past 256K with YaRN, and how long such
+  a prefill takes.

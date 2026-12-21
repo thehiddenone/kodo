@@ -130,23 +130,31 @@ DS4_CONTEXT_KNOB = LlamaKnob(
     default_option="128k",
 )
 
-#: Qwen3.8-Flash-Next's context knob. Its native length is 262,144 tokens;
-#: DwarfStar runs longer contexts only with the ``DS4_QWEN4_YARN_FACTOR``
-#: environment variable, which a knob can't set, so 256K is the top option.
-#: The costs are DwarfStar's own startup plans on a 128GB Mac (2026-12-20,
-#: sparse stand-in files, catalog/Qwen38-Flash-Next-DwarfStar/README.md): the
-#: graph reserve (KV cache plus buffers at DwarfStar's default 8192-token
-#: prefill chunk) is 9.2GB at 32K, 10.8GB at 64K, 13.9GB at 128K and 20.0GB at
-#: 256K, and the expert cache held every expert at all four.
+#: Qwen3.8-Flash-Next's context knob. Its native length is 262,144 tokens.
+#: DwarfStar runs longer contexts only with static YaRN, which it reads from
+#: the ``DS4_QWEN4_YARN_FACTOR`` environment variable (no flag), so the 512K
+#: and 1M options set it through their ``env``: factor 2 and 4, the model
+#: card's recipe, as the llama.cpp family's ``context-qwen4exp`` does with
+#: ``--rope-scale``. Without the variable DwarfStar would allocate a longer
+#: context but only warn that prompts past 256K need it.
+#: The costs are DwarfStar's own startup plans on a 128GB Mac (2026-12-20 and
+#: 2026-12-21, sparse stand-in files,
+#: catalog/Qwen38-Flash-Next-DwarfStar/README.md): the graph reserve (KV cache
+#: plus buffers at DwarfStar's default 8192-token prefill chunk) is 9.2GB at
+#: 32K, 10.8GB at 64K, 13.9GB at 128K, 20.0GB at 256K, 32.4GB at 512K and
+#: 57.0GB at 1M. The expert cache held every expert at every size but one: Q4
+#: at 1M caches 15,668 of its 25,088 experts.
 DS4_CONTEXT_QWEN38_KNOB = LlamaKnob(
     id="ds4-context-qwen38",
     name="Context window",
     description=(
         "How many tokens DwarfStar allocates for the conversation. Qwen3.8-Flash-Next keeps "
         "a real KV cache in only 13 of its 49 layers, but DwarfStar reserves the whole "
-        "context and its buffers up front: about 9GB at 32K, 14GB at 128K and 20GB at 256K. "
-        "On a 128GB Mac every option still leaves room to cache every expert; on a smaller "
-        "Mac a smaller context leaves more memory for the expert cache."
+        "context and its buffers up front: about 9GB at 32K, 14GB at 128K, 20GB at 256K, "
+        "32GB at 512K and 57GB at 1M. Past its native 256K the model needs YaRN, which "
+        "costs some quality. On a 128GB Mac every option up to 512K still leaves room to "
+        "cache every expert; on a smaller Mac a smaller context leaves more memory for the "
+        "expert cache."
     ),
     kind=KnobKind.DROPDOWN,
     options=(
@@ -182,6 +190,31 @@ DS4_CONTEXT_QWEN38_KNOB = LlamaKnob(
                 "(8.3GB of it KV cache), 6GB more than 128K."
             ),
             llama_args={"--ctx": "262144"},
+        ),
+        KnobOption(
+            id="512k",
+            name="512K (YaRN-extended)",
+            description=(
+                "Stretches the 256K training context to 512K tokens with YaRN (factor 2), the "
+                "model card's recipe. YaRN applies to the whole session and costs some quality "
+                "even on short prompts. About 32GB reserved (16.7GB of it KV cache); measured to "
+                "leave every expert cached on a 128GB Mac, for Q2 and Q4."
+            ),
+            llama_args={"--ctx": "524288"},
+            env={"DS4_QWEN4_YARN_FACTOR": "2"},
+        ),
+        KnobOption(
+            id="1m",
+            name="1M (YaRN-extended)",
+            description=(
+                "Stretches the 256K training context to 1M tokens with YaRN (factor 4), the "
+                "model card's recipe. YaRN applies to the whole session and costs some quality "
+                "even on short prompts, more than at 512K. About 57GB reserved (33.3GB of it KV "
+                "cache). On a 128GB Mac Q2 still caches every expert, but Q4 caches only about "
+                "62% of them, so Q4 reads experts from the SSD."
+            ),
+            llama_args={"--ctx": "1048576"},
+            env={"DS4_QWEN4_YARN_FACTOR": "4"},
         ),
     ),
     default_option="128k",

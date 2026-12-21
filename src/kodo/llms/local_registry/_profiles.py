@@ -43,7 +43,7 @@ from ._io import (
     _write_knob_selections,
     _write_profiles,
 )
-from ._knobs import KnobKind, knob_selection_args, resolve_knob_selections
+from ._knobs import KnobKind, knob_selection_args, knob_selection_env, resolve_knob_selections
 from ._knobs_mtp import MTP_BUILTIN_OPTION_ID, MTP_SPEC_DECODE_KNOB, is_mtp_head_knob
 from ._mtp_sidecars import MtpSidecar
 from ._reserved import strip_reserved_llama_args
@@ -71,6 +71,7 @@ __all__ = [
     "resolve_context_window",
     "resolve_default_profile_args",
     "resolve_effective_llama_config",
+    "resolve_effective_llama_env",
     "resolve_profile_id",
     "set_active_profile",
     "set_knobs",
@@ -597,6 +598,34 @@ def resolve_effective_llama_config(
             return args, resolve_context_window(entry, args)
     args = resolve_default_profile_args(kodo_dir, entry, choice)
     return args, resolve_context_window(entry, args)
+
+
+def resolve_effective_llama_env(
+    kodo_dir: Path, entry: LocalLLMEntry, choice: LaunchChoice | None = None
+) -> dict[str, str]:
+    """The environment variables *entry*'s launched server gets from its knobs.
+
+    The companion of :func:`resolve_effective_llama_config`: the Default
+    profile's selected knob options' :attr:`~._knobs.KnobOption.env`. A
+    user-defined profile is launch args only, so it sets none, and neither
+    does a ``custom_server_url`` entry, which kodo never launches.
+
+    Args:
+        kodo_dir: User-level ``~/.kodo`` directory.
+        entry: The entry about to be launched.
+        choice: The profile and knobs to resolve with; ``None`` (default)
+            uses the registry's stored choice.
+
+    Returns:
+        dict[str, str]: ``{NAME: value}``, added to kodo's own environment for
+        the server process; usually empty.
+    """
+    if entry.kind == "custom_server_url" or resolve_profile_id(kodo_dir, entry, choice):
+        return {}
+    stored = (
+        dict(choice.knobs) if choice is not None else _stored_selections(_load_raw(kodo_dir), entry)
+    )
+    return knob_selection_env(entry.knobs, stored, entry.knob_defaults)
 
 
 def _with_default_parallel(entry: LocalLLMEntry, args: dict[str, str]) -> dict[str, str]:

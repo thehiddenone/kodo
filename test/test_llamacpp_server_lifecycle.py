@@ -66,7 +66,7 @@ class _Procs:
         self.alive.discard(pid)
 
     async def create_subprocess_exec(
-        self, *argv: str, stdout: BinaryIO, stderr: int
+        self, *argv: str, stdout: BinaryIO, stderr: int, env: dict[str, str] | None = None
     ) -> SimpleNamespace:
         self.argv = list(argv)
         stdout.write(self.output)

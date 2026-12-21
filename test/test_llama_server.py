@@ -118,3 +118,37 @@ async def test_start_crash_message_omits_output_section_when_nothing_written(
         await server.start()
 
     assert "Output from llama-server" not in str(exc_info.value)
+
+
+async def test_start_launches_the_server_with_its_knob_env(tmp_path: Path) -> None:
+    """An option's environment variable reaches the child process, beside kodo's own."""
+    executable = _make_fake_executable(
+        tmp_path,
+        "import os, sys\n"
+        "print('stretch=' + os.environ.get('TEST_STRETCH', '<unset>'), file=sys.stderr)\n"
+        "print('path=' + ('set' if os.environ.get('PATH') else 'unset'), file=sys.stderr)\n"
+        "sys.exit(1)\n",
+    )
+    server = LlamaServer(_config(tmp_path, executable), {}, env={"TEST_STRETCH": "4"})
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await server.start()
+
+    message = str(exc_info.value)
+    assert "stretch=4" in message
+    assert "path=set" in message
+
+
+async def test_start_without_env_leaves_the_childs_environment_alone(tmp_path: Path) -> None:
+    executable = _make_fake_executable(
+        tmp_path,
+        "import os, sys\n"
+        "print('stretch=' + os.environ.get('TEST_STRETCH', '<unset>'), file=sys.stderr)\n"
+        "sys.exit(1)\n",
+    )
+    server = LlamaServer(_config(tmp_path, executable), {})
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await server.start()
+
+    assert "stretch=<unset>" in str(exc_info.value)
