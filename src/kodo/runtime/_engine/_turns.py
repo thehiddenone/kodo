@@ -287,8 +287,8 @@ class TurnLoopMixin:
         """Tell the user why a top-level turn ended early, if it did.
 
         Called once the agent loop has returned. When an engine-side operation
-        set :attr:`_turn_halt_notice` mid-turn (today only ``_attach_folder``,
-        on a window that never came back), every loop's ``stop_after_tools``
+        set :attr:`_turn_halt_notice` mid-turn (no operation does today; the
+        scaffold's wait for a lost window was the last), every loop's ``stop_after_tools``
         has already ended the turn after that tool round, with the agent's
         history well-formed — the tool returned a real result. What is left is
         the human: emit the notice as a persisted error card, so it is waiting

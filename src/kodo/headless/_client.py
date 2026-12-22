@@ -51,7 +51,6 @@ from kodo.transport import (
     SREQ_PROMPT_PERMISSION,
     SREQ_PROMPT_QUESTION,
     SREQ_PROMPT_STUCK_ALERT,
-    SREQ_WORKSPACE_CONFIRM_FOLDER,
 )
 
 from ._events import EventSink
@@ -89,7 +88,6 @@ HEADLESS_ANSWERED_REQUESTS = frozenset(
         SREQ_PROMPT_STUCK_ALERT,
         SREQ_PROMPT_EDIT_REVIEW,
         SREQ_PROMPT_CHOOSE_PROJECT_FOLDER,
-        SREQ_WORKSPACE_CONFIRM_FOLDER,
         SREQ_API_KEY_REQUEST,
         SREQ_HF_TOKEN_REQUEST,
     }
@@ -141,7 +139,6 @@ class HeadlessClient:
 
     __url: str
     __sink: EventSink
-    __root: Path
     __stream_deltas: bool
     __window_id: str
     __http: aiohttp.ClientSession | None
@@ -171,22 +168,17 @@ class HeadlessClient:
     __last_text_seq: int
     __autonomous_dropped: bool
 
-    def __init__(
-        self, url: str, sink: EventSink, sandbox_root: Path, *, stream_deltas: bool = False
-    ) -> None:
+    def __init__(self, url: str, sink: EventSink, *, stream_deltas: bool = False) -> None:
         """Bind the connection target and the output.
 
         Args:
             url (str): The server's ``ws://…/ws`` endpoint.
             sink (EventSink): Where events are written.
-            sandbox_root (Path): The single workspace root (answers folder
-                requests; never changed by this client).
             stream_deltas (bool): Emit every thinking/text chunk as it
                 arrives instead of one event per completed stream.
         """
         self.__url = url
         self.__sink = sink
-        self.__root = sandbox_root
         self.__stream_deltas = stream_deltas
         self.__window_id = f"kodo-headless-{uuid.uuid4().hex[:8]}"
         self.__http = None
@@ -708,11 +700,6 @@ class HeadlessClient:
             return {"type": "prompt.edit_review.response", "action": "approve", "feedback": []}
         if request_type == SREQ_PROMPT_CHOOSE_PROJECT_FOLDER:
             return {"error": "cancelled"}
-        if request_type == SREQ_WORKSPACE_CONFIRM_FOLDER:
-            return {
-                "attached": False,
-                "error": f"The workspace of this headless run is fixed to {self.__root}.",
-            }
         if request_type == SREQ_API_KEY_REQUEST:
             key = resolve_vendor_api_key(str(payload.get("vendor", "")).lower(), os.environ)
             return {"api_key": key} if key else {"error": "cancelled"}

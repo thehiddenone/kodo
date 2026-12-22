@@ -241,6 +241,8 @@ class TransientStore:
     __workspace_folders: dict[str, str]
     __workspace_code_file: str | None
     __workspace_locked_paths: frozenset[str]
+    __working_dir: str
+    __working_dir_name: str
     __cumulative_input_tokens: int
     __cumulative_input_tokens_uncached: int
     __cumulative_output_tokens: int
@@ -279,6 +281,8 @@ class TransientStore:
         self.__workspace_folders = {}
         self.__workspace_code_file = None
         self.__workspace_locked_paths = frozenset()
+        self.__working_dir = ""
+        self.__working_dir_name = ""
         self.__cumulative_input_tokens = 0
         self.__cumulative_input_tokens_uncached = 0
         self.__cumulative_output_tokens = 0
@@ -539,6 +543,34 @@ class TransientStore:
         the moment a root's mirror actually commits something.
         """
         return self.__workspace_locked_paths
+
+    @property
+    def working_dir(self) -> str:
+        """Absolute path of the directory this session last scaffolded
+        (``scaffold_new_project`` or the ``project.create`` message), or
+        ``""`` if it never did. The session's working directory, shown in
+        kodo-vsix's session header — see
+        :meth:`~kodo.runtime._engine._core.EngineCore._working_dir` for the
+        fallback used while this is empty. Set via :meth:`set_working_dir`.
+        """
+        return self.__working_dir
+
+    @property
+    def working_dir_name(self) -> str:
+        """The root label :attr:`working_dir` is bound under (``""`` with it)."""
+        return self.__working_dir_name
+
+    def set_working_dir(self, path: str, name: str) -> None:
+        """Remember the session's working directory and flush to disk.
+
+        Args:
+            path: Absolute path of the directory just scaffolded.
+            name: The root label it is bound under.
+        """
+        self.__working_dir = path
+        self.__working_dir_name = name
+        if self.__paths is not None:
+            self.__flush(self.__paths)
 
     def is_compatible_with(self, physical_root: str | None, folders: dict[str, str]) -> bool:
         """Whether a candidate workspace shape can host this session's bound
@@ -1410,6 +1442,8 @@ class TransientStore:
                 if isinstance(raw_locked, list)
                 else frozenset()
             )
+            self.__working_dir = str(data.get("working_dir") or "")
+            self.__working_dir_name = str(data.get("working_dir_name") or "")
             self.__cumulative_input_tokens = int(data.get("cumulative_input_tokens") or 0)
             self.__cumulative_input_tokens_uncached = int(
                 data.get("cumulative_input_tokens_uncached") or 0
@@ -1487,6 +1521,8 @@ class TransientStore:
             "workspace_folders": self.__workspace_folders,
             "workspace_code_file": self.__workspace_code_file,
             "workspace_locked_paths": sorted(self.__workspace_locked_paths),
+            "working_dir": self.__working_dir,
+            "working_dir_name": self.__working_dir_name,
             "cumulative_input_tokens": self.__cumulative_input_tokens,
             "cumulative_input_tokens_uncached": self.__cumulative_input_tokens_uncached,
             "cumulative_output_tokens": self.__cumulative_output_tokens,

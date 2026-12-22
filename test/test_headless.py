@@ -249,7 +249,7 @@ async def test_client_walks_a_turn_and_reports_everything(
 
     fake_server, url = await fake(on_prompt)
     buffer = io.StringIO()
-    client = HeadlessClient(url, EventSink("jsonl", buffer), tmp_path)
+    client = HeadlessClient(url, EventSink("jsonl", buffer))
     monkeypatch.setenv("FAKEVENDOR_API_KEY", "k-123")
     try:
         await client.connect()
@@ -309,7 +309,6 @@ async def test_client_walks_a_turn_and_reports_everything(
     assert answers["prompt.edit_review"]["action"] == "approve"
     assert answers["prompt.question"]["answers"][0]["selected"] == ["A"]  # type: ignore[index]
     assert answers["api_key.request"] == {"api_key": "k-123"}
-    assert answers["workspace.confirm_folder"]["attached"] is False
     setup = [r["type"] for r in fake_server.received]
     assert setup[:2] == ["hello", "prompt.submit"]
 
@@ -321,7 +320,7 @@ async def test_wait_turn_end_times_out_and_stop_reaches_the_server(
         await _event(ws, type="state", phase="running")  # never rests
 
     fake_server, url = await fake(on_prompt)
-    client = HeadlessClient(url, EventSink("jsonl", io.StringIO()), tmp_path)
+    client = HeadlessClient(url, EventSink("jsonl", io.StringIO()))
     await client.connect()
     await client.hello()
     client.begin_turn()
@@ -342,7 +341,7 @@ async def test_error_after_the_last_response_is_the_turn_error(
         await _event(ws, type="state", phase="awaiting_user")
 
     _, url = await fake(on_prompt)
-    client = HeadlessClient(url, EventSink("text", io.StringIO()), tmp_path)
+    client = HeadlessClient(url, EventSink("text", io.StringIO()))
     await client.connect()
     await client.hello()
     client.begin_turn()
@@ -416,7 +415,7 @@ async def test_one_stream_id_per_turn_is_cut_into_thinking_and_text_segments(
 
     _, url = await fake(on_prompt)
     buffer = io.StringIO()
-    client = HeadlessClient(url, EventSink("jsonl", buffer), tmp_path)
+    client = HeadlessClient(url, EventSink("jsonl", buffer))
     await client.connect()
     await client.hello()
     client.begin_turn()

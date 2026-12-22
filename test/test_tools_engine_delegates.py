@@ -354,17 +354,10 @@ async def test_scaffold_new_project_engine_error_result_is_forwarded(tmp_path: P
     assert result == {"error": "user cancelled"}
 
 
-async def test_scaffold_new_project_reports_unconfirmed_attach_as_warning(
-    tmp_path: Path,
-) -> None:
+async def test_scaffold_new_project_forwards_open_in_editor(tmp_path: Path) -> None:
     services = _Services(
         tmp_path,
-        project_result={
-            "path": str(tmp_path),
-            "name": "proj",
-            "workspace_attached": False,
-            "warning": "VS Code did not confirm the folder in time.",
-        },
+        project_result={"path": str(tmp_path), "name": "proj", "open_in_editor": True},
     )
     d = _make_dispatcher(tmp_path, services)
     result = await _call(d, "scaffold_new_project", {"path": str(tmp_path)})
@@ -373,8 +366,7 @@ async def test_scaffold_new_project_reports_unconfirmed_attach_as_warning(
         "name": "proj",
         "scaffolded": True,
         "already_scaffolded": False,
-        "workspace_attached": False,
-        "warning": "VS Code did not confirm the folder in time.",
+        "open_in_editor": True,
     }
 
 

@@ -335,7 +335,7 @@ Protocols**, also defined in `_context.py`:
   `name`; `path` given → `init_project`. `create_project` slugifies the
   requested name, makes a fresh directory under the session workspace root
   (auto-suffixing on collision), scaffolds its `.kodo/`+mirror via
-  `RootMirrorManager.prepare`, and hands the directory to the VS Code window. `init_project` is the
+  `RootMirrorManager.prepare`, and binds it to the session. `init_project` is the
   "augment an existing directory" counterpart: *path* must already exist
   (`ProjectLayout.init_existing` raises `ProjectLayoutError` otherwise); if
   `.kodo/` is already there — already a Kodo project — it's a no-op success
@@ -346,33 +346,22 @@ Protocols**, also defined in `_context.py`:
   `create_project`; a non-empty directory keeps its content untouched. Either
   way (including the already-scaffolded no-op) `.kodo/`+mirror are scaffolded
   via the same `RootMirrorManager.prepare` (with its mandatory baseline
-  commit), and the window hand-off only happens when *path* isn't
-  already one of the session's registered workspace folders.
+  commit); an already-registered root keeps its label.
 
-  **The hand-off blocks.** All three are bound with `wait_for_attach=True`, so
-  the tool does not return until the client confirms the directory is really
-  one of its workspace folders — a `workspace.confirm_folder` request
-  (WS_PROTOCOL.md §6.11), not the fire-and-forget `EVT_WORKSPACE_ADD_FOLDER`
-  the `project.create` message still uses. This exists because
-  `updateWorkspaceFolders` *reloads the VS Code window* when it adds a window's
-  first folder or turns a single-folder window multi-root: without the wait the
-  agent went straight on to creating files and running commands through the
-  extension-host restart, against a workspace being rebuilt under it. The wait
-  costs nothing when no reload is needed, and spans the reload when one is
-  (the request is replayed to the reconnected window). It is skipped entirely —
-  reported as attached — when there is no live matching window or the folder is
-  already open, so a background agent never blocks. A confirmation that fails
-  or times out (`EngineCore.WORKSPACE_ATTACH_TIMEOUT_S`, 15s) yields
-  `workspace_attached: false` plus a `warning` in the tool result, never an
-  error: the project exists on disk and is bound to the session either way, and
-  an agent told "error" would scaffold a second one. A **timeout** (no window
-  answered at all) additionally **ends the turn** after that tool round: the
-  engine sets `_turn_halt_notice`: `_dispatch_tool_calls` stops dispatching
-  the rest of that batch (stand-in "was NOT run" results), every agent loop's
-  `stop_after_tools` reads it (so a sub-agent unwinds its caller too), a
-  cold-restart resume skips its LLM round, and `_report_turn_halt` emits
-  a persisted error card once the top-level turn is over. A client that
-  answered `attached: false` is a live window, so the agent carries on.
+  **Nothing is handed to the editor window** (since 2026-12-21; before that
+  the tool blocked on a `workspace.confirm_folder` round-trip, WS_PROTOCOL.md
+  §6.11, now retired). Adding a folder makes VS Code reload the window, and
+  that is now the user's call: all three finish in
+  `EngineCore._bind_scaffolded_dir`, which adds the directory to the live roots
+  and to `_unopened_folders` (merged back into every `workspace.folders` push
+  that lacks it, so the agent keeps it and the window's own folders), locks
+  it, writes it into the remembered folder map together with the live
+  physical root (so a scaffold into a folder-less window still has a usable,
+  connected root), and makes it the session's **working directory**
+  (`transient.json`'s `working_dir`, `state.working_dir`). kodo-vsix shows that
+  under the session name with a button that opens it in the workspace. The
+  result carries `open_in_editor` — whether the directory already is one of
+  the window's folders — so the agent can tell the user about the button.
 
   `path` must be **absolute**; a relative one is rejected by the tool, never
   resolved. (2026-10-11: GPT OSS 20B sent `Users/dev/...` without the leading

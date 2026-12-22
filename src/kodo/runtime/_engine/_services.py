@@ -96,25 +96,20 @@ class _EngineServices:
     ) -> dict[str, object]:
         """Delegate to the engine's ``_create_project``.
 
-        Bound by the engine with ``wait_for_attach=True``, so this does not
-        return until the client confirms the new directory is open in its
-        workspace (or the confirmation times out) — the result carries
-        ``workspace_attached`` and, when that is False, a ``warning``.
+        Never touches the editor window: the new directory becomes the
+        session's working directory, which the user opens from the session
+        header. The result carries ``open_in_editor``.
         """
         return await self.__create_project(name, path, force)
 
     async def init_project(self, path: str) -> dict[str, object]:
-        """Delegate to the engine's ``_init_project``.
-
-        Same ``wait_for_attach=True`` binding as :meth:`create_project`.
-        """
+        """Delegate to the engine's ``_init_project`` (see :meth:`create_project`)."""
         return await self.__init_project(path)
 
     async def bootstrap_project(self, name: str = "") -> dict[str, object]:
         """Delegate to the engine's ``_bootstrap_project``.
 
-        It reaches :meth:`create_project`'s primitive by its own route, and
-        passes ``wait_for_attach=True`` there too.
+        It reaches :meth:`create_project`'s primitive by its own route.
         """
         return await self.__bootstrap_project(name)
 

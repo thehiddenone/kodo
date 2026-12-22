@@ -236,12 +236,16 @@ async def test_project_create_requires_a_path_or_name(ws: aiohttp.ClientWebSocke
 async def test_project_create_replies_done_with_the_engine_result(
     ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    calls: list[tuple[str, str | None, bool]] = []
+    calls: list[tuple[str, str | None, bool, str | None]] = []
 
     async def _create(
-        self: WorkflowEngine, name: str = "", path: str | None = None, force: bool = False
+        self: WorkflowEngine,
+        name: str = "",
+        path: str | None = None,
+        force: bool = False,
+        parent: str | None = None,
     ) -> dict[str, object]:
-        calls.append((name, path, force))
+        calls.append((name, path, force, parent))
         return {"path": path or name, "name": name}
 
     monkeypatch.setattr(WorkflowEngine, "handle_project_create", _create)
@@ -251,14 +255,22 @@ async def test_project_create_replies_done_with_the_engine_result(
         ws, "project.create", session_id=sid, path=target, name="Proj", force=True
     )
     assert reply == {"type": "project.create.done", "path": target, "name": "Proj"}
-    assert calls == [("Proj", target, True)]
+    assert calls == [("Proj", target, True, None)]
+
+    parent = str(tmp_path / "home")
+    await _request(ws, "project.create", session_id=sid, name="Proj", parent=parent)
+    assert calls[-1] == ("Proj", None, False, parent)
 
 
 async def test_project_create_layout_error_is_reported(
     ws: aiohttp.ClientWebSocketResponse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def _create(
-        self: WorkflowEngine, name: str = "", path: str | None = None, force: bool = False
+        self: WorkflowEngine,
+        name: str = "",
+        path: str | None = None,
+        force: bool = False,
+        parent: str | None = None,
     ) -> dict[str, object]:
         raise ProjectLayoutError("kodo.md already exists")
 

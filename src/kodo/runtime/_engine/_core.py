@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -57,6 +56,7 @@ from kodo.llms import LLMGateway, Message
 from kodo.llms.model_import import LocalCatalogService
 from kodo.project import (
     ProjectLayout,
+    ProjectLayoutError,
     SessionWorkspace,
     WorkspaceLayout,
     kodo_user_dir,
@@ -73,7 +73,6 @@ from kodo.tools import LogicalPathResolver, PathResolver, RootPath, root_for
 from kodo.transport import (
     EVT_AUTONOMOUS_CHANGED,
     EVT_SESSION_NAME,
-    EVT_WORKSPACE_ADD_FOLDER,
 )
 from kodo.workproducts import WorkProduct
 
@@ -201,18 +200,7 @@ class WorkflowEngine(
     _tool_call_cycle_streak: bool
     _repeat_streak: bool
     _turn_halt_notice: str | None
-
-    #: Seconds ``scaffold_new_project`` waits for the client to confirm the new
-    #: directory is really open in its workspace (see :meth:`_attach_folder`).
-    #: Sized for the slow case this exists for — a VS Code extension-host
-    #: restart plus tab reconcile plus WebSocket reconnect, measured at ~1.6 s
-    #: on 2026-10-11 — not for the common one, which answers in milliseconds.
-    #: Was 60 s until then; cut to 15 s because a window that never comes back
-    #: costs the turn this much and then *ends* it (see
-    #: :attr:`_turn_halt_notice`), and a minute of apparent freeze before that
-    #: is far too long. kodo-vsix's ``FOLDER_CHANGE_TIMEOUT_MS`` must stay at
-    #: least 5 s below this.
-    WORKSPACE_ATTACH_TIMEOUT_S: float = 15.0
+    _unopened_folders: dict[str, Path]
 
     def __init__(
         self,
@@ -317,13 +305,23 @@ class WorkflowEngine(
         # environmental failure goes idle for the human instead of looping.
         self._subsession_crash_recovered = False
         # Set mid-turn by an engine-side operation that has decided the turn
-        # must end after the current tool round — today only `_attach_folder`,
-        # when the window it was waiting on never came back. Read by every
+        # must end after the current tool round. No engine operation sets it
+        # today (its one caller, the scaffold's wait for a window that never
+        # came back, went with automatic workspace attaching). Read by every
         # agent loop's ``stop_after_tools`` (top-level, sub-agent and resume),
         # so a sub-agent that trips it unwinds its caller too; consumed — the
         # user-facing notice emitted and the flag cleared — by
         # ``TurnLoopMixin._report_turn_halt`` once the top-level turn is over.
         self._turn_halt_notice = None
+        # Directories this session scaffolded that the editor window has not
+        # opened (label → path). Scaffolding never adds a folder to the
+        # window — the user does that from the session header — so until they
+        # do, every `workspace.folders` push would otherwise drop the new
+        # project from the live roots. `handle_workspace_folders` merges these
+        # back in and forgets each one the moment a push includes it. In
+        # memory only: after a server restart the project is still a locked
+        # root, reached through the disconnected fallback (_bound_root_paths).
+        self._unopened_folders = {}
         # The security layer judging every tool call (doc/SECURITY.md) —
         # deterministic heuristic rules, no LLM involved.
         self._security = (
@@ -364,13 +362,8 @@ class WorkflowEngine(
             run_web_search_agent=self._run_web_search_agent,
             rollback=self._run_rollback,
             disable_autonomous=self._disable_autonomous,
-            # Bound with wait_for_attach=True: everything reached through
-            # _EngineServices is the `scaffold_new_project` tool, which must not
-            # return while VS Code is reloading the window around the new folder
-            # (see _attach_folder). `handle_project_create` calls
-            # `_create_project` directly and so keeps the fire-and-forget push.
-            create_project=functools.partial(self._create_project, wait_for_attach=True),
-            init_project=functools.partial(self._init_project, wait_for_attach=True),
+            create_project=self._create_project,
+            init_project=self._init_project,
             bootstrap_project=self._bootstrap_project,
             notify_tool_call_in_progress=self._emitters.notify_tool_call_in_progress,
             emit_plan_state=self._emitters.emit_plan_state,
@@ -548,7 +541,7 @@ class WorkflowEngine(
         # post-hello.ack push arrives and `handle_workspace_folders`
         # recomputes + emits the corrected `state`. Always accurate for an
         # unlocked session (vacuously connected).
-        self._session.workspace_connected = self._is_workspace_connected()
+        self._refresh_workspace_state()
         self._refresh_llm_state()
 
         self._worker = asyncio.create_task(self._run_worker(), name="kodo-worker")
@@ -580,9 +573,15 @@ class WorkflowEngine(
         just pushed, since it drives what the running session can actually
         operate on right now.
 
-        Also recomputes :meth:`_is_workspace_connected` and pushes it as the
-        ``state`` event's ``workspace_connected`` field — every push is a
-        potential connect/disconnect transition (doc/SESSIONS.md).
+        Also recomputes :meth:`_is_workspace_connected` and the working
+        directory (:meth:`_working_dir`) and pushes them as the ``state``
+        event's ``workspace_connected``/``working_dir`` fields — every push is
+        a potential connect/disconnect transition (doc/SESSIONS.md).
+
+        Directories this session scaffolded that the window has not opened yet
+        (:attr:`_unopened_folders`) are merged back into the live map, so a
+        push from a window without them never drops them from the agent's
+        roots; one the push does include is forgotten from that set.
 
         Args:
             physical_root (str): The physical workspace root (informational —
@@ -595,7 +594,9 @@ class WorkflowEngine(
         """
         if physical_root:
             self._session_workspace.set_physical_root(Path(physical_root))
-        self._session_workspace.set_folders({k: Path(v) for k, v in folders.items()})
+        live = {k: Path(v) for k, v in folders.items()}
+        self._merge_unopened_folders(live)
+        self._session_workspace.set_folders(live)
         self._session_workspace.set_code_workspace_file(
             Path(code_workspace_file) if code_workspace_file else None
         )
@@ -612,8 +613,57 @@ class WorkflowEngine(
             physical_root,
             sorted(folders),
         )
-        self._session.workspace_connected = self._is_workspace_connected()
+        self._refresh_workspace_state()
         await self._emitters.emit_state()
+
+    def _merge_unopened_folders(self, live: dict[str, Path]) -> None:
+        """Merge :attr:`_unopened_folders` into a pushed folder map, in place.
+
+        A scaffolded directory the push already includes has been opened in
+        the window: it is forgotten from :attr:`_unopened_folders` and left
+        under the window's own label. Any other is added under its scaffold
+        label, disambiguated like :func:`_reconcile_workspace_folders` if the
+        window now uses that label for a different directory.
+
+        Args:
+            live: Label → path map just pushed by the window.
+        """
+        opened = {path.resolve() for path in live.values()}
+        for label, path in list(self._unopened_folders.items()):
+            if path.resolve() in opened:
+                del self._unopened_folders[label]
+                continue
+            key = label
+            suffix = 1
+            while key in live:
+                suffix += 1
+                key = f"{label} ({suffix})"
+            live[key] = path
+
+    def _working_dir(self) -> tuple[str, str]:
+        """The session's working directory as ``(label, path)``.
+
+        The directory most recently set up by ``scaffold_new_project`` or the
+        ``project.create`` message (persisted:
+        :attr:`~kodo.state.TransientStore.working_dir`); before any scaffold,
+        the first root (:meth:`_root_paths`); ``("", "")`` when there is
+        neither. Shown in the client's session header, with a button to add
+        it to the editor window when it is not one of its folders.
+        """
+        path = self._transient.working_dir
+        if path:
+            return self._transient.working_dir_name, path
+        roots = self._root_paths()
+        if roots:
+            return roots[0].name, roots[0].path
+        return "", ""
+
+    def _refresh_workspace_state(self) -> None:
+        """Recompute the ``state`` event's workspace fields (not emitted here)."""
+        self._session.workspace_connected = self._is_workspace_connected()
+        name, path = self._working_dir()
+        self._session.working_dir = path
+        self._session.working_dir_name = name
 
     async def _resume_pending_prompt(self, pending: dict[str, object]) -> None:
         """Re-surface a ``prompt.approval`` lost to a server restart.
@@ -1521,19 +1571,42 @@ class WorkflowEngine(
         await self._sink.send(Envelope.make_event(EVT_AUTONOMOUS_CHANGED, {"autonomous": False}))
 
     async def handle_project_create(
-        self, name: str = "", path: str | None = None, force: bool = False
+        self,
+        name: str = "",
+        path: str | None = None,
+        force: bool = False,
+        parent: str | None = None,
     ) -> dict[str, object]:
         """Direct (non-tool) entry point backing the ``project.create`` message.
 
-        Used by the VS Code "Create Project" command, which already has a
-        concrete folder from its own picker dialog and so always supplies
-        *path*; shares :meth:`_create_project` with the LLM-facing
-        ``scaffold_new_project`` tool's no-``path`` (creation) branch. May
-        raise :class:`ProjectLayoutError` if
-        *path*'s ``kodo.md`` already exists and *force* is not set — the
-        caller should ask the user to confirm overwrite and retry with
-        ``force=True``.
+        Used by the VS Code "Create Project" command; shares
+        :meth:`_create_project` with the LLM-facing ``scaffold_new_project``
+        tool's no-``path`` (creation) branch. In a window with a workspace the
+        command sends only *name* (a sibling of the open folders, under the
+        physical root). In a window with none it sends *parent* too — the
+        folder the user picked to hold the project — which becomes the
+        session's physical root first, exactly as the tool's interactive
+        bootstrap does with the folder its dialog returns
+        (:meth:`_bootstrap_project_interactive`). Neither touches the editor
+        window: the user opens the project from the session header. May raise
+        :class:`ProjectLayoutError` if *path*'s ``kodo.md`` already exists and
+        *force* is not set — the caller should ask the user to confirm
+        overwrite and retry with ``force=True``.
+
+        Raises:
+            ProjectLayoutError: *parent* is not absolute, or there is neither
+                *path*, *parent* nor a physical root to create the project
+                under; or *path*'s ``kodo.md`` exists and *force* is not set.
         """
+        if not path:
+            if parent:
+                if not Path(parent).is_absolute():
+                    raise ProjectLayoutError(f"'parent' must be an absolute path, got {parent!r}.")
+                self._session_workspace.set_physical_root(Path(parent))
+            elif self._session_workspace.physical_root is None:
+                raise ProjectLayoutError(
+                    "There is no folder to create the project in: open a workspace or pick one."
+                )
         return await self._create_project(name, path, force)
 
     async def _create_project(
@@ -1541,66 +1614,47 @@ class WorkflowEngine(
         name: str,
         path: str | None = None,
         force: bool = False,
-        *,
-        wait_for_attach: bool = False,
     ) -> dict[str, object]:
-        """Scaffold a new project directory and add it to the workspace.
+        """Scaffold a new project directory and bind it to the session.
 
         Backs the ``scaffold_new_project`` tool's no-``path`` (creation) branch
         and the ``project.create`` message (the VS Code "Create Project"
-        command, which always supplies
-        *path* from its own folder picker). When *path* is given it supersedes
-        *name*: the project is laid out in that exact directory instead of a
-        slug derived from *name*. Otherwise a slug-named directory is created
-        under the session workspace root (auto-suffixed on collision). Either
-        way, ``specs/``, ``src/``, ``test/`` and ``.kodo/``/``kodo.md`` are laid
-        out via :meth:`ProjectLayout.init`, the checkpoint mirror is initialised
-        (done by :meth:`RootMirrorManager.prepare`), and the new folder is
-        recorded in the session's logical-root map so ``get_root_paths`` sees
-        it immediately. The new directory is also locked
-        (:meth:`~kodo.state.TransientStore.lock_workspace_path`) unconditionally
-        and immediately — not gated on its first real mutating-tool commit,
-        unlike every other root — so a disconnected session's own
-        ``get_root_paths`` fallback (:meth:`_bound_root_paths`) sees it too.
-        The directory is then handed to the VS Code window by
-        :meth:`_attach_folder` — but only when this session was already
-        connected (:meth:`_is_workspace_connected`, snapshotted before any of
-        this method's mutations) before this call: pushing into a window that
-        doesn't match this session's workspace would silently corrupt an
-        unrelated window's folders, so a disconnected caller (e.g. a background
-        agent) still gets every on-disk side effect, just without that push
-        (doc/SESSIONS.md).
+        command). When *path* is given it supersedes *name*: the project is
+        laid out in that exact directory instead of a slug derived from
+        *name*. Otherwise a slug-named directory is created under the session
+        workspace root (auto-suffixed on collision). Either way, ``specs/``,
+        ``src/``, ``test/`` and ``.kodo/``/``kodo.md`` are laid out via
+        :meth:`ProjectLayout.init`, the checkpoint mirror is initialised (done
+        by :meth:`RootMirrorManager.prepare`), and the new folder is bound to
+        the session by :meth:`_bind_scaffolded_dir`: added to the live root map
+        so ``get_root_paths`` sees it immediately, locked, remembered, and made
+        the session's working directory.
+
+        The directory is **not** added to the editor window — no
+        ``updateWorkspaceFolders``, so no window reload. The client shows it
+        as the session's working directory, with a button the user clicks to
+        open it in the workspace.
 
         Args:
-            name: Human-readable project name. Used as the workspace-folder
-                label and, when *path* is omitted, as the basis for the
-                on-disk directory name. May be empty when *path* is given.
+            name: Human-readable project name. Used as the root label and,
+                when *path* is omitted, as the basis for the on-disk directory
+                name. May be empty when *path* is given.
             path: Absolute directory to lay the project out in, superseding
                 the slug-derived directory. The directory need not exist yet.
             force: When *path* is given and it already has a ``kodo.md``,
                 overwrite it instead of raising. Ignored when *path* is
                 omitted (a freshly reserved directory never has one).
-            wait_for_attach: Block until the client confirms the folder is
-                really open in its workspace, instead of pushing the
-                fire-and-forget event. True for every ``scaffold_new_project``
-                route (bound in ``_EngineServices``); False for
-                :meth:`handle_project_create` — see :meth:`_attach_folder`.
 
         Returns:
-            ``{"path": <absolute project dir>, "name": <workspace label>,
-            "workspace_attached": <bool>}``, plus a ``"warning"`` string
-            explaining the situation when ``workspace_attached`` is False.
+            ``{"path": <absolute project dir>, "name": <root label>,
+            "open_in_editor": <bool>}`` — ``open_in_editor`` says whether the
+            directory is already one of the editor window's workspace folders.
 
         Raises:
             ValueError: Neither *name* nor *path* was given.
             ProjectLayoutError: *path*'s ``kodo.md`` already exists and
                 *force* is not set.
         """
-        # Snapshot before any mutation below — `set_folders` a few lines down
-        # updates the *live* in-process folder map immediately, which would
-        # otherwise make a genuinely disconnected session spuriously read as
-        # connected (its own new, not-yet-locked folder trivially "present").
-        connected = self._is_workspace_connected()
         name = name.strip()
         if path:
             project_dir = Path(path)
@@ -1619,150 +1673,87 @@ class WorkflowEngine(
             project_dir = await asyncio.to_thread(self._reserve_project_dir, parent, slug)
             await asyncio.to_thread(ProjectLayout(project_dir).init)
 
-        # Make the new root addressable before scaffolding so _root_paths() (and
-        # thus the mirror's known-roots set) includes it.
         folders = self._session_workspace.folders
         label = name if name and name not in folders else project_dir.name
-        folders[label] = project_dir
-        self._session_workspace.set_folders(folders)
-
-        self._checkpoints.sync_roots()
-        await self._checkpoints.mirrors.prepare(project_dir)
-        self._transient.lock_workspace_path(str(project_dir.resolve()))
-
-        attached, warning = await self._attach_folder(
-            project_dir, label, connected=connected, wait=wait_for_attach
-        )
+        label, open_in_editor = await self._bind_scaffolded_dir(project_dir, label)
         _log.info(
-            "scaffold_new_project: created %s (label=%r, connected=%s, attached=%s)",
+            "scaffold_new_project: created %s (label=%r, open_in_editor=%s)",
             project_dir,
             label,
-            connected,
-            attached,
+            open_in_editor,
         )
-        result: dict[str, object] = {
-            "path": str(project_dir),
-            "name": label,
-            "workspace_attached": attached,
-        }
-        if warning:
-            result["warning"] = warning
-        return result
+        return {"path": str(project_dir), "name": label, "open_in_editor": open_in_editor}
 
-    async def _attach_folder(
-        self, project_dir: Path, label: str, *, connected: bool, wait: bool
-    ) -> tuple[bool, str | None]:
-        """Get a freshly scaffolded directory into the client's workspace.
+    async def _bind_scaffolded_dir(self, project_dir: Path, label: str) -> tuple[str, bool]:
+        """Bind a freshly scaffolded directory to this session.
 
         The single place both :meth:`_create_project` and :meth:`_init_project`
-        hand the new directory to the VS Code window, and the one that decides
-        *whether the caller waits for it to land there*.
+        finish: it makes the directory one of the session's roots without
+        touching the editor window.
 
-        Three outcomes, in the order they are checked:
-
-        * **Nothing to push.** Either this session has no live matching window
-          (*connected* is False — a background/disconnected agent, see
-          :meth:`_is_workspace_connected`) or the folder is already open. The
-          directory is still a registered, locked session root, so the agent
-          can read and write it either way; there is simply no window action to
-          wait on. Reported as attached.
-        * **Fire and forget** (*wait* is False). Pushes
-          ``EVT_WORKSPACE_ADD_FOLDER`` and returns immediately — the
-          ``project.create`` message's behavior, unchanged: a human clicked
-          "Create Project" and is watching the window do its thing.
-        * **Confirmed** (*wait* is True — the ``scaffold_new_project`` tool).
-          Fires ``workspace.confirm_folder`` (WS_PROTOCOL.md §6.11) and blocks
-          until the client answers that the folder is genuinely in
-          ``vscode.workspace.workspaceFolders``. This is the whole point of the
-          gate: ``updateWorkspaceFolders`` *reloads the window* when the new
-          folder is its first, or turns a single-folder window multi-root, and
-          an agent that keeps scaffolding through that gap is writing into a
-          workspace no one is showing it and racing the extension host's
-          restart. The wait costs nothing in the common case (an already
-          multi-root window answers at once) and spans the reload in the case
-          that needs it, because the request is replayed to the reconnected
-          window (:meth:`~kodo.transport.SessionChannel.replay_pending_requests`).
-
-        A failed confirmation is deliberately *not* an error: the project
-        exists on disk and is bound to this session regardless. The caller
-        surfaces it as ``workspace_attached=False`` plus a warning so the agent
-        knows the editor did not pick the directory up, rather than concluding
-        nothing was created and scaffolding a second one.
-
-        A *timed-out* confirmation additionally **stops the turn**. A window
-        that answered "no" is alive and showing this session, so the agent may
-        carry on. A window that never answered is not: it reloaded and never
-        re-joined (a reload under a different window id strands the session),
-        or it was closed. Letting the agent continue then means it works, and
-        parks any permission prompt it raises, where nobody can see it — which
-        reads to the user as a frozen session. So this sets
-        :attr:`_turn_halt_notice`; the tool still returns a well-formed result
-        (telling the agent the turn is ending), and the agent loop stops after
-        this tool round instead of calling the LLM again.
+        * **Live roots.** Unless the directory is already one of them, it is
+          added to the live folder map under *label* (before the mirror is
+          prepared, so the mirror's known-roots set includes it) and recorded
+          in :attr:`_unopened_folders`, so later ``workspace.folders`` pushes
+          from a window that does not show it keep it.
+        * **Lock.** Locked immediately and unconditionally
+          (:meth:`~kodo.state.TransientStore.lock_workspace_path`) — not gated
+          on its first real mutating-tool commit, unlike every other root.
+        * **Remembered shape.** The directory joins the remembered folder map,
+          and the live physical root is remembered too. No window push will
+          ever carry this directory until the user opens it, and the
+          disconnected fallback (:meth:`_bound_root_paths`) reads the
+          remembered map — without this a scaffold into a folder-less window
+          (whose remembered root is still empty) would read as locked,
+          disconnected and rootless at once.
+        * **Working directory.** Persisted
+          (:meth:`~kodo.state.TransientStore.set_working_dir`) and pushed with
+          the ``state`` event.
 
         Args:
             project_dir: The scaffolded directory.
-            label: Workspace-folder label to register it under.
-            connected: :meth:`_is_workspace_connected`, snapshotted by the
-                caller *before* it mutated the live folder map.
-            wait: Block on a client confirmation instead of fire-and-forget.
+            label: Root label to register it under when it is not yet a root.
 
         Returns:
-            ``(attached, warning)`` — *warning* is a user/agent-facing sentence
-            when *attached* is False, else ``None``.
+            ``(label, open_in_editor)`` — the label the directory is bound
+            under (an existing root keeps its own), and whether it is already
+            one of the editor window's own workspace folders (a live root not
+            merely held by :attr:`_unopened_folders`).
         """
-        if not connected:
-            return True, None
-        payload: dict[str, object] = {"path": str(project_dir), "name": label}
-        if not wait:
-            await self._sink.send(Envelope.make_event(EVT_WORKSPACE_ADD_FOLDER, payload))
-            return True, None
-        response = await self._gate.fire_confirm_workspace_folder(
-            str(project_dir), label, self.WORKSPACE_ATTACH_TIMEOUT_S
+        resolved = project_dir.resolve()
+        folders = self._session_workspace.folders
+        existing = next(
+            (name for name, path in folders.items() if path.resolve() == resolved), None
         )
-        if response.attached:
-            _log.info(
-                "Workspace folder attached: %s (label=%r, window_reloaded=%s)",
-                project_dir,
-                label,
-                response.reloaded,
-            )
-            return True, None
-        if response.timed_out:
-            _log.warning(
-                "Workspace folder NOT attached: %s (label=%r) — no window answered in "
-                "%.0fs; stopping the turn",
-                project_dir,
-                label,
-                self.WORKSPACE_ATTACH_TIMEOUT_S,
-            )
-            self._turn_halt_notice = (
-                f"The project at {project_dir} was set up, but the editor window did not "
-                f"come back after adding it to the workspace (no answer in "
-                f"{self.WORKSPACE_ATTACH_TIMEOUT_S:.0f} s), so the turn was stopped rather "
-                "than let the agent continue without a window. Reload the window if this "
-                "session is not showing, then send a message to continue."
-            )
-            return False, (
-                f"The project was set up on disk at {project_dir} and is bound to this "
-                "session, but the editor window did not come back after adding it to the "
-                "workspace, so the user cannot see this session right now. This turn is "
-                "being stopped; do not call any more tools. When the user writes again, "
-                "continue from here. Do NOT scaffold it again."
-            )
-        _log.warning(
-            "Workspace folder NOT attached: %s (label=%r, error=%r)",
-            project_dir,
-            label,
-            response.error,
+        open_in_editor = existing is not None and existing not in self._unopened_folders
+        if existing is None:
+            folders[label] = project_dir
+            self._session_workspace.set_folders(folders)
+            self._unopened_folders[label] = project_dir
+        else:
+            label = existing
+
+        self._checkpoints.sync_roots()
+        await self._checkpoints.mirrors.prepare(project_dir)
+        self._transient.lock_workspace_path(str(resolved))
+
+        remembered = dict(self._transient.workspace_folders)
+        if all(Path(path).resolve() != resolved for path in remembered.values()):
+            key = label
+            suffix = 1
+            while key in remembered:
+                suffix += 1
+                key = f"{label} ({suffix})"
+            remembered[key] = str(project_dir)
+        root = self._session_workspace.physical_root
+        self._transient.update(
+            workspace_physical_root=str(root) if root is not None else None,
+            workspace_folders=remembered,
         )
-        return False, (
-            f"The project was set up on disk at {project_dir} and is bound to this "
-            "session — you can read and write files in it normally — but the editor "
-            f"window did not add it to the open workspace ({response.error}). The "
-            "user may not see it in their file explorer until they add the folder "
-            "themselves. Do NOT scaffold it again."
-        )
+        self._transient.set_working_dir(str(project_dir), label)
+        self._refresh_workspace_state()
+        await self._emitters.emit_state()
+        return label, open_in_editor
 
     @staticmethod
     def _reserve_project_dir(parent: Path, slug: str) -> Path:
@@ -1771,7 +1762,7 @@ class WorkflowEngine(
         project_dir.mkdir(parents=True)
         return project_dir
 
-    async def _init_project(self, path: str, *, wait_for_attach: bool = False) -> dict[str, object]:
+    async def _init_project(self, path: str) -> dict[str, object]:
         """Augment an existing directory with Kodo's project layout and git mirror.
 
         Backs the ``scaffold_new_project`` tool's "existing directory" branch
@@ -1788,79 +1779,44 @@ class WorkflowEngine(
         (with its mandatory baseline commit, via
         ``RootMirrorManager.prepare``) are created. Either way — including
         the already-scaffolded no-op case, since both are idempotent — the
-        directory is locked immediately and unconditionally (see
-        :meth:`_create_project`'s matching note) and the workspace-folder
-        registration / ``RootMirrorManager.prepare`` calls still run so an
-        already-scaffolded directory that isn't yet part of the open
-        workspace still gets added to it. Unlike :meth:`_create_project`,
-        the workspace-folder registration and the :meth:`_attach_folder`
-        hand-off are skipped when *path* is already one of the session's
-        registered folders — the directory may already be open, so there is
-        nothing to add and nothing to wait for — and, per
-        :meth:`_create_project`'s connected/disconnected guard, also skipped
-        when this session isn't currently connected to a live matching
-        workspace.
+        directory is bound by :meth:`_bind_scaffolded_dir`, exactly as a
+        created one is, and becomes the session's working directory. An
+        already-registered root keeps its label; nothing is added to the
+        editor window.
 
         Args:
             path: Absolute path of the existing directory to augment.
-            wait_for_attach: See :meth:`_create_project`. True for every
-                ``scaffold_new_project`` route.
 
         Returns:
-            ``{"path": <absolute project dir>, "name": <workspace label>,
+            ``{"path": <absolute project dir>, "name": <root label>,
             "scaffolded": <bool, whether specs/src/test were created>,
             "already_scaffolded": <bool, whether path already had .kodo/ and
-            nothing was done>, "workspace_attached": <bool>}``, plus a
-            ``"warning"`` string when ``workspace_attached`` is False.
+            nothing was done>, "open_in_editor": <bool>}``.
 
         Raises:
             ProjectLayoutError: *path* does not exist or is not a directory.
         """
-        connected = self._is_workspace_connected()
         project_dir = Path(path)
         scaffolded, already_scaffolded = await asyncio.to_thread(
             ProjectLayout(project_dir).init_existing
         )
-        resolved_dir = project_dir.resolve()
-
-        folders = self._session_workspace.folders
-        already_present = any(existing == resolved_dir for existing in folders.values())
-        label = project_dir.name
-        if not already_present:
-            folders[label] = project_dir
-            self._session_workspace.set_folders(folders)
-
-        self._checkpoints.sync_roots()
-        await self._checkpoints.mirrors.prepare(project_dir)
-        self._transient.lock_workspace_path(str(resolved_dir))
-
-        attached, warning = await self._attach_folder(
-            project_dir,
-            label,
-            connected=connected and not already_present,
-            wait=wait_for_attach,
-        )
+        label, open_in_editor = await self._bind_scaffolded_dir(project_dir, project_dir.name)
         _log.info(
             "scaffold_new_project: augmented %s (scaffolded=%s, already_scaffolded=%s, "
-            "already_present=%s, connected=%s, attached=%s, label=%r)",
+            "open_in_editor=%s, label=%r)",
             project_dir,
             scaffolded,
             already_scaffolded,
-            already_present,
-            connected,
-            attached,
+            open_in_editor,
             label,
         )
-        result: dict[str, object] = {
+        return {
             "path": str(project_dir),
             "name": label,
             "scaffolded": scaffolded,
             "already_scaffolded": already_scaffolded,
-            "workspace_attached": attached,
+            "open_in_editor": open_in_editor,
         }
-        if warning:
-            result["warning"] = warning
-        return result
 
     async def _bootstrap_project(self, name: str = "") -> dict[str, object]:
         """Create a project when no workspace exists yet, mode-appropriately.
@@ -1900,7 +1856,7 @@ class WorkflowEngine(
         await asyncio.to_thread(parent.mkdir, parents=True, exist_ok=True)
         self._session_workspace.set_physical_root(parent)
         _log.info("Bootstrapping autonomous project %r under %s", resolved, parent)
-        return await self._create_project(resolved, wait_for_attach=True)
+        return await self._create_project(resolved)
 
     async def _bootstrap_project_interactive(self, name: str) -> dict[str, object]:
         """Ask the user for a workspace-home folder, then create the project
@@ -1919,4 +1875,4 @@ class WorkflowEngine(
         if response.error:
             return {"error": response.error}
         self._session_workspace.set_physical_root(Path(response.path))
-        return await self._create_project(name.strip() or "project", wait_for_attach=True)
+        return await self._create_project(name.strip() or "project")

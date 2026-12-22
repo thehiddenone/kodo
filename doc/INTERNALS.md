@@ -1417,11 +1417,13 @@ The package's public surface is unchanged by the split:
   guide's `disable_autonomous_mode` tool.
 - `_create_project` (exposed via `_EngineServices.create_project`) backs the
   `scaffold_new_project` tool's no-`path` creation branch: slugify name → `_unique_child_dir` under the
-  session physical root → `mkdir` → add to the logical-root map →
-  `RootMirrorManager.prepare` (scaffolds `.kodo/`+mirror) → push
-  `EVT_WORKSPACE_ADD_FOLDER`. The logical-root map update is synchronous and
-  in-process (`self._session_workspace.set_folders(...)`, before the
-  WS round trip even starts), and `_EngineServices` also exposes
+  session physical root → `mkdir` → `_bind_scaffolded_dir`: add to the
+  logical-root map and `_unopened_folders` → `RootMirrorManager.prepare`
+  (scaffolds `.kodo/`+mirror) → lock → remember folder + physical root →
+  set the working directory and emit `state`. Nothing is sent to the editor
+  window (since 2026-12-21; WS_PROTOCOL.md §5.9c). The logical-root map update
+  is synchronous and in-process (`self._session_workspace.set_folders(...)`),
+  and `_EngineServices` also exposes
   `has_workspace()`/`root_paths()` as **live** reads of
   `EngineHost._has_workspace`/`_root_paths` — `ToolContext`
   calls them fresh on every access rather than caching a value from when the

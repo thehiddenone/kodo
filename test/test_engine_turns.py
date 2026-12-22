@@ -1354,7 +1354,7 @@ async def test_run_top_agent_ends_after_the_tool_round_that_halted_it() -> None:
     async def _run_agent_turn(**kwargs):
         stop_after_tools = kwargs["stop_after_tools"]
         seen.append(stop_after_tools())
-        # What `_attach_folder` does mid-tool on a timed-out confirmation.
+        # An engine operation asking for the turn to end after this round.
         engine._turn_halt_notice = "window never came back"
         seen.append(stop_after_tools())
         return (engine._main_messages, [])

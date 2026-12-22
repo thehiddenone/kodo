@@ -54,7 +54,8 @@ SCAFFOLD_NEW_PROJECT: ToolSpec = ToolSpec(
     user_description="Set up a directory as a Kodo project",
     description=(
         "Set up a directory as a Kodo project — either a brand-new directory "
-        "or an existing one — and add it to the workspace. Which of those "
+        "or an existing one — and make it this session's working directory. "
+        "Which of those "
         "happens is decided by whether you pass 'path':\n\n"
         "1. No 'path' (create a brand-new project): give a human-readable "
         "'name'; the tool derives a filesystem-safe directory name from it "
@@ -73,8 +74,7 @@ SCAFFOLD_NEW_PROJECT: ToolSpec = ToolSpec(
         "project is created under ~/kodo-projects/ without asking anyone. "
         "Inside the new directory it lays out the standard `specs/`, "
         "`src/`, `test/` and `.kodo/` (with `kodo.md`) structure and an "
-        "initial git checkpoint mirror, then adds the directory to the "
-        "open VS Code workspace.\n\n"
+        "initial git checkpoint mirror.\n\n"
         "2. 'path' given and it already exists on disk (bring an existing "
         "directory under Kodo's tracking): give the absolute 'path' of a "
         "directory that already exists, starting from the filesystem root "
@@ -90,8 +90,7 @@ SCAFFOLD_NEW_PROJECT: ToolSpec = ToolSpec(
         "content, those directories are NOT created and nothing existing "
         "is touched. Either way `.kodo/` (with `kodo.md`) is created and "
         "the checkpoint git mirror is initialised with its mandatory first "
-        "commit before the call returns, and the directory is added to the "
-        "open workspace unless it's already part of it. If the directory "
+        "commit before the call returns. If the directory "
         "already has a `.kodo/` — it's already a Kodo project — this call "
         "just succeeds as a no-op (check the 'already_scaffolded' output) "
         "instead of erroring.\n\n"
@@ -101,17 +100,13 @@ SCAFFOLD_NEW_PROJECT: ToolSpec = ToolSpec(
         "After calling this you can immediately read and write files "
         "inside the returned path (call `get_root_paths` to see it listed "
         "as a workspace root).\n\n"
-        "This call can take a while — it does not return until the editor "
-        "has finished opening the directory as a workspace folder, which "
-        "may require the editor window to restart. That wait is deliberate: "
-        "when it returns, the workspace is settled and safe to work in. "
-        "Check 'workspace_attached' in the result; if it is false the "
-        "directory still exists and you can still read and write files in "
-        "it, but the user may not see it in their file explorer — mention "
-        "that to them, and do NOT call this tool again for the same "
-        "directory. If the 'warning' says the turn is being stopped, the "
-        "editor window was lost: call no further tools and end your reply; "
-        "the user will write again once their window is back.\n\n"
+        "This tool never opens the directory in the user's editor window. "
+        "The session header shows it as the working directory, with a "
+        "button the user can click to add it to their VS Code workspace. "
+        "Check 'open_in_editor' in the result: when it is false the user "
+        "does not see the directory in their file explorer yet, so tell "
+        "them they can open it with the button in the session header. "
+        "Either way you work in it exactly the same.\n\n"
         "When to use: any time a directory needs to become (or already is) "
         "a checkpoint-tracked Kodo project — a brand-new, self-contained "
         "project built from scratch (omit 'path'), or an existing directory "
@@ -180,24 +175,14 @@ SCAFFOLD_NEW_PROJECT: ToolSpec = ToolSpec(
                     "no-op success and nothing was changed on disk."
                 ),
             },
-            "workspace_attached": {
+            "open_in_editor": {
                 "type": "boolean",
                 "description": (
-                    "True if the directory is now open in the editor's "
-                    "workspace (or there is no editor window attached to "
-                    "this session, in which case there is nothing to open). "
-                    "False means the editor did not take it: the project "
-                    "still exists on disk and is bound to this session, so "
-                    "reads and writes work normally, but the user may not "
-                    "see it. See 'warning'."
-                ),
-            },
-            "warning": {
-                "type": "string",
-                "description": (
-                    "Present only when 'workspace_attached' is false — "
-                    "explains what happened and what to tell the user. Never "
-                    "a reason to retry this call."
+                    "True if the directory is already one of the folders of "
+                    "the user's editor workspace. False means the user does "
+                    "not see it in their file explorer until they open it "
+                    "with the button in the session header; reads and writes "
+                    "work the same either way."
                 ),
             },
         },
@@ -206,7 +191,7 @@ SCAFFOLD_NEW_PROJECT: ToolSpec = ToolSpec(
             "name",
             "scaffolded",
             "already_scaffolded",
-            "workspace_attached",
+            "open_in_editor",
         ],
     },
     security_impact=SecurityImpact.LOW,
@@ -216,8 +201,7 @@ SCAFFOLD_NEW_PROJECT: ToolSpec = ToolSpec(
         "name": "always",
         "scaffolded": "always",
         "already_scaffolded": "always",
-        "workspace_attached": "always",
-        "warning": "always",
+        "open_in_editor": "always",
     },
     modifies_files=True,
 )

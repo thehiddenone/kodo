@@ -583,6 +583,21 @@ def test_lock_workspace_path_is_additive_and_idempotent(store: TransientStore) -
     assert store.workspace_locked_paths == frozenset({"/home/dev/kodo", "/home/dev/kodo-vsix"})
 
 
+def test_working_dir_defaults_empty(store: TransientStore) -> None:
+    assert (store.working_dir, store.working_dir_name) == ("", "")
+
+
+def test_resumed_session_restores_working_dir(kodo_dir: Path) -> None:
+    session_id = "1748793111"
+    first = TransientStore(kodo_dir)
+    first.attach_session(session_id, resumed=False)
+    first.set_working_dir("/home/dev/my-app", "My App")
+
+    second = TransientStore(kodo_dir)
+    second.attach_session(session_id, resumed=True)
+    assert (second.working_dir, second.working_dir_name) == ("/home/dev/my-app", "My App")
+
+
 def test_resumed_session_restores_locked_paths(kodo_dir: Path) -> None:
     session_id = "1748793111"
     first = TransientStore(kodo_dir)

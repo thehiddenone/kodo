@@ -1985,6 +1985,7 @@ async def _handle_project_create(req: Request) -> None:
     path = str(req.env.payload.get("path", "")).strip()
     name = str(req.env.payload.get("name", "")).strip()
     force = bool(req.env.payload.get("force", False))
+    parent = str(req.env.payload.get("parent", "")).strip()
     if not path and not name:
         await req.reply(
             {
@@ -1996,7 +1997,9 @@ async def _handle_project_create(req: Request) -> None:
         )
         return
     try:
-        result = await session.engine.handle_project_create(name, path or None, force)
+        result = await session.engine.handle_project_create(
+            name, path or None, force, parent=parent or None
+        )
     except ProjectLayoutError as exc:
         await req.reply({"type": "project.create.error", "message": str(exc)})
         return

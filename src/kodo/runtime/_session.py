@@ -150,6 +150,15 @@ class SessionState:
             every ``workspace.folders`` push (``WorkflowEngine.
             handle_workspace_folders``); drives kodo-vsix's reconnect-workspace
             button (doc/SESSIONS.md, doc/WS_PROTOCOL.md §5.1).
+        working_dir: Absolute path of the session's working directory — the
+            directory it last scaffolded, else its first root, else ``""``
+            (:meth:`~kodo.runtime._engine._core.EngineCore._working_dir`).
+            Recomputed with :attr:`workspace_connected`, and after every
+            scaffold. kodo-vsix shows it under the session name, with a button
+            to add it to the window's workspace while it is not open there.
+        working_dir_name: The root label :attr:`working_dir` is bound under
+            (``""`` with it) — the workspace-folder name kodo-vsix gives the
+            folder when the user opens it, so the root keeps its label.
     """
 
     session_id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -182,6 +191,8 @@ class SessionState:
     security_path_rules: frozenset[tuple[str, str]] = field(default_factory=frozenset)
     awaiting_first_chunk: bool = False
     workspace_connected: bool = True
+    working_dir: str = ""
+    working_dir_name: str = ""
     job: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, object]:
@@ -213,5 +224,7 @@ class SessionState:
             "llm": self.llm,
             "awaiting_first_chunk": self.awaiting_first_chunk,
             "workspace_connected": self.workspace_connected,
+            "working_dir": self.working_dir,
+            "working_dir_name": self.working_dir_name,
             "job": self.job,
         }

@@ -294,17 +294,21 @@ MSG_LLM_SELECTION_CAPTURE = "llm_selection.capture"
 MSG_WORKSPACE_FOLDERS = "workspace.folders"
 
 # Client → Server. Scaffold a new project directly (no LLM round-trip) — backs
-# the VS Code "Create Project" command. Payload: ``{path?, name?, force?}``
-# (at least one of ``path``/``name`` required). ``path`` alone: the client
-# already has a concrete folder from its own picker dialog, which becomes the
-# project root as-is. ``name`` alone (no workspace-selecting dialog — the
-# command already has a workspace open): the server reserves a fresh sibling
-# directory under the session's ``physical_root``, identical to
-# ``ScaffoldNewProjectTool``'s has-workspace, no-``path`` placement. Shares
-# ``WorkflowEngine._create_project`` with the ``scaffold_new_project`` tool, so
-# the server also pushes EVT_WORKSPACE_ADD_FOLDER on success. Replies
-# ``project.create.done`` ``{path, name}`` on success or ``project.create.error``
-# ``{message}`` if ``path``'s ``kodo.md`` already exists and ``force`` wasn't set.
+# the VS Code "Create Project" command. Payload: ``{path?, name?, force?,
+# parent?}`` (at least one of ``path``/``name`` required). ``path``: a concrete
+# folder that becomes the project root as-is. ``name`` alone (the window has a
+# workspace): the server reserves a fresh sibling directory under the session's
+# ``physical_root``, identical to ``ScaffoldNewProjectTool``'s has-workspace,
+# no-``path`` placement. ``name`` + ``parent`` (the window has no workspace):
+# ``parent``, an absolute folder the user picked, becomes the session's
+# physical root first and the slug-named directory is reserved under it — the
+# tool's interactive bootstrap placement. Shares
+# ``WorkflowEngine._create_project`` with the ``scaffold_new_project`` tool:
+# the project becomes the session's working directory (``state.working_dir``)
+# and is never added to the editor window. Replies ``project.create.done``
+# ``{path, name, open_in_editor}`` on success or ``project.create.error``
+# ``{message}`` if ``path``'s ``kodo.md`` already exists and ``force`` wasn't
+# set, ``parent`` is relative, or there is no folder to create the project in.
 MSG_PROJECT_CREATE = "project.create"
 
 # Client → Server. ⟪planned⟫ — persistent user-defined allow/deny rules layered
@@ -1076,38 +1080,6 @@ SREQ_PROMPT_EDIT_REVIEW = "prompt.edit_review"
 # overwrite) at any step.
 SREQ_PROMPT_CHOOSE_PROJECT_FOLDER = "prompt.choose_project_folder"
 
-# Server → Client request. Fired by ``GateOrchestrator.fire_confirm_workspace_folder``
-# for the ``scaffold_new_project`` tool only (WS_PROTOCOL.md §6.11): add this
-# directory to the open workspace and answer only once it is really there.
-# Request fields: ``{path, name}`` (``path`` absolute) — the same body
-# ``EVT_WORKSPACE_ADD_FOLDER`` carries, which this *replaces* on the tool path
-# (the fire-and-forget event is still what ``project.create`` sends, since the
-# user driving that command is already watching the window).
-#
-# The point of the round-trip is the window reload: adding a window's FIRST
-# folder, or turning a single-folder window into a multi-root one, makes
-# ``vscode.workspace.updateWorkspaceFolders`` restart the extension host. The
-# pre-reload host never answers — it is gone. That is fine and expected: the
-# request lives on the ``SessionChannel``, not the socket, so
-# ``replay_pending_requests`` re-sends it verbatim to the freshly reconnected
-# window, which finds the folder already present and answers immediately. The
-# tool therefore returns only *after* the reload has finished and the new host
-# has re-pushed ``workspace.folders`` — agents no longer touch the workspace
-# mid-reload.
-#
-# Response: ``{"attached": true, "reloaded": <bool>}`` once the directory is in
-# ``vscode.workspace.workspaceFolders`` and this session has re-pushed
-# ``workspace.folders``, or ``{"attached": false, "error": <message>}`` if
-# VS Code refused the folder. No ``pending_prompt`` is persisted — same
-# reasoning as ``SREQ_PROMPT_CHOOSE_PROJECT_FOLDER``. The server also caps the
-# wait (``WORKSPACE_ATTACH_TIMEOUT_S``) and, on expiry, discards the pending
-# future so a window that never comes back cannot wedge the turn or leave a
-# request to be replayed forever — and *ends the turn* after that tool round,
-# since an agent left running with no window would park its next prompt where
-# nobody can see it. ``path`` is always absolute (the tool rejects a relative
-# one); the client still canonicalizes it before arming window-id continuity.
-SREQ_WORKSPACE_CONFIRM_FOLDER = "workspace.confirm_folder"
-
 # ---------------------------------------------------------------------------
 # Server → Client event payload types — visibility  (WS_PROTOCOL.md §5)
 # ---------------------------------------------------------------------------
@@ -1515,15 +1487,6 @@ EVT_HARBOR_ACTIVITY = "harbor.activity"
 # ("Narrative Author subagent took over from Kōdo" / "Kōdo resumed").
 EVT_SUBSESSION_STARTED = "subsession.started"
 EVT_SUBSESSION_ENDED = "subsession.ended"
-
-# An agent set up a project directory (``scaffold_new_project`` tool,
-# creation or existing-directory branch) and the server has scaffolded it on
-# disk; ask the VS Code extension to add the new directory to the open
-# workspace (``vscode.workspace.updateWorkspaceFolders``).
-# Payload: ``{path, name}`` (``path`` absolute). The extension's resulting
-# ``onDidChangeWorkspaceFolders`` re-pushes ``workspace.folders``, reconciling
-# the server's folder map.
-EVT_WORKSPACE_ADD_FOLDER = "workspace.add_folder"
 
 # A submitted prompt carried file attachments that the server has now stored in
 # the session. Emitted right after the user message is persisted so the live

@@ -202,9 +202,7 @@ class HeadlessRun:
                 extra_args=server_args,
             )
             await server.start(timeout=_SERVER_START_TIMEOUT)
-            client = HeadlessClient(
-                server.ws_url, self.__sink, cwd, stream_deltas=self.__stream_deltas
-            )
+            client = HeadlessClient(server.ws_url, self.__sink, stream_deltas=self.__stream_deltas)
             await client.connect()
             await self.__setup_session(client, cwd)
             outcome, final_phase = await self.__drive(client)

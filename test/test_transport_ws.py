@@ -161,25 +161,6 @@ async def test_unmatched_or_uncorrelated_responses_are_dropped_silently(
     assert reply.correlation_id == probe.id
 
 
-async def test_discarded_response_future_is_not_resolved(
-    dispatcher: WebSocketDispatcher, client: TestClient
-) -> None:
-    future: asyncio.Future[dict[str, object]] = asyncio.get_running_loop().create_future()
-    dispatcher.register_response_future("req-1", future)
-    dispatcher.discard_response_future("req-1")
-    dispatcher.discard_response_future("never-registered")  # no-op
-
-    async with client.ws_connect("/ws") as ws:
-        await ws.send_str(
-            Envelope(kind="response", correlation_id="req-1", payload={"x": 1}).to_json()
-        )
-        # Round-trip a request so the response frame has certainly been processed.
-        probe = Envelope(kind="request", payload={"type": "probe"})
-        await ws.send_str(probe.to_json())
-        await _recv(ws)
-        assert not future.done()
-
-
 # ---------------------------------------------------------------------------
 # Connection lifecycle
 # ---------------------------------------------------------------------------

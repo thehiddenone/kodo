@@ -1,6 +1,10 @@
 # Kōdo WS Protocol × Agent Client Protocol (ACP) — Evaluation
 
 > Status: **evaluation — nothing implemented, nothing decided**.
+> **Update 2026-12-21:** `workspace.add_folder` and `workspace.confirm_folder`
+> were retired (WS_PROTOCOL.md §5.9c/§6.11) — scaffolding no longer changes the
+> client's workspace — so §5.1's "client workspace mutation" row is down to
+> `prompt.choose_project_folder`. The counts below are as of the evaluation.
 > Question answered: what ACP and the Kōdo WS protocol each cover, what only
 > one of them covers, and what a **total conversion** of the Kōdo wire onto ACP
 > would cost and buy.

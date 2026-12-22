@@ -599,22 +599,25 @@ class EngineServices(Protocol):
     async def create_project(
         self, name: str, path: str | None = None, force: bool = False
     ) -> dict[str, object]:
-        """Scaffold a new project directory and add it to the workspace.
+        """Scaffold a new project directory and bind it to the session.
 
         When ``path`` is given it supersedes ``name``: the project is laid out
         in that exact directory. Otherwise the engine derives a filesystem-safe
         directory name from ``name`` and creates that directory under the
         session workspace root (auto-suffixing on collision). Either way it
         lays out ``specs/``, ``src/``, ``test/`` and the ``.kodo/`` marker +
-        checkpoint mirror, then asks the VS Code extension to add the
-        directory to the open workspace.
+        checkpoint mirror, then binds the directory to the session as a root
+        and as its working directory. It never adds the directory to the
+        editor window: the user does that from the session header.
 
         ``force`` (only meaningful with ``path``) overwrites an existing
         ``kodo.md`` at that path instead of raising — set when the caller
         (e.g. the interactive folder-picker dialog) already confirmed the
         overwrite with the user.
 
-        Returns ``{"path": <absolute project dir>, "name": <workspace label>}``.
+        Returns ``{"path": <absolute project dir>, "name": <root label>,
+        "open_in_editor": <bool>}`` — ``open_in_editor`` says whether the
+        directory is already one of the editor window's workspace folders.
 
         Raises:
             ProjectLayoutError: ``path``'s ``kodo.md`` already exists and
@@ -675,12 +678,12 @@ class EngineServices(Protocol):
         a ``.kodo/`` (already a Kodo project), this is a no-op success —
         nothing on disk is touched. Otherwise ``.kodo/`` (with ``kodo.md``)
         and the checkpoint git mirror — with its mandatory baseline commit —
-        are created. Either way the directory is added to the open VS Code
-        workspace unless it is already one of the session's registered
-        folders.
+        are created. Either way the directory is bound to the session (an
+        already-registered root keeps its label) and becomes its working
+        directory; it is never added to the editor window.
 
-        Returns ``{"path": ..., "name": <workspace label>, "scaffolded":
-        <bool>, "already_scaffolded": <bool>}``.
+        Returns ``{"path": ..., "name": <root label>, "scaffolded":
+        <bool>, "already_scaffolded": <bool>, "open_in_editor": <bool>}``.
 
         Raises:
             ProjectLayoutError: ``path`` does not exist or is not a

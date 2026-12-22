@@ -159,7 +159,7 @@ What a run does, in order:
    | `prompt.question` | first option plus "no user is available…", and **counted** |
    | `prompt.approval` / `prompt.edit_review` | accept / approve |
    | `prompt.stuck_alert` | unstick |
-   | `prompt.choose_project_folder` / `workspace.confirm_folder` | refused (the workspace is fixed) |
+   | `prompt.choose_project_folder` | refused (the workspace is fixed) |
    | `api_key.request` / `hf_token.request` | the vendor's credential (below) / `HF_TOKEN` from the environment |
 
    `test_every_server_request_type_has_a_deterministic_answer` fails as soon as

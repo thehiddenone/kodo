@@ -39,9 +39,6 @@ class _FakeChannel:
     ) -> None:
         self.futures[request_id] = future
 
-    def discard_response_future(self, request_id: str) -> None:
-        self.futures.pop(request_id, None)
-
     def only_future(self) -> asyncio.Future[dict[str, object]]:
         assert len(self.futures) == 1
         return next(iter(self.futures.values()))

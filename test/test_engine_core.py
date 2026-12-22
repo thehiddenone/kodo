@@ -26,7 +26,7 @@ from kodo.project import SessionWorkspace, WorkspaceLayout
 from kodo.runtime import WorkflowEngine
 from kodo.runtime._checkpoints import CheckpointState
 from kodo.runtime._engine import _core, _greeting
-from kodo.runtime._gates import ApprovalResponse, ConfirmFolderResponse
+from kodo.runtime._gates import ApprovalResponse
 from kodo.state import TransientStore
 from kodo.workproducts import WorkProduct
 
@@ -49,7 +49,6 @@ class _FakeGate:
         feedback: str = "",
         artifact_path: str = "",
         resolved_finding_ids: tuple[str, ...] = (),
-        confirm_folder: ConfirmFolderResponse | None = None,
     ) -> None:
         self.action = action
         self.feedback = feedback
@@ -59,10 +58,6 @@ class _FakeGate:
         self.paths: list[list[str]] = []
         # What the user was actually shown to tick off, per gate visit.
         self.findings: list[list[dict[str, object]]] = []
-        # `workspace.confirm_folder` round-trips: what the client answered,
-        # and one (path, name, timeout) tuple per call.
-        self.confirm_folder = confirm_folder or ConfirmFolderResponse(attached=True)
-        self.confirm_folder_calls: list[tuple[str, str, float]] = []
         # The tool_call_id of every question batch fired.
         self.question_calls: list[str] = []
 
@@ -84,12 +79,6 @@ class _FakeGate:
             artifact_path=self.artifact_path,
             resolved_finding_ids=self.resolved_finding_ids,
         )
-
-    async def fire_confirm_workspace_folder(
-        self, path: str, name: str, timeout: float
-    ) -> ConfirmFolderResponse:
-        self.confirm_folder_calls.append((path, name, timeout))
-        return self.confirm_folder
 
     async def fire_questions(
         self, questions: list[dict[str, object]], tool_call_id: str = ""
@@ -1932,13 +1921,11 @@ async def test_create_project_with_explicit_path(tmp_path: Path) -> None:
 
     result = await engine.handle_project_create(name="My Project", path=str(target))
 
-    # `handle_project_create` (the "Create Project" command) keeps the
-    # fire-and-forget push, so it reports attached without waiting for anyone.
-    assert result == {"path": str(target), "name": "My Project", "workspace_attached": True}
+    assert result == {"path": str(target), "name": "My Project", "open_in_editor": False}
     assert (target / ".kodo" / "kodo.md").exists()
     assert "My Project" in engine._session_workspace.folders
-    add_folder_events = [e for e in sink.sent if e.payload.get("type") == "workspace.add_folder"]
-    assert len(add_folder_events) == 1
+    # Nothing asks the editor window to open it.
+    assert [e for e in sink.sent if e.kind == "request"] == []
 
 
 async def test_create_project_without_path_slugifies_name(tmp_path: Path) -> None:
@@ -1989,13 +1976,9 @@ async def test_create_project_locks_the_new_directory_immediately(tmp_path: Path
     assert str(Path(result["path"]).resolve()) in transient.workspace_locked_paths
 
 
-async def test_create_project_skips_workspace_add_event_when_disconnected(
-    tmp_path: Path,
-) -> None:
-    """A session already locked+disconnected from its live workspace must not
-    push `EVT_WORKSPACE_ADD_FOLDER` into a window that doesn't match it — the
-    new project still scaffolds and locks, just silently as far as the
-    (absent/mismatched) live window is concerned."""
+async def test_create_project_scaffolds_and_locks_when_disconnected(tmp_path: Path) -> None:
+    """A session locked+disconnected from its live workspace still gets every
+    on-disk side effect of a scaffold."""
     engine, transient, sink, _g = _make_engine(tmp_path)
     engine._session.top_agent = "problem_solving"
     bound = tmp_path / "bound"
@@ -2010,8 +1993,7 @@ async def test_create_project_skips_workspace_add_event_when_disconnected(
 
     assert (Path(result["path"]) / ".kodo" / "kodo.md").exists()
     assert str(Path(result["path"]).resolve()) in transient.workspace_locked_paths
-    add_folder_events = [e for e in sink.sent if e.payload.get("type") == "workspace.add_folder"]
-    assert add_folder_events == []
+    assert [e for e in sink.sent if e.kind == "request"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -2031,7 +2013,7 @@ async def test_init_project_scaffolds_empty_directory(tmp_path: Path) -> None:
         "name": "existing-empty",
         "scaffolded": True,
         "already_scaffolded": False,
-        "workspace_attached": True,
+        "open_in_editor": False,
     }
     assert (target / "specs").is_dir()
     assert (target / "src").is_dir()
@@ -2040,8 +2022,7 @@ async def test_init_project_scaffolds_empty_directory(tmp_path: Path) -> None:
     # The checkpoint mirror was git-initialised with its baseline commit.
     assert (target / ".kodo" / "checkpoints" / ".git").exists()
     assert "existing-empty" in engine._session_workspace.folders
-    add_folder_events = [e for e in sink.sent if e.payload.get("type") == "workspace.add_folder"]
-    assert len(add_folder_events) == 1
+    assert [e for e in sink.sent if e.kind == "request"] == []
 
 
 async def test_init_project_treats_dotfiles_only_as_empty(tmp_path: Path) -> None:
@@ -2257,171 +2238,201 @@ async def test_bootstrap_project_interactive_cancelled_returns_error(tmp_path: P
 
 
 # ---------------------------------------------------------------------------
-# _attach_folder — the scaffold_new_project window-reload wait (WS_PROTOCOL §6.11)
+# Scaffolding never touches the editor window: working directory + roots
 # ---------------------------------------------------------------------------
 
 
-async def test_create_project_waits_for_client_confirmation_when_asked(tmp_path: Path) -> None:
-    """The tool path fires `workspace.confirm_folder` and reports the answer —
-    and does NOT also push the fire-and-forget `workspace.add_folder` event."""
-    gate = _FakeGate()
-    engine, _t, sink, _g = _make_engine(tmp_path, gate=gate, physical_root=tmp_path)
-
-    result = await engine._create_project("My Project", wait_for_attach=True)
-
-    assert result["workspace_attached"] is True
-    assert "warning" not in result
-    assert gate.confirm_folder_calls == [
-        (result["path"], "My Project", engine.WORKSPACE_ATTACH_TIMEOUT_S)
-    ]
-    add_folder_events = [e for e in sink.sent if e.payload.get("type") == "workspace.add_folder"]
-    assert add_folder_events == []
+def _last_state(sink: _FakeSink) -> dict[str, object]:
+    states = [e for e in sink.sent if e.payload.get("type") == "state"]
+    assert states, "no state event was emitted"
+    return states[-1].payload
 
 
-async def test_create_project_without_wait_pushes_the_event_and_never_gates(
-    tmp_path: Path,
-) -> None:
-    """`handle_project_create`'s path is unchanged: a human is watching the
-    window, so it pushes and returns rather than blocking on a confirmation."""
-    gate = _FakeGate()
-    engine, _t, sink, _g = _make_engine(tmp_path, gate=gate, physical_root=tmp_path)
+async def test_create_project_becomes_the_working_directory(tmp_path: Path) -> None:
+    engine, transient, sink, _g = _make_engine(tmp_path, physical_root=tmp_path)
 
     result = await engine._create_project("My Project")
 
-    assert result["workspace_attached"] is True
-    assert gate.confirm_folder_calls == []
-    add_folder_events = [e for e in sink.sent if e.payload.get("type") == "workspace.add_folder"]
-    assert len(add_folder_events) == 1
+    state = _last_state(sink)
+    assert state["working_dir"] == result["path"]
+    assert state["working_dir_name"] == "My Project"
+    assert (transient.working_dir, transient.working_dir_name) == (result["path"], "My Project")
+    assert [e for e in sink.sent if e.kind == "request"] == []
 
 
-async def test_create_project_reports_a_warning_when_the_client_never_attaches(
-    tmp_path: Path,
-) -> None:
-    """A timed-out/refused confirmation is NOT an error: the directory exists
-    on disk and is bound to the session, so the agent is told it can keep
-    working in it — and told explicitly not to scaffold it again."""
-    gate = _FakeGate(confirm_folder=ConfirmFolderResponse(attached=False, error="timeout"))
-    engine, transient, _s, _g = _make_engine(tmp_path, gate=gate, physical_root=tmp_path)
-
-    result = await engine._create_project("My Project", wait_for_attach=True)
-
-    assert result["workspace_attached"] is False
-    warning = str(result["warning"])
-    assert "timeout" in warning
-    assert "Do NOT scaffold it again" in warning
-    # The project is real regardless of what the window did with it.
-    assert (Path(str(result["path"])) / ".kodo" / "kodo.md").exists()
-    assert str(Path(str(result["path"])).resolve()) in transient.workspace_locked_paths
-    assert "My Project" in engine._session_workspace.folders
-
-
-async def test_attach_timeout_stops_the_turn_and_tells_the_user(tmp_path: Path) -> None:
-    """No window answered at all — it reloaded and never re-joined, or was
-    closed. The tool still gets a normal result (the project is real), but the
-    agent is told the turn is ending, and the user gets one error card once the
-    top-level turn wraps up — not an agent left running with nobody watching."""
-    gate = _FakeGate(
-        confirm_folder=ConfirmFolderResponse(attached=False, error="timeout", timed_out=True)
-    )
-    engine, _t, sink, _g = _make_engine(tmp_path, gate=gate)
+async def test_init_project_becomes_the_working_directory(tmp_path: Path) -> None:
+    engine, _t, sink, _g = _make_engine(tmp_path)
     target = tmp_path / "existing"
     target.mkdir()
 
-    result = await engine._init_project(str(target), wait_for_attach=True)
+    await engine._init_project(str(target))
 
-    assert result["workspace_attached"] is False
-    warning = str(result["warning"])
-    assert "turn is being stopped" in warning
-    assert "Do NOT scaffold it again" in warning
-
-    sink.sent.clear()
-    await engine._report_turn_halt()
-    errors = [e for e in sink.sent if e.payload.get("type") == "error"]
-    assert len(errors) == 1
-    assert str(target) in str(errors[0].payload["message"])
-    assert errors[0].payload["recoverable"] is True
-
-    # One-shot: the next turn does not inherit it.
-    sink.sent.clear()
-    await engine._report_turn_halt()
-    assert [e for e in sink.sent if e.payload.get("type") == "error"] == []
+    assert _last_state(sink)["working_dir"] == str(target)
+    assert _last_state(sink)["working_dir_name"] == "existing"
 
 
-async def test_attach_refused_by_a_live_window_does_not_stop_the_turn(tmp_path: Path) -> None:
-    """A window that answered ``attached: false`` is alive and showing the
-    session, so its later prompts are visible — the agent carries on."""
-    gate = _FakeGate(
-        confirm_folder=ConfirmFolderResponse(
-            attached=False, error="VS Code rejected the workspace-folder change"
-        )
+async def test_working_dir_is_the_first_root_before_any_scaffold(tmp_path: Path) -> None:
+    engine, _t, sink, _g = _make_engine(tmp_path)
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+
+    await engine.handle_workspace_folders(
+        str(tmp_path), {"first": str(first), "second": str(second)}
     )
-    engine, _t, sink, _g = _make_engine(tmp_path, gate=gate)
-    target = tmp_path / "existing"
-    target.mkdir()
 
-    result = await engine._init_project(str(target), wait_for_attach=True)
-
-    assert result["workspace_attached"] is False
-    assert "turn is being stopped" not in str(result["warning"])
-    sink.sent.clear()
-    await engine._report_turn_halt()
-    assert [e for e in sink.sent if e.payload.get("type") == "error"] == []
+    state = _last_state(sink)
+    assert (state["working_dir"], state["working_dir_name"]) == (str(first), "first")
 
 
-async def test_init_project_waits_for_client_confirmation_when_asked(tmp_path: Path) -> None:
-    gate = _FakeGate()
-    engine, _t, _s, _g = _make_engine(tmp_path, gate=gate)
-    target = tmp_path / "existing-empty"
-    target.mkdir()
+async def test_working_dir_is_empty_without_roots(tmp_path: Path) -> None:
+    engine, _t, sink, _g = _make_engine(tmp_path)
 
-    result = await engine._init_project(str(target), wait_for_attach=True)
+    await engine.handle_workspace_folders("", {})
 
-    assert result["workspace_attached"] is True
-    assert gate.confirm_folder_calls == [
-        (str(target), "existing-empty", engine.WORKSPACE_ATTACH_TIMEOUT_S)
-    ]
+    state = _last_state(sink)
+    assert (state["working_dir"], state["working_dir_name"]) == ("", "")
 
 
-async def test_attach_folder_never_gates_a_disconnected_session(tmp_path: Path) -> None:
-    """No live matching window means nothing to add and nothing to wait on —
-    a background agent must not block on a confirmation nobody will send."""
-    gate = _FakeGate()
-    engine, transient, sink, _g = _make_engine(tmp_path, gate=gate)
-    bound = tmp_path / "bound"
-    bound.mkdir()
-    engine._session_workspace.set_folders({"bound": bound})
-    transient.lock_workspace_path(str(bound.resolve()))
-    await engine.handle_workspace_folders("", {})  # disconnect
-    sink.sent.clear()
+async def test_working_dir_survives_a_later_folder_push(tmp_path: Path) -> None:
+    engine, _t, sink, _g = _make_engine(tmp_path, physical_root=tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    result = await engine._create_project("My Project")
 
-    result = await engine._create_project("", str(tmp_path / "new-proj"), wait_for_attach=True)
+    await engine.handle_workspace_folders(str(tmp_path), {"other": str(other)})
 
-    assert result["workspace_attached"] is True
-    assert gate.confirm_folder_calls == []
-    add_folder_events = [e for e in sink.sent if e.payload.get("type") == "workspace.add_folder"]
-    assert add_folder_events == []
+    assert _last_state(sink)["working_dir"] == result["path"]
 
 
-async def test_init_project_never_gates_a_folder_already_in_the_workspace(
+async def test_unopened_project_survives_a_push_from_a_window_without_it(tmp_path: Path) -> None:
+    """The window never added the scaffolded project, so its pushes do not
+    carry it; the agent must keep both the window's folders and the project."""
+    engine, _t, _s, _g = _make_engine(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    await engine.handle_workspace_folders(str(tmp_path), {"other": str(other)})
+    result = await engine._create_project("My Project")
+
+    await engine.handle_workspace_folders(str(tmp_path), {"other": str(other)})
+
+    assert engine._session.workspace_connected is True
+    assert {rp.path for rp in engine._root_paths()} == {str(other), result["path"]}
+
+
+async def test_project_opened_in_the_window_is_no_longer_held_for_it(tmp_path: Path) -> None:
+    """Once a push includes the project, the window owns it: a later push that
+    drops it again (the user closed the folder) is the ordinary locked-folder-
+    missing case."""
+    engine, _t, _s, _g = _make_engine(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    await engine.handle_workspace_folders(str(tmp_path), {"other": str(other)})
+    result = await engine._create_project("My Project")
+    await engine.handle_workspace_folders(
+        str(tmp_path), {"other": str(other), "My Project": str(result["path"])}
+    )
+
+    await engine.handle_workspace_folders(str(tmp_path), {"other": str(other)})
+
+    assert engine._session.workspace_connected is False
+
+
+async def test_scaffold_into_a_folderless_window_keeps_a_usable_root(tmp_path: Path) -> None:
+    """A window with no folders has never pushed a physical root, so nothing is
+    remembered. The scaffold itself must remember the root and the folder, or
+    the now-locked session would read as disconnected with no bound roots."""
+    engine, transient, _s, _g = _make_engine(tmp_path, physical_root=tmp_path)
+
+    result = await engine._create_project("My Project")
+
+    assert engine._is_workspace_connected() is True
+    assert [rp.path for rp in engine._root_paths()] == [result["path"]]
+    assert result["path"] in transient.workspace_folders.values()
+
+    # The folder-less window reconnects and pushes its (still empty) shape.
+    await engine.handle_workspace_folders("", {})
+
+    assert engine._session.workspace_connected is True
+    assert [rp.path for rp in engine._root_paths()] == [result["path"]]
+
+
+async def test_handle_project_create_with_parent_places_the_project_under_it(
     tmp_path: Path,
 ) -> None:
-    """Re-scaffolding an already-open directory adds nothing to the window, so
-    there is nothing to confirm — the tool must not stall on a round-trip the
-    client would answer trivially."""
-    gate = _FakeGate()
-    engine, _t, _s, _g = _make_engine(tmp_path, gate=gate)
+    """The Create Project command in a window with no workspace sends the
+    folder the user picked as ``parent``."""
+    engine, _t, sink, _g = _make_engine(tmp_path, physical_root=tmp_path / "elsewhere")
+    parent = tmp_path / "picked"
+    parent.mkdir()
+
+    result = await engine.handle_project_create(name="My App", parent=str(parent))
+
+    assert Path(str(result["path"])) == parent / "my-app"
+    assert (parent / "my-app" / ".kodo" / "kodo.md").exists()
+    assert _last_state(sink)["working_dir"] == result["path"]
+
+
+async def test_handle_project_create_rejects_a_relative_parent(tmp_path: Path) -> None:
+    from kodo.project import ProjectLayoutError
+
+    engine, _t, _s, _g = _make_engine(tmp_path)
+
+    with pytest.raises(ProjectLayoutError, match="absolute"):
+        await engine.handle_project_create(name="My App", parent="relative/dir")
+
+
+async def test_unopened_project_is_relabelled_when_the_window_takes_its_label(
+    tmp_path: Path,
+) -> None:
+    engine, _t, _s, _g = _make_engine(tmp_path, physical_root=tmp_path)
+    result = await engine._create_project("My Project")
+    other = tmp_path / "other"
+    other.mkdir()
+
+    await engine.handle_workspace_folders(str(tmp_path), {"My Project": str(other)})
+
+    assert engine._session_workspace.folders == {
+        "My Project": other,
+        "My Project (2)": Path(str(result["path"])),
+    }
+
+
+async def test_handle_project_create_without_any_folder_is_refused(tmp_path: Path) -> None:
+    from kodo.project import ProjectLayoutError
+
+    engine, _t, _s, _g = _make_engine(tmp_path)
+    engine._session_workspace = SessionWorkspace()
+
+    with pytest.raises(ProjectLayoutError, match="no folder"):
+        await engine.handle_project_create(name="My App")
+
+
+async def test_init_project_reports_an_already_open_folder_as_open_in_editor(
+    tmp_path: Path,
+) -> None:
+    engine, _t, _s, _g = _make_engine(tmp_path)
     target = tmp_path / "already-open"
     target.mkdir()
-    engine._session_workspace.set_folders({"already-open": target})
+    await engine.handle_workspace_folders(str(tmp_path), {"already-open": str(target)})
 
-    result = await engine._init_project(str(target), wait_for_attach=True)
+    result = await engine._init_project(str(target))
 
-    assert result["workspace_attached"] is True
-    assert gate.confirm_folder_calls == []
+    assert result["open_in_editor"] is True
 
 
-async def test_init_project_skips_workspace_add_when_already_present(tmp_path: Path) -> None:
-    engine, _t, sink, _g = _make_engine(tmp_path)
+async def test_rescaffolding_an_unopened_project_is_not_open_in_editor(tmp_path: Path) -> None:
+    engine, _t, _s, _g = _make_engine(tmp_path, physical_root=tmp_path)
+    created = await engine._create_project("My Project")
+
+    again = await engine._init_project(str(created["path"]))
+
+    assert again["open_in_editor"] is False
+    assert again["name"] == "My Project"
+
+
+async def test_init_project_keeps_an_already_registered_folder_label(tmp_path: Path) -> None:
+    engine, _t, _s, _g = _make_engine(tmp_path)
     target = tmp_path / "already-open"
     target.mkdir()
     engine._session_workspace.set_folders({"already-open": target})
@@ -2429,8 +2440,6 @@ async def test_init_project_skips_workspace_add_when_already_present(tmp_path: P
     result = await engine._init_project(str(target))
 
     assert result["name"] == "already-open"
-    add_folder_events = [e for e in sink.sent if e.payload.get("type") == "workspace.add_folder"]
-    assert len(add_folder_events) == 0
     # No duplicate entry was created under a different label.
     assert list(engine._session_workspace.folders) == ["already-open"]
 
@@ -2445,7 +2454,7 @@ async def test_init_project_locks_the_directory_immediately(tmp_path: Path) -> N
     assert str(target.resolve()) in transient.workspace_locked_paths
 
 
-async def test_init_project_skips_workspace_add_event_when_disconnected(tmp_path: Path) -> None:
+async def test_init_project_scaffolds_and_locks_when_disconnected(tmp_path: Path) -> None:
     engine, transient, sink, _g = _make_engine(tmp_path)
     engine._session.top_agent = "problem_solving"
     bound = tmp_path / "bound"
@@ -2462,5 +2471,4 @@ async def test_init_project_skips_workspace_add_event_when_disconnected(tmp_path
 
     assert (Path(result["path"]) / ".kodo" / "kodo.md").exists()
     assert str(target.resolve()) in transient.workspace_locked_paths
-    add_folder_events = [e for e in sink.sent if e.payload.get("type") == "workspace.add_folder"]
-    assert add_folder_events == []
+    assert [e for e in sink.sent if e.kind == "request"] == []
