@@ -245,7 +245,7 @@ to `--result` when given. Its fields:
 Two optional `kodo-server` flags, both off by default. `--llama-url` requires
 `--headless-sandbox`.
 
-- **`--headless-sandbox DIR`** has three effects:
+- **`--headless-sandbox DIR`** has four effects:
   - `SessionManager(sandbox_root=…)` makes every engine build a
     `SandboxSecurityLayer(DIR)` instead of the interactive `SecurityLayer`. The
     server passes only the path; `runtime` stays the only importer of
@@ -260,6 +260,11 @@ Two optional `kodo-server` flags, both off by default. `--llama-url` requires
 
     Only `ensure_all_utils` still runs.
   - Tool calls get allow or deny verdicts, never a prompt (§4).
+  - Notes and standing instructions are switched off ([NOTES.md](NOTES.md)
+    §9): the engine reads no `kodo.md` and no notes, neither the user's nor
+    those in the folder it works in, adds nothing to a prompt, and treats
+    `notes.delivery` as `on_demand`, whatever the copied settings say. A
+    benchmark trial would otherwise depend on the machine it runs on.
 - **`--llama-url URL`** sets `RemoteLlamaEndpoint` for the whole process.
   `LlamaPlugin.__ensure_running` then never launches or touches a managed
   llama-server: it points its client at the URL. On first use per
@@ -322,7 +327,12 @@ Command Control and Autonomous mode are ignored.
   are denied for the same reason (they write `~/.kodo/agents/`), and its readers
   (`list_agents`, `read_agent`, `list_tools`, `validate_agent`, `lint_agent`)
   are allowed, as is Agent Review's `report_agent_review`, which only hands a
-  verdict to the engine. Any tool without an
+  verdict to the engine. `check_notes` and `create_note` are allowed too, but
+  notes are switched off in a headless run (NOTES.md §9): the first finds
+  nothing and the second returns "Notes are switched off in this run.", so
+  neither call counts as a sandbox denial. The switch is
+  `SessionInfo.notes_enabled`, which the engine sets to `False` when it has a
+  sandbox root. Any tool without an
   explicit policy is also denied: `test_every_dispatchable_tool_has_an_explicit_sandbox_policy`
   forces a decision whenever a tool is added.
 

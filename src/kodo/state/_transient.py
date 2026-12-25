@@ -1132,6 +1132,7 @@ class TransientStore:
         attachments: list[dict[str, str]] | None = None,
         kind: str | None = None,
         detail: dict[str, object] | None = None,
+        notes: dict[str, object] | None = None,
     ) -> None:
         """Append one top-level LLM message to the main ``session.jsonl``.
 
@@ -1168,12 +1169,18 @@ class TransientStore:
                 nudged the agent without that explanation ever reaching the
                 LLM (only ``role``/``content`` round-trip into the live
                 message array on reload).
+            notes (dict[str, object] | None): The agent notes attached to a
+                user prompt (doc/NOTES.md §6.2): ``{"block", "refs"}``. Like an
+                attachment it is no part of ``content``; the block is added
+                again when the prompt is rebuilt.
         """
         if self.__paths is None:
             return
         record: dict[str, object] = {"role": role, "content": content}
         if top_agent is not None:
             record["top_agent"] = top_agent
+        if notes is not None:
+            record["notes"] = notes
         if attachments:
             record["attachments"] = attachments
         if kind is not None:

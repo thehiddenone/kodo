@@ -39,6 +39,7 @@ __all__ = [
     "RootPath",
     "SecurityDecisionLike",
     "SecurityLike",
+    "SessionInfo",
     "SessionLike",
     "ToolContext",
 ]
@@ -62,6 +63,29 @@ class RootPath:
 
     name: str
     path: str
+
+
+@dataclass(frozen=True)
+class SessionInfo:
+    """What a tool can learn about the main session, as it is at the moment of the call.
+
+    :attr:`ToolContext.session_id` is a different id inside a sub-agent: there it
+    names the sub-agent's own run.
+
+    Attributes:
+        session_id: The main session's id, also inside a sub-agent.
+        session_name: The main session's name. ``"Unnamed Session"`` until the
+            session has a title.
+        working_dir: Absolute path of the working directory shown in the session
+            header; empty when the session has none.
+        notes_enabled: ``False`` in a headless or benchmark run, where agents
+            neither read nor create notes (doc/NOTES.md §9).
+    """
+
+    session_id: str
+    session_name: str
+    working_dir: str
+    notes_enabled: bool
 
 
 @dataclass(frozen=True)
@@ -610,17 +634,16 @@ class EngineServices(Protocol):
         and as its working directory. It never adds the directory to the
         editor window: the user does that from the session header.
 
-        ``force`` (only meaningful with ``path``) overwrites an existing
-        ``kodo.md`` at that path instead of raising — set when the caller
-        (e.g. the interactive folder-picker dialog) already confirmed the
-        overwrite with the user.
+        ``force`` (only meaningful with ``path``) lays out a directory that is
+        already a Kōdo project again instead of raising, adding whatever is
+        missing. The user's text in ``kodo.md`` is never overwritten.
 
         Returns ``{"path": <absolute project dir>, "name": <root label>,
         "open_in_editor": <bool>}`` — ``open_in_editor`` says whether the
         directory is already one of the editor window's workspace folders.
 
         Raises:
-            ProjectLayoutError: ``path``'s ``kodo.md`` already exists and
+            ProjectLayoutError: ``path`` is already a Kōdo project and
                 ``force`` is not set.
         """
         ...
@@ -668,15 +691,24 @@ class EngineServices(Protocol):
         """
         ...
 
+    def session_info(self) -> SessionInfo:
+        """The main session's id, name and working directory, read live.
+
+        The working directory changes when a project is scaffolded, and the name
+        when the session gets its title, so a tool asks each time it needs them.
+        """
+        ...
+
     async def init_project(self, path: str) -> dict[str, object]:
         """Augment an existing directory with Kodo's project layout and git mirror.
 
         Unlike :meth:`create_project`, ``path`` must already exist. The
         engine judges the directory empty when it holds no entries besides
         dotfiles/dot-directories (``.git/``, ``.gitignore``, ...); only then
-        are ``specs/``, ``src/``, ``test/`` created. If ``path`` already has
-        a ``.kodo/`` (already a Kodo project), this is a no-op success —
-        nothing on disk is touched. Otherwise ``.kodo/`` (with ``kodo.md``)
+        are ``specs/``, ``src/``, ``test/`` created. If ``path`` is already
+        a Kodo project (it has a ``.kodo/checkpoints/``), this is a no-op success —
+        nothing on disk is touched. Otherwise ``.kodo/`` (with a starter
+        ``kodo.md`` for the user's standing instructions, if it has none)
         and the checkpoint git mirror — with its mandatory baseline commit —
         are created. Either way the directory is bound to the session (an
         already-registered root keeps its label) and becomes its working

@@ -10,6 +10,7 @@ tools:
   - get_root_paths
   - web_search
   - read_webpage
+  - check_notes
 ---
 # Investigator
 

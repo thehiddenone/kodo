@@ -40,11 +40,14 @@ project *in place*.
 
 - **Lazy creation.** A root's mirror doesn't exist until the first
   file-mutating tool call touches it (`RootMirrorManager._ensure`). At that
-  point `<root>/.kodo/` and a minimal `kodo.md` marker are scaffolded
-  (`ProjectLayout.scaffold_kodo_dir`), the mirror is `git init`'d, and
+  point `<root>/.kodo/` and a starter `kodo.md` (for the user's standing
+  instructions, NOTES.md §3; one that holds text is never overwritten) are
+  scaffolded (`ProjectLayout.scaffold_kodo_dir`), the mirror is `git init`'d, and
   `info/exclude` is seeded with `_KODO_EXCLUDES` (`.kodo/`, `.git/`,
   `node_modules/`, `.venv/`, `__pycache__/`, build/cache dirs, ...) — on top
-  of whatever `.gitignore` the project itself already has.
+  of whatever `.gitignore` the project itself already has. `.kodo/checkpoints/`
+  is also how Kōdo recognises a folder it has already set up
+  (`ProjectLayout.is_scaffolded`).
 - **Baseline commit.** `init()` immediately commits whatever already exists
   under the root as `"init: kodo mirror baseline"`. This matters: it means
   undoing the very first tool-call commit restores files to their real

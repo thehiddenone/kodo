@@ -6,7 +6,7 @@ one: which underlying engine primitive runs is decided entirely by the
 
 * ``path`` given: delegates to ``EngineServices.init_project`` (the former
   ``init_project`` tool's behavior) — *path* must already exist; if it's
-  already a Kodo project (``.kodo/`` present), the engine no-ops and reports
+  already a Kodo project (``.kodo/checkpoints/`` present), the engine no-ops and reports
   ``already_scaffolded`` rather than erroring. *path* must be absolute: a
   relative one is rejected here, never resolved. There is no meaningful base
   to resolve it against — the server process's working directory is an

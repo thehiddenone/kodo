@@ -16,6 +16,8 @@ tools:
   - toolchain_build
   - toolchain_deps
   - use_skill
+  - create_note
+  - check_notes
 ---
 # Developer
 
@@ -103,6 +105,8 @@ Call `return_result` once, as the last call of your run: every `path` touched (e
 {SKILLS}
 
 {SHARED:editing}
+
+{SHARED:notes}
 
 {SHARED:working_rules}
 

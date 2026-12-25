@@ -82,6 +82,8 @@ then the prompt body. The loader reads these keys and ignores any other:
   `{SHARED:editing}` in the body. Without such a tool, `{SHARED:editing}` is
   refused.
 - `run_subagent` requires a non-empty `subagents:` list.
+- `check_notes` returns file paths, so grant `read_file` with it. An agent that
+  also holds `create_note` includes `{SHARED:notes}`.
 
 ## 4. A top-level agent's `<name>.json`
 
@@ -182,6 +184,7 @@ role must be produced by some agent. An unmet required need refuses the spawn.
 | `{SHARED:findings_critic}` | The critic half of the findings protocol. |
 | `{SHARED:escalation}` | How to hand a blocker back through `reason`. Pairs with `author_output`. |
 | `{SHARED:dependencies}` | The `DEPENDENCIES.md` contract, for agents that read or write it. |
+| `{SHARED:notes}` | How to work with notes from earlier sessions: look first, read what is relevant, store what a later session needs. For agents that hold `create_note`; not enforced by the loader. |
 | `{SHARED:callouts}` | The `<kodo_info>`-style callouts. For top-level agents; a sub-agent's callouts are drawn by the client. |
 | `{SKILLS}` | The skills catalog. Required exactly when `use_skill` is granted. |
 | `{PHASE:initial}` … `{/PHASE}` | Text kept only on an author's first pass. |

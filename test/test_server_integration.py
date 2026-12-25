@@ -1843,6 +1843,12 @@ async def test_server_creates_the_skills_root_on_startup(
     assert (_temp_home / ".kodo" / "skills").is_dir()
 
 
+async def test_server_creates_the_notes_folder_on_startup(
+    server: TestServer, _temp_home: Path
+) -> None:
+    assert (_temp_home / ".kodo" / "notes").is_dir()
+
+
 async def test_skills_list_returns_installed_skills_and_the_root(
     ws: aiohttp.ClientWebSocketResponse, _temp_home: Path
 ) -> None:

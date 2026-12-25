@@ -107,7 +107,7 @@ The plan is to bring the modes together: the Problem Solver would learn to work 
 
 This is the pipeline as designed and as it exists in code. "Exists in code" and "reliably produces something good" are not the same claim; see above.
 
-1. **Init** — `Kōdo: Create New Project` lays down `.kodo/` (with the `kodo.md` manifest), `specs/`, `src/`, and `test/`.
+1. **Init** — `Kōdo: Create New Project` lays down `.kodo/` (with a `kodo.md` for your standing instructions), `specs/`, `src/`, and `test/`.
 2. **Prompt** — describe your idea in the WebView. The Narrative Author drafts a top-level description, optionally after investigating your existing code and the web.
 3. **Architecture** — the Architect splits the work into components and emits a dependency graph, which Kōdo later uses to schedule integration tests.
 4. **Per-component specs** — for each component, author/critic pairs iterate on Requirements, then Functional Design, then a Test Plan, with an approval gate between every stage.
@@ -126,8 +126,10 @@ A Kōdo project keeps its specifications and documentation apart from the code g
 specs/    specification and documentation files — narrative, responsibilities, per-component specs
 src/      generated source code — all components and modules, including entry points
 test/     generated unit tests, integration tests, and the end-to-end test
-.kodo/    Kōdo working state — kodo.md manifest, checkpoint mirror (git), settings, logs
+.kodo/    kodo.md with your standing instructions, plus Kōdo's working state — checkpoint mirror (git), settings, logs
 ```
+
+What you write in `.kodo/kodo.md`, Kōdo's main agent follows in every session of that project: how to run the tests, what never to do, which language to answer in. `~/.kodo/kodo.md` does the same for all your projects. The main agent passes on what applies when it hands work to a sub-agent.
 
 Loosely, specs should relate to generated code the way source relates to a compiled binary. That's the intent, not yet a property of the system (see [Concept](#concept)). You own `specs/`, and you approve or reject everything agents write to `src/` and `test/`.
 

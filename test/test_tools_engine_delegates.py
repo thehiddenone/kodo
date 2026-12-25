@@ -20,7 +20,7 @@ import pytest
 
 from kodo.project import ProjectLayoutError
 from kodo.runtime import SessionState
-from kodo.tools import DISPATCHABLE_TOOLS_BY_NAME, RootPath, ToolDispatcher
+from kodo.tools import DISPATCHABLE_TOOLS_BY_NAME, RootPath, SessionInfo, ToolDispatcher
 from kodo.toolspecs import requires_intent
 
 _INTENT = "exercise this tool in a behavior test"
@@ -149,6 +149,12 @@ class _Services:
             bool: Always ``True``.
         """
         return True
+
+    def session_info(self) -> SessionInfo:
+        """Return a session with no working directory and notes off."""
+        return SessionInfo(
+            session_id="sess-main", session_name="Main", working_dir="", notes_enabled=False
+        )
 
     def root_paths(self) -> tuple[RootPath, ...]:
         """Return the one bound root.

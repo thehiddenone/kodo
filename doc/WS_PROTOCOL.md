@@ -1125,6 +1125,29 @@ the user had typed it, so the session is an ordinary interactive one.
 `agent.handoff` is live only, never persisted or replayed, so a reload can't
 open a second session.
 
+### 5.9o `user.notes` — notes attached to a prompt
+
+Sent right after a user prompt is persisted, and only when the engine attached
+at least one note to it, which happens only under `notes.delivery:
+"match_prompt"` (doc/NOTES.md §6.2). Modelled on `user.attachments` (§5.9),
+except that there is no event for an empty set.
+
+```json
+{ "type": "user.notes",
+  "notes": [ { "name": "Upload tests need the fake S3 server", "category": "testing",
+               "scope": "project",
+               "path": "/Users/me/proj/.kodo/notes/20261224-150211-upload-tests-need-the-fake-s3-server.md" } ] }
+```
+
+`scope` is `"global"` (`~/.kodo/notes`) or `"project"` (the working directory's
+`.kodo/notes`). `path` is absolute. The client shows each note as a chip on the
+user's bubble, labelled with `name`; clicking it opens the file, like an
+attachment chip.
+
+A note is attached at most once per session. The model gets the notes' headers
+as part of the message; the client never sees that text, and the bubble shows
+the prompt as typed.
+
 ### 5.10 `error` — unsolicited server error
 
 For errors not tied to a specific request. Errors tied to a request are returned as `response` payloads with an `error` field (§2.2).
@@ -1151,6 +1174,8 @@ Pushed once after `hello.ack` when the resumed session has prior turns, so a fre
 **Hydration is one file at a time, never a server-side merge of several.** `entries` mirrors the main `session.jsonl` alone; `subsessions` maps every subsession referenced by an `entries` divider to that subsession's own entries, read from exactly its own `<id>.jsonl` (`HistoryProjector.full_history` — doc/SESSIONS.md). The client places each `subsessions[id]` array right after that subsession's `subsession_start` divider itself, in one deterministic pass — it never has to reconcile a flat, pre-merged array against whatever it already holds live by tool-call id (the source of several previous reconnect bugs — see doc/SESSIONS.md's "User experience (dividers)" section).
 
 Entries mirror the WebView's session model. `user_message`, `assistant_response`, and `tool_call` entries additionally carry `ts` — the persisted line's ISO-8601 UTC timestamp (`TransientStore.__append_line` stamps every line with one on write; `HistoryProjector._message_to_entries` passes it straight through). It exists solely for kodo-vsix's opt-in "Show Timestamps" display (its own `~/.kodo/etc/ui-settings.json`, never sent to or read by the server) — no other entry kind carries it, and nothing server-side reads it back. Context-bearing entries (`user_message`, `assistant_response`, `tool_call`) and `thinking_block` are rehydrated (thinking is persisted in `session.jsonl` as part of the assistant message's content, so it survives reload and replays as a collapsible block, toggleable exactly like a live one — see SESSIONS.md "Thinking blocks"). Display-only entries `subsession_start` / `subsession_end` (the takeover dividers, now also carrying `subsessionId`) and `subagent_task` (`{content}` — the structured task brief a sub-agent was seeded with, reconstructed from its `kind="subagent_task"` seed message; rendered as a card, never as a user bubble) are also replayed, as is `nudge` (`{uiText, reasons, mode, source}` — reconstructed from its `kind="nudge"` message the same way, §5.9e; a legacy session persisted under either former `kind` — `agent_unstuck_nudge` or `cyclic_thinking_notice` — reshapes into this same entry, backward-compatibly), `agent_stuck_critical` (`{message}` — reconstructed from its bare `agent_stuck_critical` marker, §5.9f), `agent_cyclic_thinking_critical` (`{message}` — reconstructed from its bare `agent_cyclic_thinking_critical` marker, §5.9g), `agent_think_in_tool_call_critical` / `agent_tool_call_cyclic_critical` (`{message}` — reconstructed the same way, §5.9h), and a benchmark session's `harbor_job` / `harbor_trial` / `harbor_finished` markers (§5.9k, §5.9l — replayed verbatim, `{type, …}` with the live event's own snake_case fields; `harbor_job` carries the run's request, `job_dir`, `log_path` and `started_at`). Other display-only entries (status) are still ephemeral and dropped on rehydrate.
+
+A `user_message` entry whose prompt had notes attached carries `notes: [{name, category, scope, path}]`, the same objects as in `user.notes` (§5.9o). The field is absent when there were none.
 
 A `kodo_web_search` `tool_call` entry additionally carries `webSearchNotes: string[]` — its live narration (§5.5e), read back from the best-effort sidecar file rather than from `session.jsonl` (empty if the run was aborted before it flushed, or for every non-`kodo_web_search` tool call).
 
@@ -1661,7 +1686,7 @@ A workspace already open (`hasWorkspace`): the command just asks for a project n
 
 No workspace open (since 2026-12-21): the command shows `pickWorkspaceHomeFolder` — the same picker §6.10 uses — to choose the folder the project goes **in**, asks for the name, and sends `project.create` with **`{name, parent}`**. The server makes `parent` the session's physical root first (exactly what §6.10 does with the folder its dialog returns) and reserves the slug-named child under it. Nothing is added to the window and nothing reloads; the project becomes the session's working directory (`state.working_dir`, §5.1), which the user can open from the session header. (Until then this path offered "Select Folder for New Workspace…" / "Open .code-workspace File…", reloaded the window into the choice, and resumed the name prompt after the reload through a `kodo.pendingCreateProjectArmedAt` marker. That marker survives only for the disconnected-session variant, whose reconnect still reloads the window — §7.1b's manual-reconnect bullet.)
 
-In every case the created project's `kodo.md` is opened in an editor, and the information toast points at the session header's button.
+In every case the created project's `.kodo/kodo.md` is opened in an editor, and the information toast points at the session header's button. The file is a starter for the user's standing instructions (doc/NOTES.md §3): one HTML comment that explains what to write there. Creating a project never overwrites text the user already wrote into it, not even with `force`; `project.create.error` for a `path` without `force` now means that the folder is already a Kōdo project, that is, it has a `.kodo/checkpoints/`.
 
 ### 6.11 `workspace.confirm_folder` — RETIRED
 
@@ -1776,10 +1801,10 @@ See the `project_kodo_workspace_session_linkage` memory for the full design-deci
 
 ### 7.1c Guided mode joins Problem Solver's multi-root binding — `project.set`/`project.bound` removed
 
-**Added 2026-07-24.** Guided mode used to bind exactly one project per session via a dedicated `project.set` (client→server) / `project.bound` (server→event) exchange: `WorkflowEngine._current_project`/`_layout` (immutable once set — a second, different `project.set` was rejected with `EVT_ERROR`), validated against `ProjectLayout.validate()` (`.kodo/kodo.md` with a `# Kodo Project` heading), resolved through a dedicated `ProjectPathResolver` that confined every relative path to that one root. **All of this is gone.** Guided mode now shares Problem Solver's mechanism outright, top to bottom:
+**Added 2026-07-24.** Guided mode used to bind exactly one project per session via a dedicated `project.set` (client→server) / `project.bound` (server→event) exchange: `WorkflowEngine._current_project`/`_layout` (immutable once set — a second, different `project.set` was rejected with `EVT_ERROR`), validated against `ProjectLayout.validate()` (`.kodo/kodo.md`, then a project manifest, with a `# Kodo Project` heading), resolved through a dedicated `ProjectPathResolver` that confined every relative path to that one root. **All of this is gone.** Guided mode now shares Problem Solver's mechanism outright, top to bottom:
 
 - **No binding step at all.** `MSG_PROJECT_SET`/`EVT_PROJECT_BOUND` no longer exist on the wire. A Guided session's bound roots are exactly its `workspace.folders` (§7.1, §7.1b) — the live VS Code workspace folders, or the locked/bound-directories fallback (§7.1b's "disconnected/isolated operation" extension) when disconnected — precisely the mechanism §7.1b already documents for Problem Solver. `_root_paths()`/`_has_workspace()`/`_make_resolver()` (`kodo/runtime/_engine/_core.py`) no longer branch on the selected top-level agent at all.
-- **No project validation gate.** A bound root no longer needs a pre-existing `.kodo/kodo.md`; like Problem Solver, `.kodo/kodo.md` is scaffolded lazily on first checkpoint commit (`RootMirrorManager.prepare`), or fully laid out (`specs/`/`src/`/`test/` + `kodo.md`) by `scaffold_new_project` — already granted to the Guide, and now actually reachable: previously calling it from Guided mid-session created an orphaned workspace folder Guided's single-root resolver couldn't see.
+- **No project validation gate.** A bound root no longer needs a pre-existing `.kodo/kodo.md`, which is no manifest any more but the user's standing instructions (doc/NOTES.md §3); like Problem Solver, a starter `.kodo/kodo.md` is scaffolded lazily on first checkpoint commit (`RootMirrorManager.prepare`), or fully laid out (`specs/`/`src/`/`test/` + `kodo.md`) by `scaffold_new_project` — already granted to the Guide, and now actually reachable: previously calling it from Guided mid-session created an orphaned workspace folder Guided's single-root resolver couldn't see.
 - **A session may have N bound projects.** `get_root_paths` returns one entry per bound project (`{name, path}`, same shape Problem Solver has always returned). The Guide picks which project a given piece of work belongs to and folder-prefixes every path it hands to a pipeline sub-agent accordingly (below) — *how* it should split or sequence work across several projects is a prompt-level policy question left for future work, not something this wire/mechanism change decides.
 - **Pipeline document paths are now logical, folder-prefixed paths** — identical convention to every other `LogicalPathResolver`-resolved path in the system (`find_files`'s `root`, `run_command`'s `working_dir`, ...): `"billing-service/specs/requirements/auth.md"`, not the old bare `"specs/requirements/auth.md"`. This applies to every pipeline sub-agent's `input_paths`/`paths`/`for_revision_paths` (`kodo.agents.subagents.specs._shapes`), which are exactly the fields a `run_subagent_<name>` tool declares. `kodo.guided_state`'s evolution-log functions (`shadow_path`/`is_tracked`/...) are unaffected — they only ever see an already-resolved absolute path plus the specific bound root it belongs to (looked up via the new `kodo.tools.root_for(roots, resolved_path)` helper, a longest-matching-root lookup — see the callers in `guided_dev_status`, `record_guided_revision`, the engine's critic-verdict recording, and document finalization).
 - **`rollback` (the LLM-facing tool, Guided-only) gained a required `root` input** — a `get_root_paths` name — since a target commit SHA alone no longer identifies which of N bound projects to roll back. The checkpoint-UI-driven `checkpoint.rollback` WS message (§8) is unaffected — it already took an explicit `root`.
@@ -3345,6 +3370,29 @@ isn't up to date, exactly like `ds4.install`: every pinned build, not only
 the one that model runs on (D43; the same lock serializes it with
 `ds4.install`), so the section is optional. Launching a model whose build is missing or at an older commit
 fails with a message naming the build and pointing here.
+
+### 7.6q `notes_settings.get` / `notes_settings.set` — how notes reach an agent
+
+Control connection only, same framing as §7.6d. Backs the "Notes" section of
+the Kōdo Settings panel. Reads and writes `notes.delivery`
+(doc/SETTINGS.md §2.9, doc/NOTES.md §6) in `~/.kodo/etc/settings.json`.
+
+```json
+{ "type": "notes_settings.get" }
+```
+
+→ `notes_settings.get.ack` `{ "delivery": "on_demand" }`
+
+```json
+{ "type": "notes_settings.set", "delivery": "match_prompt" }
+```
+
+→ `notes_settings.set.ack` `{ "delivery": "match_prompt" }`, the value as
+stored, so the panel refreshes from the response alone.
+
+`delivery` is `"on_demand"`, `"match_prompt"` or `"list_all"`. Both directions
+replace a missing or unknown value by `"on_demand"` rather than erroring. The
+engine reads the setting at each prompt, so `.set` needs no `config.reload`.
 
 ### 7.7 ⟪planned⟫ — standalone rules management, credential push
 

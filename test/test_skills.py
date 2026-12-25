@@ -9,6 +9,7 @@ skill degrades to a visible, deletable row and never raises past the caller.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -27,6 +28,16 @@ from kodo.agents import (
     shared_token,
 )
 from kodo.agents.subagents import SPEC_KEYS, SPEC_SHAPES
+from kodo.notes import (
+    NOTE_CATEGORIES,
+    NOTE_KEYWORD_MAX_CHARS,
+    NOTE_KEYWORDS_MAX,
+    NOTE_NAME_MAX_CHARS,
+    NOTE_NAME_MAX_WORDS,
+    NOTE_TEXT_MAX_CHARS,
+    SCOPE_GLOBAL,
+    NoteStore,
+)
 from kodo.skills import (
     BUILTIN_SKILL_PREFIX,
     BUILTIN_SKILLS_DIR,
@@ -348,6 +359,7 @@ def test_store_get_returns_none_when_the_name_cannot_be_resolved(
 
 _SHIPPED = (
     "kodo-agent-format",
+    "kodo-notes",
     "kodo-pipeline-patterns",
     "kodo-prompt-writing",
     "kodo-tool-selection",
@@ -424,7 +436,7 @@ def test_install_local_skill_refuses_the_reserved_prefix(tmp_path: Path) -> None
     assert not (tmp_path / "skills" / name).exists()
 
 
-def test_kodo_ships_exactly_the_four_builder_skills() -> None:
+def test_kodo_ships_exactly_these_skills() -> None:
     store = SkillStore(Path("/nonexistent-user-root"))
     shipped = [skill for skill in store.entries() if skill.builtin]
     assert tuple(skill.name for skill in shipped) == _SHIPPED
@@ -460,6 +472,25 @@ def test_the_agent_format_skill_documents_every_key_shape_and_block() -> None:
 def test_the_prompt_writing_skill_cites_every_lint_rule() -> None:
     body = _shipped_body("kodo-prompt-writing")
     assert [rule for rule in LINT_RULES if f"`{rule}`" not in body] == []
+
+
+def test_the_notes_skill_documents_every_category_key_and_limit(tmp_path: Path) -> None:
+    body = _shipped_body("kodo-notes")
+    note = NoteStore(tmp_path / "notes", within=tmp_path, scope=SCOPE_GLOBAL).create(
+        name="n", category="other", keywords=["k"], text="t", session_id="s", session_name="S"
+    )
+    keys = re.findall(r"(?m)^(\w+):", note.path.read_text(encoding="utf-8"))
+    assert keys
+    assert [key for key in keys if f"`{key}`" not in body] == []
+    assert [name for name in NOTE_CATEGORIES if f"`{name}`" not in body] == []
+    for limit in (
+        f"1 to {NOTE_NAME_MAX_WORDS} words",
+        f"at most {NOTE_NAME_MAX_CHARS} characters",
+        f"1 to {NOTE_KEYWORDS_MAX} entries",
+        f"at most {NOTE_KEYWORD_MAX_CHARS} characters",
+        f"at most {NOTE_TEXT_MAX_CHARS:,} characters",
+    ):
+        assert limit in body
 
 
 # ---------------------------------------------------------------------------

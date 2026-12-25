@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from kodo.security import SandboxSecurityLayer, SecurityDecision, SecurityLayer
-from kodo.tools import DISPATCHABLE_TOOLS_BY_NAME
+from kodo.tools import DISPATCHABLE_TOOLS_BY_NAME, SessionInfo
 
 _OUTSIDE = "/usr/local/kodo-sandbox-test/target.txt"
 
@@ -335,6 +335,11 @@ class _FakeWorkspaceServices:
 
     def root_paths(self) -> tuple[object, ...]:
         return self._root_paths
+
+    def session_info(self) -> SessionInfo:
+        return SessionInfo(
+            session_id="sess-main", session_name="Main", working_dir="", notes_enabled=False
+        )
 
     def project_root(self) -> object | None:
         return None

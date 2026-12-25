@@ -55,6 +55,10 @@ _log = logging.getLogger(__name__)
 _ALLOWED_TOOLS = frozenset(
     {
         "ask_user",
+        # The engine switches notes off in a headless run: the first finds
+        # nothing and the second writes nothing. Neither is a sandbox denial.
+        "check_notes",
+        "create_note",
         "finalize_project",
         "find_files",
         "find_text_in_files",

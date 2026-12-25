@@ -16,6 +16,7 @@ import pytest
 
 from kodo.security import SecurityDecision, SecurityLayer, analyze_command, evaluate_command
 from kodo.shellparser import parse_powershell_command
+from kodo.tools import SessionInfo
 
 
 @pytest.fixture(autouse=True)
@@ -719,6 +720,11 @@ class _FakeWorkspaceServices:
 
     def root_paths(self) -> tuple[object, ...]:
         return self._root_paths
+
+    def session_info(self) -> SessionInfo:
+        return SessionInfo(
+            session_id="sess-main", session_name="Main", working_dir="", notes_enabled=False
+        )
 
     def project_root(self) -> object | None:
         return None

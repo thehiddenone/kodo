@@ -33,6 +33,7 @@ from kodo.tools import (
     AgentReview,
     AgentWorkshopLike,
     RootPath,
+    SessionInfo,
     ToolDispatcher,
 )
 from kodo.toolspecs import (
@@ -138,6 +139,9 @@ class _FakeServices:
     ) -> None:
         self._has_workspace = has_workspace
         self._root_paths = root_paths
+        self.info = SessionInfo(
+            session_id="sess-main", session_name="Main", working_dir="", notes_enabled=True
+        )
         self.catalog = _FakeCatalog()
         # The real Agent Builder service, over a temp user root, for the tests
         # that dispatch builder tools; left unset everywhere else.
@@ -161,6 +165,9 @@ class _FakeServices:
 
     def root_paths(self) -> tuple[RootPath, ...]:
         return self._root_paths
+
+    def session_info(self) -> SessionInfo:
+        return self.info
 
     async def run_subagent(
         self,
@@ -620,6 +627,43 @@ async def test_use_skill_compliance(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     _assert_compliant("use_skill", await _dispatch(d, "use_skill", {"name": "ghost"}))
     _assert_compliant("use_skill", await _dispatch(d, "use_skill", {"name": "../etc"}))
     _assert_compliant("use_skill", await _dispatch(d, "use_skill", {}))
+
+
+@pytest.mark.asyncio
+async def test_note_tools_compliance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    services = _FakeServices()
+    d = _make_dispatcher(tmp_path, services=services)
+    note: dict[str, object] = {
+        "name": "Tests need a server",
+        "category": "testing",
+        "keywords": ["Server"],
+        "text": "Start it first.",
+        "scope": "global",
+    }
+
+    created = _assert_compliant("create_note", await _dispatch(d, "create_note", note))
+    assert created["keywords"] == ["server"]
+    found = _assert_compliant(
+        "check_notes", await _dispatch(d, "check_notes", {"keywords": ["server"]})
+    )
+    assert found["total"] == 1
+
+    # No match, no working directory, bad input, and notes switched off.
+    _assert_compliant("check_notes", await _dispatch(d, "check_notes", {"keywords": ["x"]}))
+    _assert_compliant("check_notes", await _dispatch(d, "check_notes", {}))
+    _assert_compliant(
+        "create_note", await _dispatch(d, "create_note", {**note, "scope": "project"})
+    )
+    _assert_compliant("create_note", await _dispatch(d, "create_note", {}))
+    services.info = SessionInfo(
+        session_id="s", session_name="n", working_dir="", notes_enabled=False
+    )
+    _assert_compliant("create_note", await _dispatch(d, "create_note", note))
+    _assert_compliant("check_notes", await _dispatch(d, "check_notes", {"keywords": ["x"]}))
 
 
 # ---------------------------------------------------------------------------
@@ -1630,6 +1674,8 @@ def test_all_dispatchable_tools_are_covered() -> None:
         "wait",
         "remaining_time",
         "use_skill",
+        "create_note",
+        "check_notes",
         "list_local_llms",
         "read_hf_model",
         "read_gguf_header",

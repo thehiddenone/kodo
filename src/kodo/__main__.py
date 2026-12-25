@@ -5,7 +5,11 @@ and tool-definition diagnostics.
 would send for that agent, by calling the real runtime code rather than
 reimplementing it: :meth:`~kodo.agents.AgentRegistry.get` renders the
 agent's body with every ``{SHARED:…}`` block expanded — exactly as
-``kodo/server/_app.py`` does for a live session.
+``kodo/server/_app.py`` does for a live session. For an interactive top-level
+agent it also adds the user's standing instructions from ``~/.kodo/kodo.md``,
+built by the function the engine uses (:mod:`kodo.project`). Two things that a
+session adds are missing, because they depend on the session: the working
+directory's own ``kodo.md`` and the list of notes.
 
 An agent's granted tools are deliberately **not** part of that prompt; they
 reach the model through the LLM tool-definition ``tools`` argument, described by
@@ -92,7 +96,13 @@ from pathlib import Path
 from kodo.agents import PACKAGED_AGENTS_DIR, AgentLoadError, AgentRegistry, SubAgent
 from kodo.llms import find_cloud_vendor, get_local_registry
 from kodo.llms.llamacpp import build_openai_tools, get_local_model_manager
-from kodo.project import kodo_agents_dir, kodo_skills_dir, kodo_user_dir
+from kodo.project import (
+    kodo_agents_dir,
+    kodo_skills_dir,
+    kodo_user_dir,
+    read_standing_instructions,
+    render_standing_instructions,
+)
 from kodo.runtime import agent_tool_specs
 from kodo.skills import (
     GitNotAvailableError,
@@ -180,7 +190,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "-p",
         metavar="AGENT",
         dest="system_prompt",
-        help="Print AGENT's fully-rendered system prompt for --model/-m.",
+        help="Print AGENT's fully-rendered system prompt for --model/-m. For a top-level "
+        "agent you talk to, this includes your standing instructions from ~/.kodo/kodo.md, "
+        "but not a project's own kodo.md and not the list of notes.",
     )
     group.add_argument(
         "--tools",
@@ -360,6 +372,18 @@ def _run_system_prompt(model_arg: str | None, agent_name: str) -> int:
     registry, agent, code = _resolve(model_arg, agent_name)
     if registry is None or agent is None:
         return code
+
+    if agent.is_top_level and registry.is_interactive(agent_name):
+        # Reading only: an old project manifest at this path counts as empty and
+        # is left for the engine to replace.
+        instructions = read_standing_instructions(kodo_user_dir() / "kodo.md")
+        if instructions.global_file.warning:
+            print(f"Warning: {instructions.global_file.warning}", file=sys.stderr)
+        agent = registry.get(
+            agent_name,
+            autonomous=False,
+            context_blocks=(render_standing_instructions(instructions),),
+        )
 
     print(agent.system_prompt)
     return 0

@@ -3,7 +3,7 @@
 This package is a dedicated import tier **between** ``toolspecs`` (T2) and
 ``subagents``/``llms`` (T3): it may import only from T0/T1/T2 (``common``,
 ``project``, ``toolchains``, ``state``, ``security``, ``transport``,
-``guided_state``, ``skills``, ``toolspecs``) and is consumed from above by
+``guided_state``, ``skills``, ``notes``, ``toolspecs``) and is consumed from above by
 ``runtime``.  It
 must never import ``subagents``, ``llms``, or ``runtime`` — the collaborators
 those would provide are expressed here as structural Protocols
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from ._add_local_llm_quant import AddLocalLlmQuantTool
 from ._ask_user import AskUserTool
+from ._check_notes import CheckNotesTool
 from ._context import (
     AgentReview,
     AgentReviewConcern,
@@ -35,12 +36,14 @@ from ._context import (
     RootPath,
     SecurityDecisionLike,
     SecurityLike,
+    SessionInfo,
     SessionLike,
     ToolContext,
 )
 from ._copy_builtin_agent import CopyBuiltinAgentTool
 from ._create_directory import CreateDirectoryTool
 from ._create_file import CreateFileTool
+from ._create_note import CreateNoteTool
 from ._disable_autonomous_mode import DisableAutonomousModeTool
 from ._dispatch import (
     DISPATCHABLE_TOOLS_BY_NAME,
@@ -65,6 +68,7 @@ from ._lint_agent import LintAgentTool
 from ._list_agents import ListAgentsTool
 from ._list_local_llms import ListLocalLlmsTool
 from ._list_tools import ListToolsTool
+from ._note_stores import global_note_store, project_note_store
 from ._paths import (
     LogicalPathResolver,
     NoWorkspaceError,
@@ -108,8 +112,10 @@ __all__ = [
     "ApprovalLike",
     "AddLocalLlmQuantTool",
     "AskUserTool",
+    "CheckNotesTool",
     "CreateDirectoryTool",
     "CreateFileTool",
+    "CreateNoteTool",
     "DisableAutonomousModeTool",
     "EditAgentTool",
     "EditFileTool",
@@ -155,6 +161,7 @@ __all__ = [
     "SetMtpHeadsTool",
     "SecurityDecisionLike",
     "SecurityLike",
+    "SessionInfo",
     "SessionLike",
     "Tool",
     "ToolContext",
@@ -169,6 +176,8 @@ __all__ = [
     "WriteAgentTool",
     "compute_new_content",
     "document_status",
+    "global_note_store",
+    "project_note_store",
     "resolve_logical",
     "resolve_within",
     "root_for",

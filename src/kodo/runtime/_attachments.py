@@ -195,6 +195,22 @@ def inject_attachments(clean_text: str, items: list[tuple[str, str]]) -> str:
     return f"{clean_text}\n\n{tags}"
 
 
+def inject_notes(prompt: str, block: str) -> str:
+    """Add the block of attached notes to an expanded prompt (doc/NOTES.md §6.2).
+
+    Goes after :func:`inject_attachments`. Used when a prompt is submitted and
+    when it is rebuilt from the session log, so that both give the same text.
+
+    Args:
+        prompt: The user's text with its attachment tags.
+        block: The ``<kodo_notes>`` block, or ``""``.
+
+    Returns:
+        str: The text the model gets.
+    """
+    return f"{prompt}\n\n{block}" if block else prompt
+
+
 def _escape_attr(value: str) -> str:
     """Escape a string for safe use inside a double-quoted XML attribute."""
     return (

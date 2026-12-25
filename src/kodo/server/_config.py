@@ -185,6 +185,11 @@ _DEFAULT_USER_SETTINGS: dict[str, object] = {
     # commands, and resolved by AgentRegistry.default_top_agent(), which
     # ignores a value naming an unknown or non-selectable agent.
     "default_agent": "",
+    # How the notes agents store reach an agent (doc/NOTES.md §6, doc/SETTINGS.md
+    # §2.9): "on_demand" | "match_prompt" | "list_all". Exposed in the Kōdo
+    # Settings webview panel's "Notes" section via the notes_settings.get/.set
+    # WS commands, read through kodo.runtime.notes_delivery().
+    "notes": {"delivery": "on_demand"},
 }
 
 _log = logging.getLogger(__name__)

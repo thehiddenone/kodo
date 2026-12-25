@@ -1757,7 +1757,12 @@ class SubagentMixin:
         :class:`~kodo.llms.UnrecoverableError` are the two deliberate
         exceptions — both belong to the session, not to this sub-agent.
         """
-        agent = self._registry.get(name, self._session.effective_autonomous, phase)
+        agent = self._registry.get(
+            name,
+            self._session.effective_autonomous,
+            phase,
+            context_blocks=self._prompt_context.blocks_for(name),
+        )
         plugin, model_id, routing = await self._resolve_plugin(agent.capability)
         dispatcher = self._make_dispatcher(name, subsession_id, findings_key=findings_key)
         leaf_tools = agent_tool_specs(self._registry, agent)

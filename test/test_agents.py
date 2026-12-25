@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from kodo.agents import (
+    ALL_PHASES,
+    PACKAGED_AGENTS_DIR,
     SHARED_FILE_PREFIX,
     SKILLS_TOKEN,
     SUBAGENTS_SUBDIR,
@@ -27,7 +29,7 @@ from kodo.plan import (
     PLAN_TASKS_FIELD,
 )
 from kodo.skills import SkillStore
-from kodo.toolspecs import ALL_TOOLS, USE_SKILL, ToolSpec
+from kodo.toolspecs import ALL_TOOLS, CHECK_NOTES, CREATE_NOTE, READ_FILE, USE_SKILL, ToolSpec
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -304,6 +306,68 @@ def test_registry_leaves_an_agent_with_no_optional_blocks_alone(tmp_path: Path) 
     prompt = AgentRegistry(tmp_path).get("plain").system_prompt
     assert "The shared rules." not in prompt
     assert prompt == f"Just the body.\n\n{_REQUIRED_TEXT}"
+
+
+def test_context_blocks_go_before_the_closing_security_block(tmp_path: Path) -> None:
+    """The security block stays last, so it outranks what the user wrote."""
+    _write_preamble(tmp_path)
+    body = f"Body.\n\n{shared_token('working_rules')}\n\n{shared_token('security')}\n"
+    _write_agent(tmp_path, "agent_a", "name: agent_a\n", body)
+    registry = AgentRegistry(tmp_path)
+
+    prompt = registry.get("agent_a", context_blocks=("## One\n1", "", "## Two\n2")).system_prompt
+
+    assert prompt == (
+        f"Body.\n\n{_WORKING_RULES_TEXT}\n\n## One\n1\n\n## Two\n2\n\n{_SECURITY_TEXT}"
+    )
+
+
+def test_context_blocks_go_last_when_security_does_not_close_the_prompt(tmp_path: Path) -> None:
+    _write_preamble(tmp_path)
+    _write_agent(tmp_path, "agent_a", "name: agent_a\n", f"{_REQUIRED_TOKENS}\n\nThe end.\n")
+    prompt = AgentRegistry(tmp_path).get("agent_a", context_blocks=("## One",)).system_prompt
+    assert prompt == f"{_REQUIRED_TEXT}\n\nThe end.\n\n## One"
+
+
+def test_context_blocks_are_plain_text(tmp_path: Path) -> None:
+    """Every substitution has run before, so braces in the text mean nothing."""
+    _write_preamble(tmp_path)
+    _write_agent(tmp_path, "agent_a", "name: agent_a\n", _shared("Body."))
+    text = "{SHARED:security} {SKILLS} {PHASE:revision}kept{/PHASE} {x}"
+    prompt = AgentRegistry(tmp_path).get("agent_a", context_blocks=(text,)).system_prompt
+    assert text in prompt
+
+
+@pytest.mark.parametrize("blocks", [(), ("",), ("", "")])
+def test_empty_context_blocks_leave_the_prompt_unchanged(
+    tmp_path: Path, blocks: tuple[str, ...]
+) -> None:
+    _write_preamble(tmp_path)
+    _write_agent(tmp_path, "agent_a", "name: agent_a\n", _shared("Body."))
+    registry = AgentRegistry(tmp_path)
+    assert registry.get("agent_a", context_blocks=blocks) == registry.get("agent_a")
+
+
+def test_every_builtin_agent_keeps_security_after_a_context_block() -> None:
+    """Every shipped prompt closes with the security block, so none falls back to the end."""
+    registry = AgentRegistry(PACKAGED_AGENTS_DIR)
+    security = (PACKAGED_AGENTS_DIR / f"{SHARED_FILE_PREFIX}security.md").read_text("utf-8").strip()
+    for agent in registry.all_agents():
+        for phase in ALL_PHASES:
+            prompt = registry.get(agent.name, phase=phase, context_blocks=("## Ctx",)).system_prompt
+            assert prompt.endswith(f"\n\n## Ctx\n\n{security}"), agent.name
+
+
+def test_a_shipped_tool_restriction_names_every_tool_the_agent_holds() -> None:
+    """ "Call no tool other than …" must not forbid a tool the same file grants."""
+    checked = 0
+    for path in sorted(PACKAGED_AGENTS_DIR.glob("**/*agent_*.md")):
+        agent = load_agent(path)
+        for sentence in re.findall(r"no tool other than [^.]*\.", agent.system_prompt):
+            checked += 1
+            missing = sorted(tool for tool in agent.tools if f"`{tool}`" not in sentence)
+            assert not missing, f"{agent.name}: {sentence}"
+    assert checked
 
 
 def test_registry_shared_file_not_loaded_as_agent(tmp_path: Path) -> None:
@@ -961,6 +1025,41 @@ def test_shipped_agent_with_write_tools_includes_the_editing_block(path: Path) -
         f"{path.name} grants {sorted(granted)} — the editing block must be present "
         f"exactly when it can change files"
     )
+
+
+@pytest.mark.parametrize("path", _shipped_agent_files(), ids=lambda p: p.stem)
+def test_shipped_agent_that_creates_notes_includes_the_notes_block(path: Path) -> None:
+    """An agent that finds notes also needs ``read_file`` to open them."""
+    tools = load_agent(path).tools
+    body = path.read_text(encoding="utf-8")
+    assert (shared_token("notes") in body) == (CREATE_NOTE.name in tools), path.name
+    if CREATE_NOTE.name in tools:
+        assert CHECK_NOTES.name in tools, path.name
+    if CHECK_NOTES.name in tools:
+        assert READ_FILE.name in tools, path.name
+
+
+def test_the_note_tools_are_granted_as_designed() -> None:
+    """doc/NOTES.md §5.3: writers hold both, readers only ``check_notes``."""
+    agents = {path: load_agent(path) for path in _shipped_agent_files()}
+    writers = {agent.name for agent in agents.values() if CREATE_NOTE.name in agent.tools}
+    readers = {agent.name for agent in agents.values() if CHECK_NOTES.name in agent.tools}
+    assert writers == {
+        "kodo_problem_solver",
+        "kodo_guide",
+        "kodo_developer",
+        "kodo_coder",
+        "kodo_test_coder",
+        "kodo_e2e_test_coder",
+        "kodo_architect",
+        "kodo_requirements_author",
+        "kodo_functional_designer",
+        "kodo_test_designer",
+        "kodo_e2e_test_designer",
+        "kodo_narrative_author",
+    }
+    critics = {agent.name for agent in agents.values() if agent.is_critic}
+    assert readers - writers == critics | {"kodo_planner", "kodo_investigator"}
 
 
 @pytest.mark.parametrize("path", _shipped_agent_files(), ids=lambda p: p.stem)

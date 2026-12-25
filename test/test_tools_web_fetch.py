@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from kodo.runtime import SessionState
-from kodo.tools import ToolDispatcher
+from kodo.tools import SessionInfo, ToolDispatcher
 from kodo.websearch import (
     AntiBotWallError,
     BrowserContent,
@@ -87,6 +87,12 @@ class _Services:
             bool: Always ``False``.
         """
         return False
+
+    def session_info(self) -> SessionInfo:
+        """Return a session with no working directory and notes off."""
+        return SessionInfo(
+            session_id="sess-main", session_name="Main", working_dir="", notes_enabled=False
+        )
 
     def root_paths(self) -> tuple[()]:
         """Return no roots.

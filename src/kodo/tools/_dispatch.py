@@ -30,9 +30,11 @@ from pathlib import Path
 from kodo.toolspecs import (
     ADD_LOCAL_LLM_QUANT,
     ASK_USER,
+    CHECK_NOTES,
     COPY_BUILTIN_AGENT,
     CREATE_DIRECTORY,
     CREATE_FILE,
+    CREATE_NOTE,
     DISABLE_AUTONOMOUS_MODE,
     EDIT_AGENT,
     EDIT_FILE,
@@ -83,6 +85,7 @@ from kodo.toolspecs import (
 
 from ._add_local_llm_quant import AddLocalLlmQuantTool
 from ._ask_user import AskUserTool
+from ._check_notes import CheckNotesTool
 from ._context import (
     EngineServices,
     GateLike,
@@ -94,6 +97,7 @@ from ._context import (
 from ._copy_builtin_agent import CopyBuiltinAgentTool
 from ._create_directory import CreateDirectoryTool
 from ._create_file import CreateFileTool
+from ._create_note import CreateNoteTool
 from ._disable_autonomous_mode import DisableAutonomousModeTool
 from ._edit_agent import EditAgentTool
 from ._edit_file import EditFileTool, compute_new_content
@@ -186,6 +190,8 @@ _TOOL_CLASSES: tuple[tuple[ToolSpec, type[Tool]], ...] = (
     (WAIT, WaitTool),
     (REMAINING_TIME, RemainingTimeTool),
     (USE_SKILL, UseSkillTool),
+    (CREATE_NOTE, CreateNoteTool),
+    (CHECK_NOTES, CheckNotesTool),
     (LIST_AGENTS, ListAgentsTool),
     (READ_AGENT, ReadAgentTool),
     (LIST_TOOLS, ListToolsTool),

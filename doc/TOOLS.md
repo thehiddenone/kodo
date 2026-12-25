@@ -51,14 +51,14 @@ place — the dispatch table in [tools/_dispatch.py](../src/kodo/tools/_dispatch
  T1  transport
         │
         ▼
- T0  common · project · guided_state · state · websearch
+ T0  common · project · guided_state · state · websearch · skills · notes
 ```
 
 **Hard rule:** `kodo.tools` may import only from T0/T1/T2 — in practice
 `kodo.guided_state`, `kodo.project`, `kodo.websearch` (the Playwright- and
 `curl_cffi`-backed fetch engine behind `query_search_engine`/`kodo_web_search` —
 doc/WEB_SEARCH.md — and the single-page fetch behind `read_webpage` —
-doc/READ_WEBPAGE.md), and
+doc/READ_WEBPAGE.md), `kodo.skills`, `kodo.notes` (doc/NOTES.md), and
 `kodo.toolspecs`. It must **never**
 import `subagents`, `llms`, or `runtime`. The collaborators it needs from
 higher tiers (the gate, the session, every engine-side operation) are
@@ -327,7 +327,15 @@ Protocols**, also defined in `_context.py`:
   empty), and the engine's `AgentReviewHandoff` posts it as callouts and,
   on concerns, offers Agent Builder (doc/AGENT_BUILDER.md §5.3,
   doc/WS_PROTOCOL.md §5.9n).
-  All three back the single `scaffold_new_project` tool, dispatched on which
+  **Added 2026-12-24:** `session_info()` returns a **`SessionInfo`** (a frozen
+  dataclass in `kodo.tools`): the **main** session's `session_id` and
+  `session_name`, the `working_dir` shown in the session header, and
+  `notes_enabled`, which is `False` in a headless run. It is read at the moment
+  of the call, because scaffolding changes the directory and the titler changes
+  the name. A tool needs it because `ToolContext.session_id` is the sub-agent's
+  own run id inside a sub-agent. It backs `create_note` and `check_notes`
+  (§5b).
+  `create_project`, `init_project` and `bootstrap_project` back the single `scaffold_new_project` tool, dispatched on which
   input the agent gave: no `path` and no workspace yet → `bootstrap_project`
   (resolves a workspace-home folder — interactively or, in autonomous mode,
   under `~/kodo-projects/` — then delegates to `create_project`); no `path`
@@ -482,6 +490,32 @@ the directory the command runs in is the same one the permission prompt was
 judged against — see doc/SECURITY.md §3.1a for why the scratch directory
 (and not `$HOME`, `physical_root`, or the OS temp directory) is the right
 fallback.
+
+---
+
+## 5b. `create_note` and `check_notes`
+
+The two tools store and find notes for later sessions
+([NOTES.md](NOTES.md)). Both are thin: `kodo.notes` holds the file format, the
+limits, the search and the check that no symlink leads out of a notes folder.
+
+- **Which folders.** `global_note_store()` and `project_note_store(working_dir)`
+  in [tools/_note_stores.py](../src/kodo/tools/_note_stores.py) are the one place
+  that knows them. The second returns `None` with no working directory, with one
+  that no longer exists, and with the home folder, whose `.kodo/notes` already
+  is the global folder.
+- **`create_note`** (`LOW`) writes one file and returns its path and
+  frontmatter. The spec leaves `requires_project` off, because only the project
+  scope needs a project, and the handler checks that. It also leaves
+  `modifies_files` off: the shared block that flag requires is about changing
+  the project's own files.
+- **`check_notes`** (`MINIMAL`) returns the headers of up to 20 matches, never
+  a text, plus `total` and the absolute `locations` of the folders. The path
+  resolver does not expand `~`, so `locations` is how an agent learns where to
+  point its file tools.
+- **Grants.** An agent that holds `create_note` includes `{SHARED:notes}`, and
+  one that holds `check_notes` also holds `read_file`. `test_agents.py` checks
+  both for the built-in agents; the loader does not.
 
 ---
 
@@ -1149,6 +1183,8 @@ Do **not** import `subagents`, `llms`, or `runtime` from the handler.
 | [plan/](../src/kodo/plan/) | The per-session work plan `get_plan` reads and `plan_step_forward` advances, created by the engine from a `planner: true` sub-agent's result (doc/PLANNING.md). A leaf package, so `tools` may import it. |
 | [project/_layout.py](../src/kodo/project/_layout.py) | `session_temp_dir(session_id)` — `~/.kodo/sessions/<id>/tmp`, the `temporary` scratch root (§5a). |
 | [skills/](../src/kodo/skills/) | `SkillStore`/`load_skill`/`render_catalog` — the user-installed Agent Skills `use_skill` reads (doc/SKILLS.md). A leaf package, so `tools` may import it. |
+| [notes/](../src/kodo/notes/) | `NoteStore`, the two searches and the two renderers behind `create_note`/`check_notes` (§5b, doc/NOTES.md). A leaf package, so `tools` may import it. |
+| [tools/_note_stores.py](../src/kodo/tools/_note_stores.py) | `global_note_store()`/`project_note_store()` — which notes folders a session uses. |
 | [subagents/_registry.py](../src/kodo/agents/_registry.py) | Validates each agent's `tools:` frontmatter against `ALL_TOOLS`; autonomous filtering. Renders no tool text into the prompt. |
 | [toolspecs/_describe.py](../src/kodo/toolspecs/_describe.py) | `tool_description()` — prose + dense `output_schema` sketch; the only tool text the model reads. |
 | [llms/anthropic/_claude.py](../src/kodo/llms/anthropic/_claude.py) | Converts `ToolSpec` → API `tools` param; parses `tool_use` → `ToolCallEvent`. |

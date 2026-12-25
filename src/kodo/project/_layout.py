@@ -15,14 +15,17 @@ Three concepts (see the ``project-kodo`` memory):
   :func:`kodo.tools.resolve_logical` for Problem Solver path resolution.
 
 * :class:`ProjectLayout` — the *single project* tier.  Rooted at a project
-  folder whose ``.kodo/`` directory holds ``kodo.md`` (the project manifest) and
-  owns ``specs/``, ``src/``, ``test/`` plus the git mirror checkpoints.
+  folder with ``specs/``, ``src/`` and ``test/``, whose ``.kodo/`` directory
+  holds the git mirror checkpoints and ``kodo.md`` (the user's standing
+  instructions for this project, :mod:`kodo.project._kodo_md`).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+
+from ._kodo_md import replace_old_manifest, write_starter_kodo_md
 
 
 def kodo_user_dir() -> Path:
@@ -45,6 +48,14 @@ def kodo_skills_dir() -> Path:
     handlers resolve the same root without either importing the other.
     """
     return kodo_user_dir() / "skills"
+
+
+def kodo_notes_dir() -> Path:
+    """``~/.kodo/notes/`` — the notes agents keep for every project (doc/NOTES.md §4).
+
+    The notes of one project are in :attr:`ProjectLayout.notes_dir`.
+    """
+    return kodo_user_dir() / "notes"
 
 
 def kodo_agents_dir() -> Path:
@@ -173,6 +184,11 @@ class WorkspaceLayout:
         return self.etc_dir / "settings.json"
 
     @property
+    def kodo_md(self) -> Path:
+        """``~/.kodo/kodo.md`` — the user's standing instructions for every project."""
+        return self.__root / "kodo.md"
+
+    @property
     def server_discovery(self) -> Path:
         """``~/.kodo/kodo-server`` — discovery file holding ``{pid, port}``."""
         return self.__root / "kodo-server"
@@ -274,7 +290,7 @@ class ProjectLayout:
 
     @property
     def kodo_md(self) -> Path:
-        """``<root>/.kodo/kodo.md`` — project manifest (lives under ``.kodo/``)."""
+        """``<root>/.kodo/kodo.md`` — the user's standing instructions for this project."""
         return self.kodo_dir / "kodo.md"
 
     @property
@@ -303,9 +319,24 @@ class ProjectLayout:
         return self.kodo_dir / "security.json"
 
     @property
+    def notes_dir(self) -> Path:
+        """``<root>/.kodo/notes/`` — the notes agents keep for this project."""
+        return self.kodo_dir / "notes"
+
+    @property
     def checkpoints_dir(self) -> Path:
         """``<root>/.kodo/checkpoints/`` — git mirror repository."""
         return self.kodo_dir / "checkpoints"
+
+    @property
+    def is_scaffolded(self) -> bool:
+        """Whether Kōdo has already set this folder up as a project.
+
+        The checkpoint mirror is the sign, because only Kōdo creates it. A
+        ``.kodo/`` holding nothing but a ``kodo.md`` the user wrote, or notes
+        an agent stored, is not a scaffolded project.
+        """
+        return self.checkpoints_dir.is_dir()
 
     # ------------------------------------------------------------------
     # Initialisation
@@ -315,19 +346,22 @@ class ProjectLayout:
         """Create the standard Kodo project layout under ``root``.
 
         Creates ``specs/``, ``src/``, ``test/``, ``.kodo/`` and
-        ``.kodo/kodo.md`` if absent.  Refuses to overwrite an existing
-        ``kodo.md`` unless ``force=True``.
+        ``.kodo/kodo.md`` if absent. Refuses a folder that is already a
+        project unless ``force=True``. Text the user wrote into ``kodo.md`` is
+        never overwritten, with or without ``force``.
 
         Args:
-            force (bool): Overwrite an existing project layout.
+            force (bool): Lay out a folder that is already a Kōdo project
+                again, adding whatever is missing.
 
         Raises:
-            ProjectLayoutError: ``kodo.md`` already exists and ``force`` is
-                ``False``.
+            ProjectLayoutError: The folder is already a project
+                (:attr:`is_scaffolded`) and ``force`` is ``False``.
         """
-        if self.kodo_md.exists() and not force:
+        if self.is_scaffolded and not force:
             raise ProjectLayoutError(
-                f"{self.kodo_md} already exists. Pass force=True to overwrite."
+                f"{self.root} is already a Kōdo project: {self.checkpoints_dir} exists. "
+                "Pass force=True to lay it out again."
             )
 
         self.root.mkdir(parents=True, exist_ok=True)
@@ -336,8 +370,7 @@ class ProjectLayout:
         self.test_dir.mkdir(exist_ok=True)
         self.kodo_dir.mkdir(exist_ok=True)
 
-        if not self.kodo_md.exists() or force:
-            self.kodo_md.write_text(_KODO_MD_TEMPLATE, encoding="utf-8")
+        self.__ensure_kodo_md()
 
     def init_existing(self) -> tuple[bool, bool]:
         """Augment an already-existing directory with the Kodo project layout.
@@ -347,20 +380,20 @@ class ProjectLayout:
         created when the directory is otherwise empty — no entries, or only
         entries whose name starts with a dot (e.g. ``.git/``,
         ``.gitignore``) — so pre-existing content is never touched. When
-        ``.kodo/`` already exists, ``root`` is already a Kodo project: this
+        ``root`` is already a Kodo project (:attr:`is_scaffolded`), this
         is a no-op success (nothing on disk is touched) rather than an
         error, so callers like ``scaffold_new_project`` can point at an
         already-scaffolded directory and simply succeed. Otherwise
-        ``.kodo/`` and ``kodo.md`` are created; the caller (via
-        ``RootMirrorManager.prepare``) follows up with the checkpoint git
+        ``.kodo/`` and a starter ``kodo.md`` are created if absent; the caller
+        (via ``RootMirrorManager.prepare``) follows up with the checkpoint git
         mirror and its mandatory baseline commit.
 
         Returns:
             tuple[bool, bool]: ``(scaffolded, already_scaffolded)``.
                 ``scaffolded`` is ``True`` if the directory was judged empty
                 and the standard ``specs/``/``src/``/``test/`` layout was
-                created. ``already_scaffolded`` is ``True`` if ``.kodo/``
-                was already present and nothing was done; in that case
+                created. ``already_scaffolded`` is ``True`` if ``root`` was
+                already a project and nothing was done; in that case
                 ``scaffolded`` is always ``False``.
 
         Raises:
@@ -372,7 +405,7 @@ class ProjectLayout:
                 f"{self.root} does not exist or is not a directory — scaffold_new_project "
                 "augments an existing project directory, it does not create one."
             )
-        if self.kodo_dir.exists():
+        if self.is_scaffolded:
             return False, True
 
         is_empty = all(entry.name.startswith(".") for entry in self.root.iterdir())
@@ -382,38 +415,27 @@ class ProjectLayout:
             self.test_dir.mkdir(exist_ok=True)
 
         self.kodo_dir.mkdir(exist_ok=True)
-        self.kodo_md.write_text(_KODO_MD_TEMPLATE, encoding="utf-8")
+        self.__ensure_kodo_md()
 
         return is_empty, False
 
     def scaffold_kodo_dir(self) -> None:
-        """Create ``.kodo/`` and a minimal ``kodo.md`` marker if absent.
+        """Create ``.kodo/`` and a starter ``kodo.md`` if absent.
 
         The lightweight counterpart of :meth:`init` used when Kōdo first touches
         an arbitrary directory (e.g. a Problem Solver workspace folder getting
-        its checkpoint mirror): it creates only ``.kodo/`` and the ``kodo.md``
-        marker — never ``specs/``, ``src/``, or ``test/`` — and never
-        overwrites an existing manifest.
+        its checkpoint mirror): it creates only ``.kodo/`` and ``kodo.md`` —
+        never ``specs/``, ``src/``, or ``test/`` — and never overwrites text
+        the user wrote. An old project manifest is replaced by the starter.
         """
         self.kodo_dir.mkdir(parents=True, exist_ok=True)
-        if not self.kodo_md.exists():
-            self.kodo_md.write_text(_KODO_MD_TEMPLATE, encoding="utf-8")
+        self.__ensure_kodo_md()
 
+    # ------------------------------------------------------------------
+    # Private helpers
+    # ------------------------------------------------------------------
 
-_KODO_MD_TEMPLATE = """\
-# Kodo Project
-
-> Project marker. Required.
-
-## Toolchain
-
-- python
-
-## Components
-
-(empty until Architect runs; agents append entries)
-
-## Settings overrides
-
-(optional inline overrides; structured-but-prose)
-"""
+    def __ensure_kodo_md(self) -> None:
+        """Write the starter where ``kodo.md`` is absent or nothing but an old manifest."""
+        if not write_starter_kodo_md(self.kodo_md, within=self.root):
+            replace_old_manifest(self.kodo_md, within=self.root)

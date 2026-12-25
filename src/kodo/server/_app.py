@@ -128,12 +128,15 @@ from kodo.llms.llamacpp import (
 )
 from kodo.llms.local import LocalModelError
 from kodo.llms.model_import import LocalCatalogService, ModelImportError
+from kodo.notes import SCOPE_GLOBAL, NoteError, NoteStore
 from kodo.project import (
     ProjectLayoutError,
     WorkspaceLayout,
     kodo_agents_dir,
+    kodo_notes_dir,
     kodo_skills_dir,
     kodo_user_dir,
+    write_starter_kodo_md,
 )
 from kodo.runtime import (
     CLOUD_TIERS,
@@ -141,6 +144,7 @@ from kodo.runtime import (
     MirrorDirtyError,
     delete_global_security_rules,
     list_global_security_rules,
+    notes_delivery,
 )
 from kodo.skills import (
     GitNotAvailableError,
@@ -225,6 +229,8 @@ from kodo.transport import (
     MSG_LOCAL_LLM_UPDATE,
     MSG_LOCAL_LLM_UPDATE_PROFILE,
     MSG_MODE_SET,
+    MSG_NOTES_SETTINGS_GET,
+    MSG_NOTES_SETTINGS_SET,
     MSG_OPENROUTER_MODELS_REFRESH,
     MSG_PROJECT_CREATE,
     MSG_PROMPT_SUBMIT,
@@ -991,6 +997,47 @@ async def _handle_stuck_detection_set(req: Request) -> None:
     block = _stuck_detection_payload(req.env.payload)
     _persist_stuck_detection(block)
     await req.reply({"type": "stuck_detection.set.ack", **block})
+
+
+# ------------------------------------------------------------------
+# notes_settings.get / notes_settings.set (doc/WS_PROTOCOL.md §7.6q,
+# doc/SETTINGS.md §2.9) — how notes reach an agent. Same raw-file
+# read-modify-write persistence as stuck_detection above.
+# ------------------------------------------------------------------
+
+
+def _persist_notes_delivery(delivery: str) -> None:
+    """Write ``notes.delivery`` into settings.json.
+
+    Patches the raw user file (not the merged defaults view), so unrelated
+    keys the user never set stay absent.
+    """
+    path = WorkspaceLayout().settings_json
+    data: dict[str, object] = {}
+    if path.exists():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (json.JSONDecodeError, OSError) as exc:
+            _log.warning("Rewriting unreadable settings file %s: %s", path, exc)
+    data["notes"] = {"delivery": delivery}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _make_notes_settings_get_handler(config: Config) -> HandlerFn:
+    async def _handle_notes_settings_get(req: Request) -> None:
+        delivery = notes_delivery(config.reload_settings())
+        await req.reply({"type": "notes_settings.get.ack", "delivery": delivery})
+
+    return _handle_notes_settings_get
+
+
+async def _handle_notes_settings_set(req: Request) -> None:
+    delivery = notes_delivery({"notes": req.env.payload})
+    _persist_notes_delivery(delivery)
+    await req.reply({"type": "notes_settings.set.ack", "delivery": delivery})
 
 
 # ------------------------------------------------------------------
@@ -3658,12 +3705,25 @@ def create_app(config: Config) -> web.Application:
     # The store has no installer — the user drops directories in — so the
     # directory they are told about must exist before they look for it.
     SkillStore(kodo_skills_dir()).ensure_root()
+    # The notes folder exists from the start too, so that a person can find it.
+    # Kōdo runs without it: `create_note` creates it, or says why it cannot.
+    try:
+        NoteStore(kodo_notes_dir(), within=kodo_user_dir(), scope=SCOPE_GLOBAL).ensure_root()
+    except NoteError as exc:
+        _log.warning("%s", exc)
     # Same reasoning for user-installed agents: the folder a user is told to
     # drop a bundle into — and that the Settings panel offers to open — must
     # exist before they go looking for it. ``ensure_root`` also creates the
     # shared ``subagents/`` directory, so both halves of the layout are there.
     UserAgentStore(kodo_agents_dir()).ensure_root()
     _setup_log_file(layout, config.log_level)
+    # The user's standing instructions for every project (doc/NOTES.md §3). The
+    # starter explains the file to whoever opens it and adds nothing to a
+    # prompt. A failure must not stop the server.
+    try:
+        write_starter_kodo_md(layout.kodo_md, within=layout.kodo_dir)
+    except OSError as exc:
+        _log.warning("could not create %s: %s", layout.kodo_md, exc)
     # JSON Schemas for the user agent JSON files (AGENT_BUILDER §4), which
     # kodo-vsix maps onto ~/.kodo/agents/**.json in `json.schemas`. Written on
     # every start, only where the content changed, so they always match this
@@ -3727,6 +3787,8 @@ def create_app(config: Config) -> web.Application:
         MSG_STUCK_DETECTION_GET, _make_stuck_detection_get_handler(config)
     )
     conn_registry.register_handler(MSG_STUCK_DETECTION_SET, _handle_stuck_detection_set)
+    conn_registry.register_handler(MSG_NOTES_SETTINGS_GET, _make_notes_settings_get_handler(config))
+    conn_registry.register_handler(MSG_NOTES_SETTINGS_SET, _handle_notes_settings_set)
     conn_registry.register_handler(
         MSG_HOUSEKEEPER_LLM_GET, _make_housekeeper_llm_get_handler(config)
     )

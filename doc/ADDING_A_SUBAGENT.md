@@ -855,7 +855,7 @@ descriptions, and the `return_result` reminder rendered fresh per call under
 `## Input Parameters` in its first user turn (`_render_task_input`,
 [SESSIONS.md](SESSIONS.md) "Typed sub-agent interface") — check that path if you
 need to verify a field's description reads well. It calls `AgentRegistry.get`
-itself, so what `--system-prompt` prints is what the engine sends (see
+itself, so what `--system-prompt` prints for a sub-agent is what the engine sends (see
 [INTERNALS.md](INTERNALS.md) §9a). `--model`/`-m` only has to resolve — every
 model gets the same prompt today — and can be omitted to use the first installed
 model in the local registry. `test/test_main.py` sweeps *every* packaged agent
@@ -903,6 +903,7 @@ identity paragraph, and the rule blocks closing the file.
 | `findings_author` / `findings_critic` | **Exactly one, iff** you granted `get_findings`. |
 | `escalation` | If the agent can hand a blocker back. Pairs with `author_output`. |
 | `dependencies` | If the agent reads or writes `DEPENDENCIES.md`. |
+| `notes` | With `create_note`, by convention. It says when to look for notes and what to store (doc/NOTES.md §5.3). |
 | `callouts` | Entry agents, by convention — a sub-agent's callouts are drawn by the client. |
 | `{SKILLS}` | Not a shared block. **Mandatory iff** you granted `use_skill`; forbidden otherwise. |
 

@@ -48,6 +48,7 @@ from kodo.state import render_tool_call_markdown
 from kodo.tools import ToolDispatcher, canonical_tool_call
 from kodo.toolspecs import (
     ALL_TOOLS,
+    READ_FILE,
     RUN_SUBAGENT,
     build_detail_rows,
     normalize_output,
@@ -60,10 +61,17 @@ from kodo.transport import (
     EVT_LLM_TURN_START,
     EVT_TOOL_INCOMPLIANT,
     EVT_USER_ATTACHMENTS,
+    EVT_USER_NOTES,
 )
 
 from .._agenttools import agent_tool_specs
-from .._attachments import MAX_ATTACHMENTS, AttachmentError, inject_attachments, load_attachment
+from .._attachments import (
+    MAX_ATTACHMENTS,
+    AttachmentError,
+    inject_attachments,
+    inject_notes,
+    load_attachment,
+)
 from .._checkpoints import CheckpointRef
 from .._cyclic_thinking import CyclicThinkingDetector
 from .._repeated_tool_calls import (
@@ -144,7 +152,11 @@ class TurnLoopMixin:
         appended after the user's prompt in the in-memory user message (the LLM
         fetches content on demand via the ``read_attachment`` tool), while
         ``session.jsonl`` persists only the clean prompt plus links to the
-        stored copies — see :meth:`_store_attachments`.
+        stored copies — see :meth:`_store_attachments`. The headers of notes
+        that fit the prompt follow the same split when the user chose that
+        setting (``notes.delivery: match_prompt``, doc/NOTES.md §6.2): the block
+        goes after the attachment tags for the model, and beside the clean
+        prompt in the log.
 
         ``nudge_detail`` is set only when this call is the deferred half of a
         stuck-agent nudge (doc/STUCK_DETECTION.md,
@@ -162,7 +174,12 @@ class TurnLoopMixin:
         # next (``_report_turn_halt`` normally clears it, this is the backstop).
         self._turn_halt_notice = None
 
-        agent = self._registry.get(agent_name, self._session.effective_autonomous)
+        await self._prompt_context.prepare(agent_name, continues_prompt=nudge_detail is not None)
+        agent = self._registry.get(
+            agent_name,
+            self._session.effective_autonomous,
+            context_blocks=self._prompt_context.blocks_for(agent_name),
+        )
         plugin, model_id, routing = await self._resolve_plugin(agent.capability)
         # Remember the model that owns this main context, so a later model switch
         # can detect a shrink and compact with this model first.
@@ -173,7 +190,16 @@ class TurnLoopMixin:
             await self._emitters.emit_error(message, recoverable=True)
 
         if text or stored:
+            # Only the user's own words are matched, and only for an agent that
+            # can open what it is pointed at.
+            notes = (
+                await self._session_notes.attach(text)
+                if nudge_detail is None and READ_FILE.name in agent.tools
+                else None
+            )
             llm_text = inject_attachments(text, [(s["id"], s["name"]) for s in stored])
+            if notes is not None:
+                llm_text = inject_notes(llm_text, notes.block)
             self._main_messages = self._main_messages + [Message(role="user", content=llm_text)]
             self._transient.append_message(
                 "user",
@@ -184,6 +210,7 @@ class TurnLoopMixin:
                 ],
                 kind="nudge" if nudge_detail is not None else None,
                 detail=nudge_detail,
+                notes=notes.to_record() if notes is not None else None,
             )
             if nudge_detail is not None:
                 reasons = nudge_detail.get("reasons")
@@ -218,6 +245,10 @@ class TurnLoopMixin:
                         },
                     )
                 )
+            if notes is not None:
+                await self._sink.send(Envelope.make_event(EVT_USER_NOTES, {"notes": notes.refs}))
+        # After the prompt is in the log, so a reload shows them in this order.
+        await self._prompt_context.emit_warnings()
 
         self._session.phase = "running"
         self._session.agent = agent_name

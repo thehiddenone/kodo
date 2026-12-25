@@ -12,15 +12,15 @@ Dispatch lives in :mod:`kodo.tools`, which delegates to the engine
   human-readable ``name``; the engine slugifies it into a filesystem-safe
   directory name and creates that directory under the workspace root
   (auto-suffixing ``-2``/``-3``… on collision), laying out the standard
-  ``specs/``, ``src/``, ``test/`` and ``.kodo/`` (with ``kodo.md``)
-  structure and an initial git checkpoint mirror. With no project/workspace
-  bound yet, ``name`` may be omitted too — the no-workspace bootstrap fork
-  below runs instead.
+  ``specs/``, ``src/``, ``test/`` and ``.kodo/`` (with a starter
+  ``kodo.md`` for the user's standing instructions) structure and an initial
+  git checkpoint mirror. With no project/workspace bound yet, ``name`` may be
+  omitted too — the no-workspace bootstrap fork below runs instead.
 * ``path`` given and it exists on disk: same as the former ``init_project``.
-  If the directory has no ``.kodo/`` yet, it is brought under Kodo's
+  If the directory is not a Kodo project yet, it is brought under Kodo's
   tracking in place — pre-existing content is never touched, only
   ``specs/``/``src/``/``test/`` are added when the directory was otherwise
-  empty. If the directory already has a ``.kodo/`` (already a Kodo
+  empty. If the directory has a ``.kodo/checkpoints/`` (already a Kodo
   project), this is a no-op success — the tool just reports that
   scaffolding was already in place.
 * ``path`` given but it does not exist on disk: an error. The agent never
@@ -73,25 +73,27 @@ SCAFFOLD_NEW_PROJECT: ToolSpec = ToolSpec(
         "autonomous session a name is invented automatically and the "
         "project is created under ~/kodo-projects/ without asking anyone. "
         "Inside the new directory it lays out the standard `specs/`, "
-        "`src/`, `test/` and `.kodo/` (with `kodo.md`) structure and an "
-        "initial git checkpoint mirror.\n\n"
+        "`src/`, `test/` and `.kodo/` structure and an initial git "
+        "checkpoint mirror. `.kodo/kodo.md` is a file for the user to write "
+        "standing instructions in; leave it as it is unless the user asks "
+        "you to change it.\n\n"
         "2. 'path' given and it already exists on disk (bring an existing "
         "directory under Kodo's tracking): give the absolute 'path' of a "
         "directory that already exists, starting from the filesystem root "
         "(e.g. '/home/me/proj', not 'home/me/proj' — a relative 'path' is "
         "rejected with an error) — this tool never creates the "
         "directory itself in this case (omit 'path' for a brand-new one, "
-        "per case 1). If it has no `.kodo/` yet, it is scaffolded in place "
+        "per case 1). If it is not a Kodo project yet, it is scaffolded in place "
         "without disturbing whatever it already contains: the directory's "
         "contents are listed, and if it has no entries (or only entries "
         "whose name starts with a dot, e.g. '.git/', '.gitignore') it's "
         "treated as empty and the standard `specs/`, `src/`, `test/` "
         "layout is created exactly as in case 1; if it already holds real "
         "content, those directories are NOT created and nothing existing "
-        "is touched. Either way `.kodo/` (with `kodo.md`) is created and "
+        "is touched. Either way `.kodo/` is created and "
         "the checkpoint git mirror is initialised with its mandatory first "
         "commit before the call returns. If the directory "
-        "already has a `.kodo/` — it's already a Kodo project — this call "
+        "has a `.kodo/checkpoints/` — it's already a Kodo project — this call "
         "just succeeds as a no-op (check the 'already_scaffolded' output) "
         "instead of erroring.\n\n"
         "3. 'path' given but it does NOT exist on disk: fails with an "
@@ -171,7 +173,7 @@ SCAFFOLD_NEW_PROJECT: ToolSpec = ToolSpec(
                 "type": "boolean",
                 "description": (
                     "True if 'path' pointed at a directory that already had "
-                    "a .kodo/ — already a Kodo project — so this call was a "
+                    "a .kodo/checkpoints/ — already a Kodo project — so this call was a "
                     "no-op success and nothing was changed on disk."
                 ),
             },

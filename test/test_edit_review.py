@@ -13,7 +13,7 @@ import pytest
 
 from kodo.runtime._gates import EditReviewFeedbackEntry
 from kodo.security import SecurityLayer
-from kodo.tools import RootPath, compute_new_content, should_review_edit
+from kodo.tools import RootPath, SessionInfo, compute_new_content, should_review_edit
 
 # ---------------------------------------------------------------------------
 # should_review_edit
@@ -130,6 +130,11 @@ class _FakeWorkspaceServices:
 
     def root_paths(self) -> tuple[RootPath, ...]:
         return self._root_paths
+
+    def session_info(self) -> SessionInfo:
+        return SessionInfo(
+            session_id="sess-main", session_name="Main", working_dir="", notes_enabled=False
+        )
 
 
 class _FakeResolver:

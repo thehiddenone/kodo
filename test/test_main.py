@@ -198,6 +198,53 @@ def test_prompt_never_describes_the_agents_tools(
     assert "## Tools" not in out
 
 
+@pytest.mark.parametrize("agent_name", _agent_names())
+def test_only_interactive_top_level_agents_show_the_standing_instructions(
+    agent_name: str, kodo_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (kodo_home / "kodo.md").write_text("Answer in German.\n", encoding="utf-8")
+    registry = AgentRegistry(_REAL_AGENTS_DIR)
+    agent = registry.get(agent_name)
+    code, out, err = _run(capsys, "--system-prompt", agent_name, "--model", _cloud_id())
+    assert (code, err) == (0, "")
+    if agent.is_top_level and registry.is_interactive(agent_name):
+        assert "\n\n### For all projects\nAnswer in German.\n\n" in out
+    else:
+        assert out == f"{_rendered(agent_name)}\n"
+
+
+def test_an_old_manifest_is_neither_printed_nor_replaced(
+    kodo_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    kodo_md = kodo_home / "kodo.md"
+    manifest = "# Kodo Project\n## Toolchain\n- python\n## Components\n## Settings overrides\n"
+    kodo_md.write_text(manifest, encoding="utf-8")
+    _, out, _ = _run(capsys, "--system-prompt", _PINNED_AGENT, "--model", _cloud_id())
+    assert out == f"{_rendered(_PINNED_AGENT)}\n"
+    assert kodo_md.read_text(encoding="utf-8") == manifest
+
+
+def test_text_the_user_added_to_an_old_manifest_is_printed(
+    kodo_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    kodo_md = kodo_home / "kodo.md"
+    text = "# Kodo Project\n## Toolchain\n- python\nUse uv.\n## Components\n## Settings overrides\n"
+    kodo_md.write_text(text, encoding="utf-8")
+    _, out, _ = _run(capsys, "--system-prompt", _PINNED_AGENT, "--model", _cloud_id())
+    assert "### For all projects\nUse uv.\n\n" in out
+    assert kodo_md.read_text(encoding="utf-8") == text
+
+
+def test_an_unusable_kodo_md_is_reported_on_stderr(
+    kodo_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (kodo_home / "kodo.md").mkdir()
+    code, out, err = _run(capsys, "--system-prompt", _PINNED_AGENT, "--model", _cloud_id())
+    assert code == 0
+    assert out == f"{_rendered(_PINNED_AGENT)}\n"
+    assert str(kodo_home / "kodo.md") in err
+
+
 def test_a_user_added_custom_entry_resolves(
     kodo_home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

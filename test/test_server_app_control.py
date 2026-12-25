@@ -31,6 +31,7 @@ from kodo.agents import (
 )
 from kodo.common import Envelope
 from kodo.llms.llamacpp import LlamaServer
+from kodo.project import KODO_MD_STARTER
 from kodo.security import add_global_rule
 from kodo.server import Config, SessionManager, create_app
 from kodo.titling import DEFAULT_HOUSEKEEPER_LLM_ID, HOUSEKEEPER_LLM_OPTIONS
@@ -369,6 +370,57 @@ async def test_stuck_detection_set_clamps_unknown_values_to_defaults(
     assert reply["active"] == "local_only"
     assert reply["scope"] == "top_level_and_subagents"
     assert reply["auto_unstuck_interactive"] is False
+
+
+async def test_notes_settings_default_to_on_demand(ws: aiohttp.ClientWebSocketResponse) -> None:
+    reply = await _request(ws, "notes_settings.get")
+    assert reply == {"type": "notes_settings.get.ack", "delivery": "on_demand"}
+
+
+@pytest.mark.parametrize("delivery", ["on_demand", "match_prompt", "list_all"])
+async def test_notes_settings_set_persists_and_is_read_back(
+    ws: aiohttp.ClientWebSocketResponse, _temp_home: Path, delivery: str
+) -> None:
+    reply = await _request(ws, "notes_settings.set", delivery=delivery)
+    assert reply == {"type": "notes_settings.set.ack", "delivery": delivery}
+    assert _read_settings(_temp_home)["notes"] == {"delivery": delivery}
+
+    read_back = await _request(ws, "notes_settings.get")
+    assert read_back == {"type": "notes_settings.get.ack", "delivery": delivery}
+
+
+@pytest.mark.parametrize("delivery", ["always", "", None, 3, ["list_all"]])
+async def test_notes_settings_set_stores_the_default_for_an_unknown_value(
+    ws: aiohttp.ClientWebSocketResponse, _temp_home: Path, delivery: object
+) -> None:
+    await _request(ws, "notes_settings.set", delivery="list_all")
+    reply = await _request(ws, "notes_settings.set", delivery=delivery)
+    assert reply["delivery"] == "on_demand"
+    assert _read_settings(_temp_home)["notes"] == {"delivery": "on_demand"}
+
+
+async def test_notes_settings_set_adds_no_other_setting_to_the_users_file(
+    ws: aiohttp.ClientWebSocketResponse, _temp_home: Path
+) -> None:
+    settings = _temp_home / ".kodo" / "etc" / "settings.json"
+    settings.write_text(json.dumps({"mine": 1}), encoding="utf-8")
+    await _request(ws, "notes_settings.set", delivery="match_prompt")
+    assert _read_settings(_temp_home) == {"mine": 1, "notes": {"delivery": "match_prompt"}}
+
+
+async def test_the_server_creates_the_global_kodo_md_starter(
+    ws: aiohttp.ClientWebSocketResponse, _temp_home: Path
+) -> None:
+    kodo_md = _temp_home / ".kodo" / "kodo.md"
+    assert kodo_md.read_text(encoding="utf-8") == KODO_MD_STARTER
+
+
+def test_the_server_keeps_an_existing_global_kodo_md(_temp_home: Path) -> None:
+    kodo_md = _temp_home / ".kodo" / "kodo.md"
+    kodo_md.parent.mkdir(parents=True, exist_ok=True)
+    kodo_md.write_text("Answer in German.", encoding="utf-8")
+    create_app(Config())
+    assert kodo_md.read_text(encoding="utf-8") == "Answer in German."
 
 
 async def test_stuck_detection_set_rewrites_an_unreadable_settings_file(

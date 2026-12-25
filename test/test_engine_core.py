@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -96,7 +97,9 @@ class _FakeRegistry:
     def __init__(self, *, known: dict[str, object] | None = None) -> None:
         self._known = known or {}
 
-    def get(self, name: str, autonomous: bool = False, phase: str = "initial"):
+    def get(
+        self, name: str, autonomous: bool = False, phase: str = "initial", *, context_blocks=()
+    ):
         if name not in self._known:
             raise AgentLoadError(f"unknown agent {name!r}")
         return self._known[name]
@@ -137,6 +140,7 @@ def _make_engine(
     registry: _FakeRegistry | None = None,
     physical_root: Path | None = None,
     settings: dict[str, object] | None = None,
+    sandbox_root: Path | None = None,
 ) -> tuple[WorkflowEngine, TransientStore, _FakeSink, _FakeGate]:
     kodo_dir = tmp_path / "home"
     workspace_layout = WorkspaceLayout(root=kodo_dir)
@@ -154,6 +158,7 @@ def _make_engine(
         registry=registry or _FakeRegistry(),
         gateway=SimpleNamespace(release_local=lambda holder: None),
         session_workspace=session_workspace,
+        sandbox_root=sandbox_root,
     )
     return engine, transient, sink, gate
 
@@ -2068,22 +2073,37 @@ async def test_init_project_requires_existing_directory(tmp_path: Path) -> None:
         await engine._init_project(str(missing))
 
 
-async def test_init_project_is_a_noop_when_kodo_dir_already_exists(tmp_path: Path) -> None:
+async def test_init_project_is_a_noop_on_a_scaffolded_project(tmp_path: Path) -> None:
     """Pointing scaffold_new_project's ``path`` branch at an already-scaffolded
     directory is a no-op success, not an error — the tool reports
     ``already_scaffolded`` instead of raising."""
     engine, _t, _s, _g = _make_engine(tmp_path)
     target = tmp_path / "already-a-project"
-    (target / ".kodo").mkdir(parents=True)
+    target.mkdir()
+    (target / "main.py").write_text("print()\n", encoding="utf-8")
+    first = await engine._init_project(str(target))
+    assert first["already_scaffolded"] is False
 
     result = await engine._init_project(str(target))
 
     assert result["scaffolded"] is False
     assert result["already_scaffolded"] is True
-    # Nothing else was created — pre-existing .kodo/ untouched, no specs/src/test.
-    assert not (target / "specs").exists()
-    assert not (target / "src").exists()
-    assert not (target / "test").exists()
+    assert sorted(p.name for p in target.iterdir()) == [".kodo", "main.py"]
+
+
+async def test_init_project_lays_out_a_folder_that_only_holds_notes(tmp_path: Path) -> None:
+    """A note stored before scaffolding does not make the folder a project."""
+    engine, _t, _s, _g = _make_engine(tmp_path)
+    target = tmp_path / "fresh"
+    note = target / ".kodo" / "notes" / "n.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("a note", encoding="utf-8")
+
+    result = await engine._init_project(str(target))
+
+    assert (result["scaffolded"], result["already_scaffolded"]) == (True, False)
+    assert all((target / name).is_dir() for name in ("specs", "src", "test"))
+    assert note.read_text(encoding="utf-8") == "a note"
 
 
 # ---------------------------------------------------------------------------
@@ -2472,3 +2492,64 @@ async def test_init_project_scaffolds_and_locks_when_disconnected(tmp_path: Path
     assert (Path(result["path"]) / ".kodo" / "kodo.md").exists()
     assert str(target.resolve()) in transient.workspace_locked_paths
     assert [e for e in sink.sent if e.kind == "request"] == []
+
+
+# ---------------------------------------------------------------------------
+# What the note tools learn about the session (doc/NOTES.md §5.4, §9)
+# ---------------------------------------------------------------------------
+
+_NOTE: dict[str, object] = {
+    "name": "A note",
+    "category": "coding",
+    "keywords": ["k"],
+    "text": "Text.",
+    "scope": "project",
+}
+
+
+async def _dispatch_as_sub_agent(
+    engine: WorkflowEngine, tool: str, payload: dict[str, object]
+) -> dict[str, object]:
+    """Run one tool call the way a sub-agent run does: under its own session id."""
+    dispatcher = engine._make_dispatcher("kodo_developer", "subsession-1")
+    result = json.loads(await dispatcher.dispatch(tool, payload))
+    assert isinstance(result, dict)
+    return result
+
+
+async def test_a_note_from_a_sub_agent_carries_the_main_session_and_its_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    engine, transient, _s, _g = _make_engine(tmp_path)
+    try:
+        await engine.start("session-1", resumed=False)
+        project = tmp_path / "proj"
+        project.mkdir()
+        await engine.handle_workspace_folders(str(tmp_path), {"proj": str(project)})
+        # Read at the moment of the call, so a title given meanwhile is used.
+        transient.set_session_name("Named meanwhile")
+
+        note = await _dispatch_as_sub_agent(engine, "create_note", _NOTE)
+
+        assert note["session_id"] == "session-1"
+        assert note["session_name"] == "Named meanwhile"
+        assert Path(str(note["path"])).parent == project.resolve() / ".kodo" / "notes"
+    finally:
+        await _cancel_worker(engine)
+
+
+async def test_a_sandboxed_engine_switches_notes_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    engine, _t, _s, _g = _make_engine(tmp_path, sandbox_root=tmp_path)
+    for scope in ("global", "project"):
+        refused = await _dispatch_as_sub_agent(engine, "create_note", {**_NOTE, "scope": scope})
+        # The tool's own refusal, not a denial by the sandbox.
+        assert refused == {"error": "Notes are switched off in this run."}
+    found = await _dispatch_as_sub_agent(engine, "check_notes", {"keywords": ["k"]})
+    assert found == {"notes": [], "total": 0, "locations": []}
+    assert not list(tmp_path.rglob("*.md"))

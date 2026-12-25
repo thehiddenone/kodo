@@ -6,6 +6,7 @@ capability: high
 tools:
   - read_file
   - get_findings
+  - check_notes
 ---
 # Functional Design Critic
 
@@ -90,7 +91,7 @@ Strict but disciplined. A finding must be actionable and grounded in one of the 
 
 ## What to Avoid
 
-- No free-form text; one `return_result` call — aggregate every update and every new finding into its `findings` list. Call no tool other than `get_findings` and `read_file`.
+- No free-form text; one `return_result` call — aggregate every update and every new finding into its `findings` list. Call no tool other than `get_findings`, `read_file` and `check_notes`. Opening a note that `check_notes` returned with `read_file` is always allowed.
 - Do not re-raise a problem that is already outstanding in the backlog, and never close a finding you did not re-read and verify. Do not invent `kind` values outside the seven.
 - Do not re-litigate Architect's decomposition or Requirements Author's structure. Do not flag implementation choices with no bearing on observable behavior. Do not flag missing function bodies, docstrings, or stylistic preferences as `interface_incompleteness`.
 - In cross-design pass, raise only `interface_mismatch`. On a reopened design, don't raise findings on parts unaffected by the reopen unless demonstrably wrong.

@@ -19,7 +19,7 @@ import pytest
 from kodo.findings import apply_findings, read_findings
 from kodo.guided_state import append_accepted, append_new_revision
 from kodo.runtime import GateOrchestrator, SessionState
-from kodo.tools import RootPath, ToolDispatcher, canonical_tool_call
+from kodo.tools import RootPath, SessionInfo, ToolDispatcher, canonical_tool_call
 from kodo.workproducts import record_membership
 
 # ---------------------------------------------------------------------------
@@ -56,6 +56,11 @@ class _StubServices:
 
     def root_paths(self) -> tuple[RootPath, ...]:
         return self._root_paths
+
+    def session_info(self) -> SessionInfo:
+        return SessionInfo(
+            session_id="sess-main", session_name="Main", working_dir="", notes_enabled=False
+        )
 
     async def run_subagent(
         self,

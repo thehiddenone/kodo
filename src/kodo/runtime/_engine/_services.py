@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-from kodo.tools import AgentReview, AgentWorkshopLike, LocalCatalogLike, RootPath
+from kodo.tools import AgentReview, AgentWorkshopLike, LocalCatalogLike, RootPath, SessionInfo
 
 
 class _EngineServices:
@@ -37,6 +37,7 @@ class _EngineServices:
         add_security_path_rule: Callable[[str, str, str], Awaitable[None]],
         has_workspace: Callable[[], bool],
         root_paths: Callable[[], tuple[RootPath, ...]],
+        session_info: Callable[[], SessionInfo],
         local_catalog: Callable[[], LocalCatalogLike],
         agent_workshop: Callable[[], AgentWorkshopLike],
         report_agent_review: Callable[[AgentReview], Awaitable[str | None]],
@@ -55,6 +56,7 @@ class _EngineServices:
         self.__add_security_path_rule = add_security_path_rule
         self.__has_workspace = has_workspace
         self.__root_paths = root_paths
+        self.__session_info = session_info
         self.__local_catalog = local_catalog
         self.__agent_workshop = agent_workshop
         self.__report_agent_review = report_agent_review
@@ -136,6 +138,10 @@ class _EngineServices:
     def root_paths(self) -> tuple[RootPath, ...]:
         """Delegate to the engine's ``_root_paths``, read live."""
         return self.__root_paths()
+
+    def session_info(self) -> SessionInfo:
+        """Delegate to the engine's ``_session_info``, read live."""
+        return self.__session_info()
 
     def local_catalog(self) -> LocalCatalogLike:
         """Delegate to the engine's lazily created Model Importer catalog service."""

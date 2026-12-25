@@ -32,8 +32,10 @@ from kodo.llms import (
 )
 from kodo.runtime import WorkflowEngine
 from kodo.runtime._checkpoints import CheckpointRef, CheckpointState
+from kodo.runtime._engine._prompt_context import PromptContext
+from kodo.runtime._engine._session_notes import SessionNotes
 from kodo.runtime._session import SessionState
-from kodo.tools import ToolDispatcher
+from kodo.tools import SessionInfo, ToolDispatcher
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -109,7 +111,7 @@ class _FakeTransient:
         self._store_result: tuple[str, str] | None = ("attach-1", "attachments/a1.txt")
 
     def append_message(
-        self, role, content, top_agent=None, attachments=None, kind=None, detail=None
+        self, role, content, top_agent=None, attachments=None, kind=None, detail=None, notes=None
     ) -> None:
         self.appended.append((role, content, top_agent, attachments))
 
@@ -1289,7 +1291,7 @@ def test_make_dispatcher_resolves_project_root_from_current_project() -> None:
 def _top_agent_engine(*, gateway: _FakeGateway | None = None) -> WorkflowEngine:
     engine = _base_engine(gateway=gateway)
     engine._registry = SimpleNamespace(
-        get=lambda name, autonomous=False: SimpleNamespace(
+        get=lambda name, autonomous=False, *, context_blocks=(): SimpleNamespace(
             name=name, capability="medium", tools=frozenset(), system_prompt="sys"
         ),
         run_subagent_specs=lambda caller: [],
@@ -1299,6 +1301,17 @@ def _top_agent_engine(*, gateway: _FakeGateway | None = None) -> WorkflowEngine:
     engine._session.effective_autonomous = False
     engine._main_messages = []
     engine._cycle_streak = False
+    # Reading kodo.md and notes is covered by test_engine_prompt_context.py.
+    session_info = SessionInfo("s1", "", working_dir="", notes_enabled=False)
+    engine._prompt_context = PromptContext(
+        registry=engine._registry,
+        emitters=engine._emitters,
+        global_kodo_md=Path("unused"),
+        session_info=lambda: session_info,
+        notes=SessionNotes(
+            session_info=lambda: session_info, get_settings=dict, transient=engine._transient
+        ),
+    )
     # _make_cyclic_thinking_handler (doc/STUCK_DETECTION.md §2.7) reads
     # settings/routing.residence eagerly at construction time (unlike
     # _make_stall_handler's lazy check); _run_agent_turn itself is faked out

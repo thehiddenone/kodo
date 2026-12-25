@@ -35,6 +35,14 @@ Consequences worth knowing:
   ``agent_*.md`` / ``subagent_*.md`` for the same thing so it fails at build
   time rather than at runtime; and an unknown ``{SHARED:name}`` is itself a
   load error, so a typo cannot silently render nothing.
+- **One exception: text that depends on the session.** A caller may pass
+  finished ``context_blocks`` to :meth:`AgentRegistry.get`, and they go into
+  the prompt although the agent's file does not ask for them. The engine uses
+  this for the user's standing instructions (``kodo.md``, doc/NOTES.md §3.2)
+  and the list of notes (§6.3), which have to reach a user-installed agent too,
+  and that one need not carry any token. The registry only places the text,
+  before the ``security`` block when that closes the prompt; it does not know
+  what the text is.
 - Substitution is a **single pass**. Shared files may not contain tokens of
   their own (checked at load), which makes one pass provably sufficient and
   rules out include cycles.
@@ -326,7 +334,8 @@ def shared_token(name: str) -> str:
 # so without this an agent could ship with no injection resistance and no
 # working rules, and the only symptom would be bad model behavior. Kept minimal
 # on purpose: a block belongs here only if *no* agent could correctly omit it.
-_REQUIRED_SHARED: tuple[str, ...] = ("working_rules", "security")
+_SECURITY_SHARED = "security"
+_REQUIRED_SHARED: tuple[str, ...] = ("working_rules", _SECURITY_SHARED)
 
 # The shared block an agent must include when it can change files on disk, and
 # the tools that make it so — read off the live specs rather than named here.
@@ -1565,7 +1574,30 @@ class AgentRegistry:
             agent, tools=effective_tools, system_prompt=render_phase(system_prompt, phase)
         )
 
-    def get(self, name: str, autonomous: bool = False, phase: str = PHASE_INITIAL) -> SubAgent:
+    def __insert_context(self, prompt: str, blocks: tuple[str, ...], phase: str) -> str:
+        """Put *blocks* into a finished prompt, before the closing security block.
+
+        The security block stays last, so it keeps the highest precedence over
+        text the user or a repository wrote. A prompt that does not end with it
+        (a user-installed agent need not include it) gets the blocks at the end.
+
+        This runs after every substitution, so braces in the blocks are plain
+        text.
+        """
+        security = render_phase(self.__shared.get(_SECURITY_SHARED, ""), phase)
+        body = prompt.rstrip()
+        if not security or not body.endswith(security):
+            return "\n\n".join([body, *blocks])
+        return "\n\n".join([body[: -len(security)].rstrip(), *blocks, security])
+
+    def get(
+        self,
+        name: str,
+        autonomous: bool = False,
+        phase: str = PHASE_INITIAL,
+        *,
+        context_blocks: tuple[str, ...] = (),
+    ) -> SubAgent:
         """Return the subagent for ``name``, rendered for the requested mode.
 
         Args:
@@ -1579,6 +1611,10 @@ class AgentRegistry:
                 caller that forgets to pass a phase degrades to "say
                 everything", never to "say nothing". An agent with no phase
                 blocks renders identically either way.
+            context_blocks: Finished Markdown to add to the prompt, in order:
+                immediately before the shared security block when the prompt
+                ends with it, else at the end. Empty strings are skipped, and
+                with nothing to add the prompt is unchanged.
 
         Returns:
             SubAgent: The matching subagent definition.
@@ -1591,7 +1627,13 @@ class AgentRegistry:
                 f"No agent file for {name!r}. Expected: subagents/subagent_{name}.md "
                 f"or subagents/agent_{name}.md"
             )
-        return self.__finalize(self.__agents[name], autonomous, phase)
+        agent = self.__finalize(self.__agents[name], autonomous, phase)
+        blocks = tuple(block for block in context_blocks if block)
+        if not blocks:
+            return agent
+        return replace(
+            agent, system_prompt=self.__insert_context(agent.system_prompt, blocks, phase)
+        )
 
     def allowed_subagents(self, name: str) -> frozenset[str]:
         """Return the set of sub-agent names *name* is permitted to spawn.
@@ -1611,6 +1653,16 @@ class AgentRegistry:
                 f"or subagents/agent_{name}.md"
             )
         return self.__agents[name].subagents
+
+    def declared_tools(self, name: str) -> frozenset[str]:
+        """Return the tools the file of agent *name* grants, without rendering its prompt.
+
+        Raises:
+            AgentLoadError: No agent file found for this name.
+        """
+        if name not in self.__agents:
+            raise AgentLoadError(f"No agent file for {name!r}.")
+        return self.__agents[name].tools
 
     def run_subagent_specs(self, caller: str) -> list[ToolSpec]:
         """Build the ``run_subagent_<name>`` tools *caller* may invoke.

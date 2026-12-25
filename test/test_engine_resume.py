@@ -17,7 +17,10 @@ import pytest
 from kodo.agents import AgentRegistry
 from kodo.llms import Message
 from kodo.runtime import WorkflowEngine
+from kodo.runtime._engine._prompt_context import PromptContext
+from kodo.runtime._engine._session_notes import SessionNotes
 from kodo.runtime._session import SessionState
+from kodo.tools import SessionInfo
 
 _AGENTS_DIR = Path(__file__).resolve().parents[1] / "src" / "kodo" / "agents"
 _REAL_REGISTRY = AgentRegistry(Path(__file__).resolve().parents[1] / "src" / "kodo" / "agents")
@@ -314,7 +317,9 @@ class _FakeDispatcher:
 
 
 class _FakeRegistry:
-    def get(self, name: str, autonomous: bool = False, phase: str = "initial"):
+    def get(
+        self, name: str, autonomous: bool = False, phase: str = "initial", *, context_blocks=()
+    ):
         from types import SimpleNamespace
 
         return SimpleNamespace(
@@ -370,6 +375,17 @@ def _resumable_engine(
     engine._cycle_streak = False
     engine._turn_halt_notice = None
     engine._agent_review = _FakeAgentReview()
+    # Reading kodo.md and notes is covered by test_engine_prompt_context.py.
+    session_info = SessionInfo("s1", "", working_dir="", notes_enabled=False)
+    engine._prompt_context = PromptContext(
+        registry=engine._registry,
+        emitters=engine._emitters,
+        global_kodo_md=Path("unused"),
+        session_info=lambda: session_info,
+        notes=SessionNotes(
+            session_info=lambda: session_info, get_settings=dict, transient=engine._transient
+        ),
+    )
     # _make_cyclic_thinking_handler (doc/STUCK_DETECTION.md §2.7) reads
     # settings/routing.residence eagerly at construction time (unlike
     # _make_stall_handler's lazy check); _run_agent_turn itself is faked out

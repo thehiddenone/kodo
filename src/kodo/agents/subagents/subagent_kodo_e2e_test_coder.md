@@ -13,6 +13,8 @@ tools:
   - toolchain_deps
   - use_skill
   - get_findings
+  - create_note
+  - check_notes
 ---
 # End-to-End Test Coder
 
@@ -126,6 +128,8 @@ You act only through tool calls — no free-form text. A run: zero or more `read
 {SHARED:editing}
 
 {SHARED:findings_author}
+
+{SHARED:notes}
 
 {SHARED:working_rules}
 

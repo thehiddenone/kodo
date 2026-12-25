@@ -21,6 +21,8 @@ tools:
   - ask_user
   - scaffold_new_project
   - use_skill
+  - create_note
+  - check_notes
 subagents:
   - kodo_investigator
   - kodo_planner
@@ -212,6 +214,8 @@ While executing a plan the toolchain is already decided: the Planner checked the
 {SHARED:editing}
 
 {SHARED:callouts}
+
+{SHARED:notes}
 
 {SHARED:working_rules}
 

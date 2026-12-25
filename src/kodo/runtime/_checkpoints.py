@@ -4,7 +4,7 @@ Bridges the low-level :class:`kodo.mirror.ShadowMirror` (which knows only
 ``(work_tree, git_dir)`` paths) to Kōdo's conventions: every root the agent may
 touch gets its own independent mirror at ``<root>/.kodo/checkpoints``, created
 **lazily** the first time a file-mutating tool writes under that root, at which
-point ``<root>/.kodo/`` and a ``kodo.md`` marker are scaffolded.
+point ``<root>/.kodo/`` and a starter ``kodo.md`` are scaffolded.
 
 Also hosts :func:`command_may_mutate` — the caller-side mutation heuristic over
 a :class:`kodo.shellparser.ParsedCommand`. The parser stays judgement-free; this

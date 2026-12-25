@@ -69,7 +69,7 @@ from kodo.security import (
 )
 from kodo.state import TransientStore
 from kodo.titling import generate_project_name
-from kodo.tools import LogicalPathResolver, PathResolver, RootPath, root_for
+from kodo.tools import LogicalPathResolver, PathResolver, RootPath, SessionInfo, root_for
 from kodo.transport import (
     EVT_AUTONOMOUS_CHANGED,
     EVT_SESSION_NAME,
@@ -88,8 +88,10 @@ from ._events import EngineEmitters
 from ._greeting import SessionGreeter
 from ._history import HistoryProjector
 from ._llm import LLMPlumbingMixin
+from ._prompt_context import PromptContext
 from ._resume import ResumeMixin
 from ._services import _EngineServices
+from ._session_notes import SessionNotes
 from ._shared import _sanitize_short_name, _slugify_project_name, _unique_child_dir
 from ._subagents import SubagentMixin
 from ._titling import SessionTitler
@@ -180,6 +182,8 @@ class WorkflowEngine(
     _titler: SessionTitler
     _greeter: SessionGreeter
     _agent_review: AgentReviewHandoff
+    _prompt_context: PromptContext
+    _session_notes: SessionNotes
     _checkpoints: CheckpointCoordinator
     _history: HistoryProjector
     _queue: asyncio.Queue[dict[str, object]]
@@ -201,6 +205,7 @@ class WorkflowEngine(
     _repeat_streak: bool
     _turn_halt_notice: str | None
     _unopened_folders: dict[str, Path]
+    _notes_enabled: bool
 
     def __init__(
         self,
@@ -239,8 +244,9 @@ class WorkflowEngine(
             sandbox_root (Path | None): Headless runs only (doc/HEADLESS.md):
                 judge every tool call with a
                 :class:`~kodo.security.SandboxSecurityLayer` confining mutation
-                to this directory — allow or deny, never ask. ``None`` (the
-                default) is the interactive :class:`~kodo.security.SecurityLayer`.
+                to this directory — allow or deny, never ask — and read no
+                ``kodo.md`` (doc/NOTES.md §9). ``None`` (the default) is the
+                interactive :class:`~kodo.security.SecurityLayer`.
             default_settings (Callable | None): Returns ``settings.json``'s
                 shipped defaults — what the change element measures a cloud
                 card's tier models against (doc/SESSION_LLM_BINDING.md §4).
@@ -327,6 +333,9 @@ class WorkflowEngine(
         self._security = (
             SandboxSecurityLayer(sandbox_root) if sandbox_root is not None else SecurityLayer()
         )
+        # A headless run must not read the notes of the user, or of the folder it
+        # works in, and must not leave notes behind (doc/NOTES.md §9).
+        self._notes_enabled = sandbox_root is None
         # Collaborators. The emitters' context gauge and the compactor's cost
         # folding cross-reference each other, so both sides are late-bound:
         # the emitters get a lambda that reads the compactor built right after.
@@ -354,6 +363,16 @@ class WorkflowEngine(
         self._agent_review = AgentReviewHandoff(
             emitters=self._emitters, gate=gate, transient=transient
         )
+        self._session_notes = SessionNotes(
+            session_info=self._session_info, get_settings=get_settings, transient=transient
+        )
+        self._prompt_context = PromptContext(
+            registry=registry,
+            emitters=self._emitters,
+            global_kodo_md=workspace_layout.kodo_md,
+            session_info=self._session_info,
+            notes=self._session_notes,
+        )
         self._checkpoints = CheckpointCoordinator(self, sink=sink)
         self._history = HistoryProjector(transient, self._checkpoints)
         self._services = _EngineServices(
@@ -371,6 +390,7 @@ class WorkflowEngine(
             add_security_path_rule=self.add_security_path_rule,
             has_workspace=self._has_workspace,
             root_paths=self._root_paths,
+            session_info=self._session_info,
             local_catalog=self._local_catalog_service,
             agent_workshop=self._agent_workshop_service,
             report_agent_review=self._agent_review.report,
@@ -657,6 +677,15 @@ class WorkflowEngine(
         if roots:
             return roots[0].name, roots[0].path
         return "", ""
+
+    def _session_info(self) -> SessionInfo:
+        """What the tools can learn about this session, read at the moment of the call."""
+        return SessionInfo(
+            session_id=self.session_id,
+            session_name=self.session_name,
+            working_dir=self._working_dir()[1],
+            notes_enabled=self._notes_enabled,
+        )
 
     def _refresh_workspace_state(self) -> None:
         """Recompute the ``state`` event's workspace fields (not emitted here)."""
@@ -1589,14 +1618,14 @@ class WorkflowEngine(
         bootstrap does with the folder its dialog returns
         (:meth:`_bootstrap_project_interactive`). Neither touches the editor
         window: the user opens the project from the session header. May raise
-        :class:`ProjectLayoutError` if *path*'s ``kodo.md`` already exists and
+        :class:`ProjectLayoutError` if *path* is already a Kōdo project and
         *force* is not set — the caller should ask the user to confirm
-        overwrite and retry with ``force=True``.
+        and retry with ``force=True``.
 
         Raises:
             ProjectLayoutError: *parent* is not absolute, or there is neither
                 *path*, *parent* nor a physical root to create the project
-                under; or *path*'s ``kodo.md`` exists and *force* is not set.
+                under; or *path* is already a project and *force* is not set.
         """
         if not path:
             if parent:
@@ -1641,9 +1670,10 @@ class WorkflowEngine(
                 name. May be empty when *path* is given.
             path: Absolute directory to lay the project out in, superseding
                 the slug-derived directory. The directory need not exist yet.
-            force: When *path* is given and it already has a ``kodo.md``,
-                overwrite it instead of raising. Ignored when *path* is
-                omitted (a freshly reserved directory never has one).
+            force: When *path* is given and it is already a Kōdo project,
+                lay it out again instead of raising. The user's text in
+                ``kodo.md`` is kept. Ignored when *path* is omitted (a freshly
+                reserved directory never is one).
 
         Returns:
             ``{"path": <absolute project dir>, "name": <root label>,
@@ -1652,7 +1682,7 @@ class WorkflowEngine(
 
         Raises:
             ValueError: Neither *name* nor *path* was given.
-            ProjectLayoutError: *path*'s ``kodo.md`` already exists and
+            ProjectLayoutError: *path* is already a Kōdo project and
                 *force* is not set.
         """
         name = name.strip()
@@ -1771,8 +1801,8 @@ class WorkflowEngine(
         when it holds no entries besides dotfiles/dot-directories (``.git/``,
         ``.gitignore``, ...), and only then lays out ``specs/``, ``src/`` and
         ``test/`` — a non-empty directory keeps its existing content
-        untouched. When *path* already has a ``.kodo/`` (already a Kodo
-        project), this is a no-op success: nothing on disk is touched, and
+        untouched. When *path* is already a Kodo project (it has a
+        ``.kodo/checkpoints/``), this is a no-op success: nothing on disk is touched, and
         the returned ``already_scaffolded`` flag tells the caller to report
         that scaffolding was already in place rather than treat it as an
         error. Otherwise ``.kodo/``/``kodo.md`` and the checkpoint git mirror
@@ -1790,8 +1820,8 @@ class WorkflowEngine(
         Returns:
             ``{"path": <absolute project dir>, "name": <root label>,
             "scaffolded": <bool, whether specs/src/test were created>,
-            "already_scaffolded": <bool, whether path already had .kodo/ and
-            nothing was done>, "open_in_editor": <bool>}``.
+            "already_scaffolded": <bool, whether path was already a project
+            and nothing was done>, "open_in_editor": <bool>}``.
 
         Raises:
             ProjectLayoutError: *path* does not exist or is not a directory.

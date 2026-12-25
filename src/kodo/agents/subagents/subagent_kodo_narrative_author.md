@@ -12,6 +12,8 @@ tools:
   - ask_user
   - use_skill
   - get_findings
+  - create_note
+  - check_notes
 ---
 # Narrative Author
 
@@ -210,6 +212,8 @@ You act only through tool calls — no free-form text reaching the user (no prea
 {SHARED:editing}
 
 {SHARED:findings_author}
+
+{SHARED:notes}
 
 {SHARED:working_rules}
 

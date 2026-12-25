@@ -369,6 +369,31 @@ next session with no server restart. Exposed in the Kōdo Settings panel's
 This only decides where a session *begins*; the agent can still be switched per
 session from the composer's agent button.
 
+### 2.9 `notes`
+
+How the notes that agents store in `~/.kodo/notes` and in a project's
+`.kodo/notes` reach an agent ([NOTES.md](NOTES.md) §6).
+
+| Value of `notes.delivery` | Meaning |
+|---|---|
+| `"on_demand"` | **The default.** Nothing is added to any prompt. An agent looks notes up with `check_notes` when it starts on something. |
+| `"match_prompt"` | Kōdo compares the user's prompt with the keywords of the notes and attaches the headers of the matches to the message. |
+| `"list_all"` | A list of all notes is part of the system prompt of every agent that holds `check_notes`. |
+
+```json
+{ "notes": { "delivery": "on_demand" } }
+```
+
+A missing or unknown value counts as `"on_demand"`
+(`kodo.runtime.notes_delivery`). The setting is read at each prompt, so a
+change takes effect at the next prompt with no restart and no
+`config.reload`. A headless run ignores it (HEADLESS.md §3). It is shown in the "Notes" section of the Kōdo Settings panel
+through the `notes_settings.get`/`.set` WS commands
+([WS_PROTOCOL.md](WS_PROTOCOL.md) §7.6q).
+
+The user's standing instructions are not a setting. They are the text of
+`~/.kodo/kodo.md` and of a project's `.kodo/kodo.md` (NOTES.md §3).
+
 ## 3. Default user settings
 
 `~/.kodo/etc/settings.json` is written automatically on first server startup if it does not exist:
@@ -396,7 +421,8 @@ session from the composer's agent button.
     "active": "local_only",
     "scope": "top_level_and_subagents",
     "auto_unstuck_interactive": false
-  }
+  },
+  "notes": { "delivery": "on_demand" }
 }
 ```
 

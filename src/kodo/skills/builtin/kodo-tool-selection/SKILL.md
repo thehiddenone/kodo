@@ -56,6 +56,13 @@ Never list `return_result`: every sub-agent with a spec gets it automatically.
 - **Project-only tools.** A tool that requires a project (for example
   `run_subagent`, `get_findings`, `guided_dev_status`) fails in a session with
   no project open. An agent meant to work without a project avoids them.
+- **Notes.** `check_notes` finds what earlier sessions stored and `create_note`
+  stores something for later ones. Neither asks the user or needs a project.
+  Grant `check_notes` to an agent that works on the user's projects, together
+  with `read_file`, which opens the notes it finds. Grant `create_note` only to
+  an agent that talks to the user or does the work itself, and include
+  `{SHARED:notes}` with it. A critic or an investigator holds `check_notes`
+  alone.
 - **Naming.** The lint (`L1 tool-not-granted`) warns when the body names, in
   backticks, a tool the agent is not granted. Describe another agent's tool in
   plain words instead.

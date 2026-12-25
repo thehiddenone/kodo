@@ -23,6 +23,7 @@ from kodo.tools import (
     DISPATCHABLE_TOOLS_BY_NAME,
     LogicalPathResolver,
     RootPath,
+    SessionInfo,
     ToolDispatcher,
     tools_for_agent,
 )
@@ -115,6 +116,11 @@ class _StubServices:
 
     def root_paths(self) -> tuple[RootPath, ...]:
         return self._root_paths
+
+    def session_info(self) -> SessionInfo:
+        return SessionInfo(
+            session_id="sess-main", session_name="Main", working_dir="", notes_enabled=False
+        )
 
     async def run_subagent(
         self,

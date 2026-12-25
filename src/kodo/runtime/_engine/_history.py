@@ -15,7 +15,7 @@
   to guess, by tool-call id, what's already been merged in — see
   doc/SESSIONS.md.
 * :meth:`load_main_messages` — rebuild the live LLM context (honouring the
-  latest ``compaction`` marker and re-injecting stored attachments).
+  latest ``compaction`` marker and re-injecting stored attachments and notes).
 
 It writes nothing; the only non-transient dependency is the checkpoint
 coordinator, for reconstructing a persisted tool call's checkpoint controls.
@@ -32,10 +32,11 @@ from kodo.llms import Message
 from kodo.state import TransientStore, read_diff_files, read_web_search_notes
 from kodo.toolspecs import ALL_TOOLS, build_detail_rows, tool_result_succeeded
 
-from .._attachments import inject_attachments
+from .._attachments import inject_attachments, inject_notes
 from .._checkpoints import CheckpointState
 from ._checkpointing import CheckpointCoordinator
 from ._compaction import _COMPACTION_EXCERPT_LEN, compaction_context_message
+from ._session_notes import note_refs
 from ._shared import _SPECS_BY_NAME
 
 _log = logging.getLogger(__name__)
@@ -563,14 +564,16 @@ class HistoryProjector:
             if role == "user":
                 atts = _history_attachment_links(msg.get("attachments"), session_dir)
                 if content or atts:
-                    out.append(
-                        {
-                            "type": "user_message",
-                            "content": content,
-                            "attachments": atts,
-                            "ts": msg.get("ts"),
-                        }
-                    )
+                    user_entry: dict[str, object] = {
+                        "type": "user_message",
+                        "content": content,
+                        "attachments": atts,
+                        "ts": msg.get("ts"),
+                    }
+                    notes = note_refs(msg.get("notes"))
+                    if notes:
+                        user_entry["notes"] = notes
+                    out.append(user_entry)
             elif role == "assistant" and content:
                 out.append({"type": "assistant_response", "content": content, "ts": msg.get("ts")})
             return out
@@ -767,6 +770,11 @@ class HistoryProjector:
                 content = item["content"]
                 if isinstance(content, str):
                     content = self._expand_persisted_attachments(content, item.get("attachments"))
+                    # The stored block, not the notes as they are now: a note may
+                    # have changed, and the context must be what was sent.
+                    notes = item.get("notes")
+                    if isinstance(notes, dict):
+                        content = inject_notes(content, str(notes.get("block", "")))
                 if isinstance(content, (str, list)):
                     messages.append(Message(role=role, content=content))
             except (KeyError, TypeError):

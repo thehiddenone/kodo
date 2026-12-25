@@ -237,7 +237,12 @@ class ResumeMixin:
             len(ledger),
         )
 
-        agent = self._registry.get(top_agent, self._session.effective_autonomous)
+        await self._prompt_context.prepare(top_agent)
+        agent = self._registry.get(
+            top_agent,
+            self._session.effective_autonomous,
+            context_blocks=self._prompt_context.blocks_for(top_agent),
+        )
         plugin, model_id, routing = await self._resolve_plugin(agent.capability)
         self._compactor.note_active_model(self._resolve_model_key(agent.capability))
         dispatcher = self._make_dispatcher(top_agent, self._orch_session_id)
@@ -280,6 +285,7 @@ class ResumeMixin:
         results_msg = Message(role="user", content=tool_results)
         self._main_messages = self._main_messages + [results_msg]
         self._transient.append_message(results_msg.role, results_msg.content, top_agent=top_agent)
+        await self._prompt_context.emit_warnings()
 
         stream_id = uuid.uuid4().hex
         # A re-dispatched call (e.g. a replayed spawn whose sub-agent lost the

@@ -12,6 +12,8 @@ tools:
   - read_file
   - use_skill
   - get_findings
+  - create_note
+  - check_notes
 ---
 # End-to-End Test Designer
 
@@ -156,6 +158,8 @@ You act only through tool calls — no free-form text.
 {SHARED:editing}
 
 {SHARED:findings_author}
+
+{SHARED:notes}
 
 {SHARED:working_rules}
 

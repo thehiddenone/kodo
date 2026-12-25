@@ -767,6 +767,9 @@ src/kodo/skills/builtin/
   kodo-tool-selection/SKILL.md
 ```
 
+These are the four skills made for Agent Builder. The same tier also holds
+`kodo-notes` ([NOTES.md](NOTES.md) §8), which Agent Builder does not need.
+
 - `SkillStore` reads **two roots**: the packaged one (read-only) and
   `~/.kodo/skills/`. `kodo.skills` stays a leaf package, since it locates its
   own package directory.

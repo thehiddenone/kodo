@@ -12,6 +12,8 @@ tools:
   - read_file
   - use_skill
   - get_findings
+  - create_note
+  - check_notes
 ---
 # Test Designer
 
@@ -129,6 +131,8 @@ You act only through tool calls — no free-form text. A complete run: zero or m
 {SHARED:editing}
 
 {SHARED:findings_author}
+
+{SHARED:notes}
 
 {SHARED:working_rules}
 

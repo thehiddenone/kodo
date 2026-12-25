@@ -48,7 +48,9 @@ from ._agent_review import AgentReviewHandoff
 from ._checkpointing import CheckpointCoordinator
 from ._compaction import ContextCompactor
 from ._events import EngineEmitters
+from ._prompt_context import PromptContext
 from ._services import _EngineServices
+from ._session_notes import SessionNotes
 from ._shared import _FALLBACK_AGENT_NAME, Nudge, RedFlag, StallDecision, TurnSignal
 from ._titling import SessionTitler
 
@@ -73,6 +75,8 @@ class EngineHost(Protocol):
     _titler: SessionTitler
     _checkpoints: CheckpointCoordinator
     _agent_review: AgentReviewHandoff
+    _prompt_context: PromptContext
+    _session_notes: SessionNotes
 
     # -- mutable session state -------------------------------------------------
     _queue: asyncio.Queue[dict[str, object]]

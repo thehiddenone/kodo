@@ -31,7 +31,7 @@ from kodo.runtime._engine._events import EngineEmitters
 from kodo.runtime._engine._services import _EngineServices
 from kodo.runtime._engine._shared import _slugify_project_name, _unique_child_dir
 from kodo.runtime._session import SessionState
-from kodo.tools import AgentReview, AgentWorkshopLike, LocalCatalogLike, RootPath
+from kodo.tools import AgentReview, AgentWorkshopLike, LocalCatalogLike, RootPath, SessionInfo
 
 # ---------------------------------------------------------------------------
 # _shared._slugify_project_name
@@ -105,10 +105,20 @@ def _make_services(rec: _Recorder) -> _EngineServices:
         add_security_path_rule=rec.make("add_security_path_rule"),
         has_workspace=lambda: True,
         root_paths=lambda: (),
+        session_info=lambda: _SESSION_INFO,
         local_catalog=lambda: _CATALOG,
         agent_workshop=lambda: _WORKSHOP,
         report_agent_review=rec.make("report_agent_review"),
     )
+
+
+_SESSION_INFO = SessionInfo(
+    session_id="s1", session_name="A session", working_dir="/w", notes_enabled=True
+)
+
+
+def test_engine_services_session_info_returns_what_the_engine_says() -> None:
+    assert _make_services(_Recorder()).session_info() is _SESSION_INFO
 
 
 #: Stands in for the engine's catalog service; the adapter only hands it back.
@@ -279,6 +289,7 @@ def test_engine_services_has_workspace_root_paths_are_live_reads() -> None:
         root_paths=lambda: (
             (RootPath(name="proj", path="/tmp/proj"),) if box["has_workspace"] else ()
         ),
+        session_info=lambda: _SESSION_INFO,
         local_catalog=lambda: _CATALOG,
         agent_workshop=lambda: _WORKSHOP,
         report_agent_review=rec.make("report_agent_review"),

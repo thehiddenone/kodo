@@ -212,9 +212,10 @@ reimplemented to replace the old `requirement_ids`/`supersedes` bookkeeping.
 
 There is no bootstrap phase for project state. There is no longer a
 project-binding step at all (WS_PROTOCOL.md §7.1c) — a bound root's
-`.kodo/kodo.md` is scaffolded lazily on first checkpoint commit, or laid out
-fully by `scaffold_new_project`, same as Problem Solver always
-worked. The shadow-git mirror
+`.kodo/` with a starter `kodo.md` is scaffolded lazily on first checkpoint
+commit, or the whole layout by `scaffold_new_project`, same as Problem Solver
+always worked. `kodo.md` is not project state: it holds the user's standing
+instructions, which the engine reads at each user prompt (NOTES.md §3). The shadow-git mirror
 (`RootMirrorManager`) lazily scaffolds itself the first time a mutating tool
 touches a given root — not upfront, not for every root, and identically in
 both workflow modes.
@@ -242,7 +243,7 @@ Every sub-agent invocation runs inside a *session*. A session is a sequence of m
 
 - `meta.json` — `session_name` and `created_at` (written once at session creation).
 - `transient.json` — mutable runtime state (`stage`, `last_prompt`, `autonomous`, `workspace_folders`/`workspace_locked_paths`); overwritten in place on each state change.
-- `session.jsonl` — append-only LLM context: every message (`role`, `content`) exchanged with the top-level agent, interleaved with subsession start/end markers.
+- `session.jsonl` — append-only LLM context: every message (`role`, `content`) exchanged with the top-level agent, interleaved with subsession start/end markers. A user line holds the prompt as typed; what was added to it for the model sits beside it, in `attachments` and in `notes` (`{block, refs}`, NOTES.md §6.2), and `load_main_messages` puts the message together again from those, without reading the notes.
 - `agents/` — one JSONL call log per sub-agent invocation.
 - `subsessions/` — one isolated JSONL transcript per sub-agent invocation (UUID-keyed); the sub-agent's own message history, separate from the main session log.
 

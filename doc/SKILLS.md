@@ -3,7 +3,7 @@
 > Status: implemented (2026-08-19; installer added 2026-08-20). User-installed
 > instruction packs under `~/.kodo/skills`, surfaced to agents by progressive
 > disclosure and managed from the Kōdo Settings panel's **Skills** section or
-> `python -m kodo`. Since 2026-10-15 Kōdo also **ships** four read-only skills
+> `python -m kodo`. Since 2026-10-15 Kōdo also **ships** read-only skills
 > of its own, listed beside the user's (§9).
 >
 > A skill teaches an agent how to do a kind of task. To install a whole
@@ -388,8 +388,9 @@ ceiling (doc/INTERNALS.md §6A, CLAUDE.md).
 ## 9. Shipped skills (the `kodo-` tier)
 
 Kōdo ships skills of its own in the package
-([skills/builtin/](../src/kodo/skills/builtin/), `BUILTIN_SKILLS_DIR`), added
-for Agent Builder ([AGENT_BUILDER.md](AGENT_BUILDER.md) §7):
+([skills/builtin/](../src/kodo/skills/builtin/), `BUILTIN_SKILLS_DIR`). Four
+were added for Agent Builder ([AGENT_BUILDER.md](AGENT_BUILDER.md) §7), and
+`kodo-notes` came with the notes feature ([NOTES.md](NOTES.md) §8):
 
 | Skill | Teaches |
 |---|---|
@@ -397,6 +398,7 @@ for Agent Builder ([AGENT_BUILDER.md](AGENT_BUILDER.md) §7):
 | `kodo-prompt-writing` | The prompt-writing rules and the lint rules L1–L7 (AGENT_BUILDER §5.2). |
 | `kodo-pipeline-patterns` | Which frontmatter and spec fields to combine for a plain sub-agent, an author ↔ critic loop, user sign-off, a planner, a standalone specialist, a per-component stage. |
 | `kodo-tool-selection` | How to choose an agent's tools. It holds no catalog; it points at the `list_tools` builder tool for that. |
+| `kodo-notes` | Where the notes and the `kodo.md` files are, the format of a note, and how to change, move, merge and delete notes with file tools. For any agent whose user asks for that. |
 
 - **One store, two roots.** `SkillStore(root)` reads the shipped root as well
   (`builtin_root=` overrides it; `None` reads the user root alone, as the
@@ -421,5 +423,6 @@ for Agent Builder ([AGENT_BUILDER.md](AGENT_BUILDER.md) §7):
 - **Kept in sync by tests** (`test_skills.py`): `kodo-agent-format` must name
   every `FRONTMATTER_KEYS`, `TOP_AGENT_KEYS`, `SPEC_KEYS` and `SPEC_SHAPES`
   entry and every shared block, `{SKILLS}` and both phase tokens;
-  `kodo-prompt-writing` must cite every `LINT_RULES` ID.
+  `kodo-prompt-writing` must cite every `LINT_RULES` ID; `kodo-notes` must name
+  every frontmatter key of a note, every category and every limit.
 

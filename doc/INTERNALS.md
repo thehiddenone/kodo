@@ -43,19 +43,20 @@ source:
 | `findings` | *(nothing)* |
 | `plan` | *(nothing)* |
 | `workproducts` | *(nothing)* |
+| `notes` | *(nothing)* |
 | `state` | *(nothing)* |
 | `security` | `common`, `toolspecs`, `shellparser` |
 | `mirror` | *(nothing)* |
 | `shellparser` | *(nothing)* |
 | `binutils` | *(nothing)* |
 | `transport` | `common` |
-| `toolspecs` | *(nothing — pure data)* |
-| `tools` | `common`, `findings`, `guided_state`, `plan`, `project`, `toolspecs` |
+| `toolspecs` | `notes` (the categories and limits `create_note` and `check_notes` declare), `websearch` |
+| `tools` | `common`, `findings`, `guided_state`, `notes`, `plan`, `project`, `toolspecs` |
 | `llms` | `common`, `transport`, `toolspecs`, `project` (only `kodo_user_dir`, for `Usage.usd_cost`'s catalog lookup) |
 | `subagents` | `plan`, `toolspecs` |
 | `titling` | `project`, `llms` |
 | `runtime` | `common`, `transport`, `toolspecs`, `tools`, `findings`, `plan`, `workproducts`, `guided_state`, `project`, `state`, `subagents`, `llms`, `titling`, `mirror`, `shellparser`, `binutils` |
-| `server` | `common`, `transport`, `project`, `state`, `subagents`, `llms`, `titling`, `runtime`, `binutils`, `harbor` |
+| `server` | `common`, `transport`, `project`, `notes`, `state`, `subagents`, `llms`, `titling`, `runtime`, `binutils`, `harbor` |
 | `llamaserver` | `llms`, `project` |
 | `memcheck` | `llms`, `project` |
 | `headless` | `common`, `transport` |
@@ -87,7 +88,7 @@ name ([HEADLESS.md](HEADLESS.md)). The server's headless mode reaches the
 sandbox layer through `WorkflowEngine(sandbox_root=…)`, so `runtime` remains the
 only importer of `security`.
 
-`toolspecs` is now a true leaf: the old `toolspecs → workspace` edge (importing
+`toolspecs` imports only two leaves, `notes` and `websearch`, for constants: the old `toolspecs → workspace` edge (importing
 `ArtifactType` for `list_artifacts`'s schema) is gone along with the artifact
 system. The critic finding-item shape lives once, in
 `kodo.agents.subagents.specs._shapes`, since the tool that used to duplicate it
@@ -106,6 +107,10 @@ append-only store of plain functions, importing nothing. It is the one leaf
 `planner: true` agent's output schema against `kodo.plan.PLAN_OUTPUT_FIELDS`, so
 the planner contract is checked at load time rather than restated in the
 registry. `workproducts` is likewise a leaf.
+
+`notes` (§7c, doc/NOTES.md) is a leaf like `skills`: it takes its folders as
+arguments. `toolspecs` reads its category list and limits from it, so the tool
+descriptions and the checks in the store cannot differ.
 
 > **Note — `kodo.workspace` and `kodo.toolchains` were deleted outright** (not
 > merged elsewhere). `workspace` was the artifact-staging + promotion system
@@ -160,7 +165,7 @@ imported); the annotation on each line names the packages pulled in.
        │             │ project      │
        ▼             ▼              ▼
  ┌───────────┐   ┌──────────┐
- │ toolspecs │   │ security │                           T2   (toolspecs: pure data, imports nothing;
+ │ toolspecs │   │ security │                           T2   (toolspecs: pure data, ▼ notes · websearch;
  └───────────┘   └────┬─────┘                                 security: ▼ common · toolspecs · shellparser,
                       │ common · toolspecs · shellparser      imported ONLY by runtime)
                       ▼
@@ -169,9 +174,9 @@ imported); the annotation on each line names the packages pulled in.
  └─────┬─────┘
        │ common
        ▼
- ┌────────┬─────────┬──────────────┬───────┬────────┬─────────────┬──────────┬───────────┬────────┐
- │ common │ project │ guided_state │ state │ mirror │ shellparser │ binutils │ websearch │ skills │   T0  ← import nothing from kodo
- └────────┴─────────┴──────────────┴───────┴────────┴─────────────┴──────────┴───────────┴────────┘
+ ┌────────┬─────────┬──────────────┬───────┬────────┬─────────────┬──────────┬───────────┬────────┬───────┐
+ │ common │ project │ guided_state │ state │ mirror │ shellparser │ binutils │ websearch │ skills │ notes │   T0  ← import nothing from kodo
+ └────────┴─────────┴──────────────┴───────┴────────┴─────────────┴──────────┴───────────┴────────┴───────┘
 ```
 
 Inside `llms`, `llms.model_import` (added 2026-10-05) is the only
@@ -201,7 +206,7 @@ T3 — it does not import (or get imported by) any of those three.
 only the principal lines are drawn above to keep the figure readable.)
 
 - **T0 — leaf packages** (`common`, `project`, `guided_state`, `state`,
-  `mirror`, `shellparser`, `binutils`, `websearch`, `skills`): import nothing
+  `mirror`, `shellparser`, `binutils`, `websearch`, `skills`, `notes`): import nothing
   from `kodo`.
   `state/_memory.py` is a **stub** (see §13); `mirror`/`shellparser`
   are the checkpoint/parse primitives consumed by `runtime` (§10b) — and
@@ -217,8 +222,8 @@ only the principal lines are drawn above to keep the figure readable.)
   and consumed by `tools` (the `use_skill` handler), `subagents` (the
   `{SKILLS}` prompt catalog) and `server` (`skills.list`/`skills.delete`).
 - **T1**: `transport` (wire framing over `common`).
-- **T2**: `toolspecs` (tool catalog) — now a true leaf, importing nothing from
-  `kodo` (the old `toolspecs → workspace` edge for `ArtifactType` is gone) —
+- **T2**: `toolspecs` (tool catalog) — pure data, importing only constants from
+  the leaves `notes` and `websearch` (the old `toolspecs → workspace` edge for `ArtifactType` is gone) —
   and `security` (the per-call allow/ask judgement engine over the catalog +
   the shell parse, doc/SECURITY.md). `security` left T0 when it was
   implemented; it is consumed only by `runtime` and never by `tools`. `security`
@@ -283,32 +288,55 @@ backend that `GateOrchestrator` and `KeyBroker` register futures against.
 
 ---
 
-## 5. `project/` — layout & manifest
+## 5. `project/` — layout and `kodo.md`
 
 | Module | Defines | Links |
 |---|---|---|
-| [_layout.py](../src/kodo/project/_layout.py) | `ProjectLayout` (frozen dataclass), `ProjectLayoutError`, `kodo_user_dir()` | Pure path algebra over a `root`: `kodo_md`, `specs_dir`, `src_dir`, `test_dir`, `kodo_dir`, `checkpoints_dir`, `sessions_dir`, `llm_requests_dir`, etc. `validate()`, `init()`, and **`scaffold_kodo_dir()`**. No `workspace_dir` anymore — there is no staging area to point at. |
-| [_manifest.py](../src/kodo/project/_manifest.py) | `Manifest` (frozen), `ManifestError`, `parse_manifest()` | Parses `kodo.md` headings + the `## Toolchain` name. Purely informational now — no engine-side toolchain selection consumes it (§8); a toolchain-setup sub-agent reads it via `read_file` when generating scripts. |
+| [_layout.py](../src/kodo/project/_layout.py) | `WorkspaceLayout`, `SessionWorkspace`, `ProjectLayout` (frozen dataclass), `ProjectLayoutError`, `kodo_user_dir()` and the other path helpers under `~/.kodo` | `WorkspaceLayout` is the global home (`~/.kodo`: sessions, logs, settings, `kodo_md`), `SessionWorkspace` one session's view of its window. `ProjectLayout` is path algebra over one project's `root` (`kodo_md`, `specs_dir`, `src_dir`, `test_dir`, `kodo_dir`, `checkpoints_dir`) plus `is_scaffolded`, `init()`, `init_existing()` and `scaffold_kodo_dir()`. |
+| [_kodo_md.py](../src/kodo/project/_kodo_md.py) | `KODO_MD_STARTER`, `read_standing_instructions()` → `StandingInstructions` (one `InstructionsFile` per file), `render_standing_instructions()`, `replace_old_manifest()`, `write_starter_kodo_md()` | Everything about the two `kodo.md` files (NOTES.md §3). |
 
-**`kodo_md` moved under `.kodo/`:** the manifest now lives at `<root>/.kodo/kodo.md`
-(was `<root>/kodo.md`) — `init()`/`validate()` updated accordingly, as did the
-extension's project-detection/create-flow. The shadow checkpoint mirror (§10b)
-excludes `.kodo/` entirely, so the manifest is **intentionally never checkpointed**.
+**`kodo.md` holds the user's standing instructions.** There are two:
+`~/.kodo/kodo.md` for every project, and `<working directory>/.kodo/kodo.md`
+for one. `read_standing_instructions(global_path, project_path)` is the only
+reader. It never writes and never raises: per file it returns the text without
+HTML comments, at most 20,000 characters of it, and a sentence for the user
+when the file could not be used or not in full (a link on the way to it, no
+text file, not readable, too long, a comment that is never closed). When both paths are the same file,
+because the working directory is the home folder, only the global one counts.
+`render_standing_instructions()` builds the `## Standing instructions` block
+from that. The engine adds the block to a prompt (§12, `_prompt_context.py`),
+and `kodo --system-prompt` does the same with the global file.
 
-**`scaffold_kodo_dir()`** is the lightweight counterpart of `init()` used when
-Kōdo first touches an arbitrary directory that isn't (yet) a full Kodo project —
-e.g. a Problem Solver workspace folder getting its first checkpoint mirror
-(`RootMirrorManager`, §10b/§12.4): it creates only `.kodo/` and a minimal `kodo.md`
-marker, never `specs/`/`src/`/`test/`, and never overwrites an existing manifest.
+**Old manifests.** Until 2026-12-24 `kodo.md` was a project manifest that
+nothing read. A file with all four of its headings (`# Kodo Project`,
+`## Toolchain`, `## Components`, `## Settings overrides`) is one of those. The
+reader leaves out what Kōdo and its agents wrote into it. If nothing else is in
+the file, `replace_old_manifest()` turns it into the starter; the scaffolding
+functions and the engine call it. If the user added anything, that is the text
+of the file, and Kōdo never changes the file. `parse_manifest` is gone.
 
-**Links:** `ProjectLayout` is **used by value** (constructed ad hoc) throughout:
-`Workspace`, `Config`, `Lifecycle`, `CheckpointManager`, `Rollback`,
-`WorkflowEngine`, `RootMirrorManager`. `_manifest.py` is currently **not
-consumed** by the runtime — toolchain selection happens from the Tech Stack
-artifact instead (see `toolchains/_select.py`), so `parse_manifest` is
-effectively orphaned at runtime.
+**Scaffolding.** `scaffold_kodo_dir()` is what runs when Kōdo first touches an
+arbitrary folder, e.g. a Problem Solver workspace folder getting its first
+checkpoint mirror (`RootMirrorManager`, §10b/§12.4): it creates only `.kodo/`
+and the starter `kodo.md`, never `specs/`/`src/`/`test/`. `init()` and
+`init_existing()` lay out a whole project. Three rules hold for all of them:
 
-**State:** Complete; `parse_manifest` under-used.
+- A folder counts as scaffolded when `.kodo/checkpoints/` exists
+  (`is_scaffolded`), because only Kōdo's mirror creates that. A `.kodo/` with
+  nothing but a hand-written `kodo.md` or an agent's `notes/` is not a project.
+- Text the user wrote into `kodo.md` is never overwritten, not even by
+  `init(force=True)`. Only an old manifest without any is. Nothing is written
+  through a project's `.kodo` that is a link.
+- The starter is one HTML comment, so creating it in the middle of a session
+  does not change the system prompt.
+
+The checkpoint mirror (§10b) excludes `.kodo/` entirely, so `kodo.md` is
+**intentionally never checkpointed**.
+
+**Links:** `ProjectLayout` is **used by value** (constructed ad hoc) by
+`WorkflowEngine`, `RootMirrorManager` and `PromptContext`.
+
+**State:** Complete.
 
 ---
 
@@ -386,11 +414,12 @@ placeholders.
 | `query_search_engine` | ✅ implemented (`QuerySearchEngineTool`, doc/WEB_SEARCH.md) — the `kodo_web_search` agent's discovery primitive: query one of Google/Bing/DuckDuckGo(HTML)/English-Wikipedia(full-text) and return its organic hits (ads/engine-internal links skipped), one engine per call. `browser` picks the fetch backend (`firefox` default, `chrome`/`edge`/`webkit`/`chromium`, or `curl` — `curl_cffi` TLS/HTTP2 fingerprint impersonation, no browser process, backed by a from-scratch `selectolax` port of the per-engine extraction logic for the pages with no live DOM to evaluate). A wall is a compliant `{"error": ...}`, distinct from a legitimate empty `hits` list. Security impact `LOW`; available in autonomous mode. |
 | `read_webpage` | ✅ implemented (`ReadWebpageTool`, doc/READ_WEBPAGE.md) — fetch **one caller-given URL** and return its `content`, shaped by `content_filter` (`off`/`html`/`text`, default `text` — the tool's original Markdown-conversion behavior, content-root selected and chrome-stripped). `browser` picks the fetch backend, same choices as `query_search_engine`; `BrowserSession` (`kodo/websearch/_browser.py`) launches exactly the requested kind with **no cascade** — errors immediately if unavailable, since the caller chose deliberately. Since the URL comes straight from the agent, it's SSRF-guarded: non-http(s) schemes and hosts resolving to a private/loopback/link-local/reserved address raise before any request is made. A captcha/anti-bot wall, an HTTP 403/429/503, or (in `text` mode) too-thin residual content raises the same way and the tool returns `{"error": "..."}` advising against retrying the same URL with the same browser — **no cooldown state**. Granted only to the shared `kodo_investigator` sub-agent and the `kodo_web_search` agent. Security impact `LOW`; available in autonomous mode. |
 | `use_skill` | ✅ implemented (`UseSkillTool`, doc/SKILLS.md) — returns one user-installed skill's full `SKILL.md` body plus its absolute directory path, the load half of a progressive-disclosure pair whose other half is the `{SKILLS}` catalog `AgentRegistry` expands into the prompt of every agent granted this tool. `~/.kodo/skills` is re-scanned per call (no cache), so a skill installed or deleted mid-session takes effect on the next turn. The grant *is* the opt-in — `__validate_skills` rejects the tool without the token and the token without the tool — and it is held today by `kodo_problem_solver` plus every sub-agent that itself writes code or documents (`kodo_coder`, `kodo_architect`, `kodo_developer`, `kodo_e2e_test_coder`, `kodo_e2e_test_designer`, `kodo_functional_designer`, `kodo_narrative_author`, `kodo_requirements_author`, `kodo_test_coder`, `kodo_test_designer`); critics, toolchain agents, and read-only/investigative agents opt out (doc/SKILLS.md §7). Security impact `MINIMAL`; available in autonomous mode; grants nothing beyond the text it returns. |
+| `create_note` / `check_notes` | ✅ implemented (`CreateNoteTool`, `CheckNotesTool`, doc/NOTES.md, doc/TOOLS.md §5b) — store a note for later sessions, and find notes by keyword. Neither requires a project or an `intent`. Both read the main session's id, name and working directory from `EngineServices.session_info()`, and both are switched off in a headless run. |
 | `get_web_search_state` / `update_web_search_state` | ✅ implemented — the `kodo_web_search` agent's persistent key-value pacing memory (`kodo.websearch.WebSearchStateStore`, `~/.kodo/websearch/agent_state.json`, 12h TTL per entry refreshed on write). `update_web_search_state`'s special `<time_mark>` value records `time.time()` under a key instead of a literal string; reading it back returns the elapsed seconds, recomputed fresh every call. Exclusive to the `kodo_web_search` agent by convention. Security impact `NONE`; available in autonomous mode. |
 | `wait` / `remaining_time` | ✅ implemented — the `kodo_web_search` agent's anti-burst pacing lever (a clamped sleep, ≤30s/call, never sleeping past `ToolContext.deadline`) and timeout countdown (seconds left before the run's deadline, set from the tool's `timeout`). Exclusive to the `kodo_web_search` agent by convention. Security impact `NONE`; available in autonomous mode. |
 | `run_subagent`, `rollback`, `finalize_project` | ✅ implemented. `run_subagent` is never offered as-is: each caller gets one `run_subagent_<name>` tool per invocable sub-agent, carrying that sub-agent's own `input_schema`, and the engine folds such a call back to the canonical form before dispatch (doc/TOOLS.md §5A). When the target declares a `critic:`, one call runs the whole author/critic loop. `rollback` now delegates to the same shadow-git mirror Problem Solver uses (§7/§10b). |
 | `disable_autonomous_mode` | ✅ implemented (`DisableAutonomousModeTool`, in `_TOOL_CLASSES`). Declared by `kodo_guide`; resolved by `tools_for_agent` and dispatched. (Progress reporting is no longer a tool — agents emit `<kodo_info>` callouts in their message text; see `shared_callouts.md`, which only the two top-level agents include.) |
-| `scaffold_new_project` | ✅ implemented (`ScaffoldNewProjectTool`). Granted to `kodo_guide` + `kodo_problem_solver`. Merges the former `create_new_project`/`init_project` tools into one; a thin shim that dispatches on the agent's input to `_EngineServices.create_project(name)` / `.bootstrap_project(name)` / `.init_project(path)` (unchanged engine primitives): **no `path`, no workspace bound yet** → `bootstrap_project` — resolves a workspace-home folder (interactive folder-picker dialog, or under `~/kodo-projects/<name>` in autonomous mode) regardless of whether `name` was given, then delegates to `create_project`; **no `path`, workspace already bound** → `create_project`, requiring a non-empty `name` — the engine slugifies it, makes a fresh directory under the session workspace root (auto-suffix `-2`/`-3`… on collision), scaffolds `.kodo/`+`kodo.md`+checkpoint mirror via `RootMirrorManager.prepare`, records it in the logical-root map, and pushes `EVT_WORKSPACE_ADD_FOLDER` so the extension adds it to the open workspace (WS_PROTOCOL §5.9c); **`path` given** → `init_project` — *path* must already exist (`ProjectLayout.init_existing` raises `ProjectLayoutError` otherwise), and the directory is judged empty when it holds no entries besides dotfiles/dot-directories (`.git/`, `.gitignore`, ...), in which case — and only then — `specs/`/`src/`/`test/` are laid out, exactly like `create_project`; either way `.kodo/`+`kodo.md`+checkpoint mirror are scaffolded via the same `RootMirrorManager.prepare` (mandatory baseline commit before the call returns), and `EVT_WORKSPACE_ADD_FOLDER` is pushed only when *path* isn't already one of the session's registered workspace folders; **`path` given and it already has a `.kodo/`** (already a Kodo project) → `ProjectLayout.init_existing` no longer raises — it returns `(scaffolded=False, already_scaffolded=True)`, a no-op success (nothing on disk touched, but the directory is still idempotently registered/locked/mirror-prepared), and the tool reports `already_scaffolded: true` instead of erroring. In every no-`path` branch an absolute path is never LLM-suppliable — only ever the engine's own bootstrap placement or a real user action (the native "Create Project" folder-picker) — closing the path-injection surface for *creation*; `path` is only ever used to point at something that must already exist. With no `path` **and** no workspace bound yet, `ToolDispatcher` also skips `__security_gate` entirely for this call (doc/SECURITY.md §4) — there is no agent-chosen location for it to judge; a `path`-driven call goes through the gate normally even with no workspace bound, since `path` *is* an agent-chosen location. |
+| `scaffold_new_project` | ✅ implemented (`ScaffoldNewProjectTool`). Granted to `kodo_guide` + `kodo_problem_solver`. Merges the former `create_new_project`/`init_project` tools into one; a thin shim that dispatches on the agent's input to `_EngineServices.create_project(name)` / `.bootstrap_project(name)` / `.init_project(path)` (unchanged engine primitives): **no `path`, no workspace bound yet** → `bootstrap_project` — resolves a workspace-home folder (interactive folder-picker dialog, or under `~/kodo-projects/<name>` in autonomous mode) regardless of whether `name` was given, then delegates to `create_project`; **no `path`, workspace already bound** → `create_project`, requiring a non-empty `name` — the engine slugifies it, makes a fresh directory under the session workspace root (auto-suffix `-2`/`-3`… on collision), scaffolds `.kodo/`+`kodo.md`+checkpoint mirror via `RootMirrorManager.prepare`, records it in the logical-root map, and pushes `EVT_WORKSPACE_ADD_FOLDER` so the extension adds it to the open workspace (WS_PROTOCOL §5.9c); **`path` given** → `init_project` — *path* must already exist (`ProjectLayout.init_existing` raises `ProjectLayoutError` otherwise), and the directory is judged empty when it holds no entries besides dotfiles/dot-directories (`.git/`, `.gitignore`, ...), in which case — and only then — `specs/`/`src/`/`test/` are laid out, exactly like `create_project`; either way `.kodo/`+`kodo.md`+checkpoint mirror are scaffolded via the same `RootMirrorManager.prepare` (mandatory baseline commit before the call returns), and `EVT_WORKSPACE_ADD_FOLDER` is pushed only when *path* isn't already one of the session's registered workspace folders; **`path` given and it already has a `.kodo/checkpoints/`** (already a Kodo project) → `ProjectLayout.init_existing` no longer raises — it returns `(scaffolded=False, already_scaffolded=True)`, a no-op success (nothing on disk touched, but the directory is still idempotently registered/locked/mirror-prepared), and the tool reports `already_scaffolded: true` instead of erroring. In every no-`path` branch an absolute path is never LLM-suppliable — only ever the engine's own bootstrap placement or a real user action (the native "Create Project" folder-picker) — closing the path-injection surface for *creation*; `path` is only ever used to point at something that must already exist. With no `path` **and** no workspace bound yet, `ToolDispatcher` also skips `__security_gate` entirely for this call (doc/SECURITY.md §4) — there is no agent-chosen location for it to judge; a `path`-driven call goes through the gate normally even with no workspace bound, since `path` *is* an agent-chosen location. |
 | `toolchain_build`/`toolchain_deps` | ✅ implemented. `toolchain_build` executes a project's generated `scripts/<step>.{sh,ps1}` pair (the toolchain-setup agent's output, §8/§11) in canonical order; its mandatory `project_path` names the project root to build (the dir holding `.kodo/`) — supplied by the caller, since Problem Solver runs have no bound project and any kodo project on disk is buildable (absolute paths as-is, relative paths through the run's resolver) — format → build → static_analysis → test — stopping at the first failure; a missing script returns a clear error directing the caller to run the toolchain-setup agent first. `toolchain_deps` performs **one** add/remove/update dependency op: it does not touch manifests itself but spawns the `kodo_toolchain_depsmgr` sub-agent (via the dedicated ungated `_EngineServices.run_dependency_manager`, **not** `run_subagent` — holding the tool is the authorization, so the sub-agent is never in any caller's allow-list/roster) which follows the project's `DEPENDENCIES.md`. When that sub-agent reports `status: "dependencies_md_missing"`, the tool returns the same status plus a remediation `message` telling the caller to run the toolchain-setup sub-agent (`kodo_toolchain_builder`, which covers every language) first — error-forwarding via the matched tool/sub-agent schemas. |
 
 **Intent:** every **first-degree mutator** (`filesystem`, `edit_file`,
@@ -623,6 +652,37 @@ created, on the user's widget (`issue`) — see doc/PLANNING.md §8.
 
 ---
 
+## 7c. `kodo.notes` — notes for later sessions
+
+The Markdown files behind `create_note` and `check_notes`, specified in
+[NOTES.md](NOTES.md). A note is one file in `~/.kodo/notes`
+(`kodo.project.kodo_notes_dir()`) or in a project's `.kodo/notes`
+(`ProjectLayout.notes_dir`). There is no index and no cache.
+
+| Module | Defines |
+|---|---|
+| [_note.py](../src/kodo/notes/_note.py) | `Note` (the header of a note, without its text), `NoteMatch`, `NoteError`, the category list and the limits. |
+| [_frontmatter.py](../src/kodo/notes/_frontmatter.py) | The frontmatter writer (every value a JSON string) and the tolerant reader, which looks at the first 8 KB of a file only. |
+| [_store.py](../src/kodo/notes/_store.py) | `NoteStore(root, within=…, scope=…)`: `ensure_root()`, `entries()`, `search()`, `create()`. `scan_notes(stores, limit)` reads several stores and says how many files it left out. |
+| [_search.py](../src/kodo/notes/_search.py) | `search_notes()` for exact keywords, and `match_prompt()` for keywords that occur in a user's prompt. |
+| [_render.py](../src/kodo/notes/_render.py) | `render_attached_notes()` (the `<kodo_notes>` block) and `render_note_list()` (the `## Notes` section). |
+
+- **Containment.** `within` is the folder the notes folder has to lie in. Before
+  each read and write the store resolves both. If a symlink between them leads
+  elsewhere, the store reads nothing and `create()` refuses. For a project
+  `within` is the project folder, so a linked `.kodo` is refused as well. The
+  user's own link above `within`, such as a linked `~/.kodo`, is allowed.
+- **Creation is exclusive.** Two sessions can write a note with the same name in
+  the same second; the second gets the suffix `-2`.
+- **The reader never raises.** A note can be written by hand or arrive with a
+  cloned repository. A file that is not a note is skipped.
+- **Any folder of notes.** A caller can use another folder with another scope
+  and pass `extra` frontmatter values, which come back in `Note.extra`.
+
+**State:** the store, the tools and the renderers are complete.
+
+---
+
 ## 8. Toolchain setup — generated build scripts (no plugin package)
 
 There is **no `toolchains/` package anymore.** The former `ToolchainPlugin`
@@ -689,7 +749,7 @@ events) and *sideways* into its sibling local-inference utilities (§10).
 
 | Module | Defines | Links |
 |---|---|---|
-| [__main__.py](../src/kodo/__main__.py) | `main()` — `python -m kodo` / the packaged `kodo` console script (`pyproject.toml`'s `[project.scripts]`) | Diagnostic CLI, two mutually exclusive commands, each taking a single `AGENT` name: `--system-prompt`/`-p` and `--tools`. `--system-prompt` prints the exact system prompt kodo would send, by calling `AgentRegistry.get(agent, autonomous=False)` — the real render path, not a reimplementation — so every `{SHARED:…}` block is substituted; tools are *not* in the prompt at all (TOOLS.md §7). `--tools` prints the agent's `tools=[...]` payload exactly as submitted to the OpenAI-compatible client, via `kodo.tools.tools_for_agent(agent.tools)` → `kodo.llms.llamacpp.build_openai_tools()` — the same function `LlamaPlugin.__raw_stream` calls to talk to `llama-server`, factored out so the CLI reproduces production output byte for byte rather than a hand-built copy of the wire shape. A separate `--model`/`-m LLM_ID` (local registry `name` or cloud `model_id`, checked in that order) selects the model for either command; when omitted, `_first_installed_local_model` picks the first installed entry in the local registry (same "installed" definition as `kodo/server/_app.py`'s `_local_entry_installed`), erroring if nothing is installed. `--model` must resolve but changes nothing today for either command: no plugin appends model-specific text to the prompt, and the OpenAI tools shape is the one `LlamaPlugin` builds regardless of which vendor `LLM_ID` resolves to. It exists for planned per-LLM variation. Unknown agent or model → exit 2; the agent is resolved first. No `--autonomous` flag by design. Tests: `test/test_main.py`. |
+| [__main__.py](../src/kodo/__main__.py) | `main()` — `python -m kodo` / the packaged `kodo` console script (`pyproject.toml`'s `[project.scripts]`) | Diagnostic CLI, two mutually exclusive commands, each taking a single `AGENT` name: `--system-prompt`/`-p` and `--tools`. `--system-prompt` prints the exact system prompt kodo would send, by calling `AgentRegistry.get(agent, autonomous=False)` — the real render path, not a reimplementation — so every `{SHARED:…}` block is substituted. For an interactive top-level agent it adds the standing instructions from `~/.kodo/kodo.md` (read-only: an old manifest counts as empty and stays), but not a project's `kodo.md` and not the list of notes, which depend on a session. Tools are *not* in the prompt at all (TOOLS.md §7). `--tools` prints the agent's `tools=[...]` payload exactly as submitted to the OpenAI-compatible client, via `kodo.tools.tools_for_agent(agent.tools)` → `kodo.llms.llamacpp.build_openai_tools()` — the same function `LlamaPlugin.__raw_stream` calls to talk to `llama-server`, factored out so the CLI reproduces production output byte for byte rather than a hand-built copy of the wire shape. A separate `--model`/`-m LLM_ID` (local registry `name` or cloud `model_id`, checked in that order) selects the model for either command; when omitted, `_first_installed_local_model` picks the first installed entry in the local registry (same "installed" definition as `kodo/server/_app.py`'s `_local_entry_installed`), erroring if nothing is installed. `--model` must resolve but changes nothing today for either command: no plugin appends model-specific text to the prompt, and the OpenAI tools shape is the one `LlamaPlugin` builds regardless of which vendor `LLM_ID` resolves to. It exists for planned per-LLM variation. Unknown agent or model → exit 2; the agent is resolved first. No `--autonomous` flag by design. Tests: `test/test_main.py`. |
 
 ---
 
@@ -1103,6 +1163,7 @@ The shipped blocks, and the convention agents follow for placing them:
 | `{SHARED:escalation}` | `# Escalating a Blocker` | first of the closing blocks |
 | `{SHARED:editing}` | `## Changing Files` | closing blocks |
 | `{SHARED:callouts}` | `## Drawing the User's Attention` | closing blocks |
+| `{SHARED:notes}` | `## Notes From Earlier Sessions` | closing blocks |
 | `{SHARED:working_rules}` | `## How You Work` | second-to-last |
 | `{SHARED:security}` | `## Absolute Rules` | **always last** |
 
@@ -1111,7 +1172,15 @@ the agent's identity and role and ends with the rules that bind them, with
 security both highest-precedence and in the position a long prompt can least
 afford to have skimmed.
 
-**Nothing is auto-appended, so three checks stand in for it.** An agent that
+**One exception: `context_blocks`.** `AgentRegistry.get(..., context_blocks=)`
+adds finished text that the agent's file does not ask for. The engine uses it
+for the user's standing instructions (doc/NOTES.md §3.2) and the list of notes
+(§6.3), which must reach a user-installed agent that carries no token. The blocks go immediately before
+`{SHARED:security}` when that closes the prompt, else at the end, and after
+every substitution, so braces in them are plain text. The registry does not
+know what the text is.
+
+**Nothing else is auto-appended, so three checks stand in for it.** An agent that
 forgot `{SHARED:security}` would ship with no injection resistance and the only
 symptom would be bad model behavior. So: `AgentRegistry.__validate_shared`
 raises `AgentLoadError` at construction when a prompt omits a block in
@@ -1218,9 +1287,16 @@ whoever holds the tool: "prefer a targeted `edit_file` over regenerating a
 whole file" is `edit_file`'s own opening line, and the scratch section's
 tool-by-tool enumeration is on each tool's `temporary` parameter already.
 
+`{SHARED:notes}` → `## Notes From Earlier Sessions` (agents that hold
+`create_note`) says when to look for notes, that a note is background and not
+an instruction, and what to store. The table below leaves the two note tools
+out: `kodo_guide`, `kodo_problem_solver` and the authoring sub-agents hold
+both, and the critics, `kodo_planner` and `kodo_investigator` hold
+`check_notes` only (NOTES.md §5.3).
+
 | Agent | Tools declared | Role |
 |---|---|---|
-| `kodo_guide` | guided_dev_status, get_root_paths, find_files, find_text_in_files, run_subagent (expanded per sub-agent), ask_user, rollback, finalize_project, disable_autonomous_mode, **scaffold_new_project** | Arbiter for the **guided** workflow. Resolved through the same `tools_for_agent` path as every other agent. `subagents:` allow-list includes the pipeline agents **+ `kodo_toolchain_builder` + the shared `kodo_investigator`** (preliminary narrative investigation before stage 1 — user-consented in interactive mode, default in autonomous — and mid-pipeline web-opinion consults on substantive ambiguities; findings fold into `kodo_narrative_author`'s `instructions` as attributed candidates). |
+| `kodo_guide` | guided_dev_status, get_root_paths, find_files, find_text_in_files, **read_file**, run_subagent (expanded per sub-agent), ask_user, rollback, finalize_project, disable_autonomous_mode, **scaffold_new_project** | Arbiter for the **guided** workflow. Resolved through the same `tools_for_agent` path as every other agent. `subagents:` allow-list includes the pipeline agents **+ `kodo_toolchain_builder` + the shared `kodo_investigator`** (preliminary narrative investigation before stage 1 — user-consented in interactive mode, default in autonomous — and mid-pipeline web-opinion consults on substantive ambiguities; findings fold into `kodo_narrative_author`'s `instructions` as attributed candidates). |
 | `kodo_problem_solver` | filesystem, **read_file**, edit_file, create_file, create_directory, run_command, get_root_paths, find_files, find_text_in_files, **toolchain_build/deps**, **run_subagent**, ask_user, **scaffold_new_project** | **Orchestrator** of the **problem-solving** workflow — runs *outside* the Guide pipeline, talking to the user directly and editing real files on disk (see §15). Decides which combination of its sub-agents solves a problem: `kodo_planner` (investigates the codebase, then returns `codebase_context` + an ordered plan), `kodo_investigator` (read-only research), `kodo_developer` (code+tests), plus `kodo_toolchain_builder`. Keeps its own direct tools, but delegates the heavy lifting: **one routing question** — *what would a sub-agent's session hold that mine would otherwise have to?*, weighed as what the work forces the coordinator to **read, work out, or build** (**reworked 2026-08-15**, replacing the old size gate "one file / ~300 LOC"; see the `kodo_planner` row). Substantial on any of the three → delegate; near zero on all three → do it directly. Building → Developer; web research and documentation reports → Investigator. It deliberately does **not** scope work before handing it over, and must not run a code investigation as a warm-up for the Planner (which would read the same files and defeat the compression). It carries the Planner's `codebase_context` into *every* downstream sub-agent call, since each starts cold. Direct tools are for the **one cheap look** that settles routing, for **trivial retrieval** (a single `read_file`/`find_files`/`find_text_in_files` call answers the question — no cross-source synthesis needed, so the Investigator round-trip buys nothing), and for work it already knows how to do; it owns writing documentation deliverables from an Investigator `report`. **Non-change asks** (a question about the code, a report, a commit message, "run the tests and tell me what fails") never go to the Planner, which plans implementations — they route between the coordinator itself and the Investigator. Its sub-agent roster is written by hand in the prompt body: there is no `{PLACEHOLDER:SUBAGENTS}` expansion anywhere any more (retired — each sub-agent's `## Purpose` is now the `run_subagent_<name>` tool description instead, see `_registry.py`). |
 | `kodo_investigator` | read_file, find_files, find_text_in_files, get_root_paths, web_search, **read_webpage** | **Read-only researcher**, shared by both top-level agents (`solo` + `standalone`; in `kodo_problem_solver`'s and `kodo_guide`'s allow-lists). Explores existing code and/or searches the web (`kodo_web_search`, now backed by a dedicated research agent that plans its own discovery/read/synthesis loop — doc/WEB_SEARCH.md; `read_webpage` to fetch one known URL's content — doc/READ_WEBPAGE.md) to answer specific `questions` (`mode: qa`) or produce a full investigative `report` (`mode: report`). Changes nothing; returns answers/report + `sources`. |
 | `kodo_planner` | **read_file, find_files, find_text_in_files, get_root_paths** (+ auto-granted `return_result`) | **Investigate-then-plan** agent for Problem Solver (`solo` + `standalone`) — **reshaped 2026-08-02 from a tool-less pure reasoner into "an Investigator that ends with a plan instead of a report."** It reads the real code itself, then returns **`codebase_context`** (a thorough briefing on the code the work touches — layout, structures and wiring, conventions, blast radius, hazards, build/test story) plus an ordered `tasks` list, each naming the sub-agent (`kodo_toolchain_builder`/`kodo_investigator`/`kodo_developer`), how Problem Solver should build its input, the concrete `files`, and the `acceptance` criteria that close the step. Writes nothing. **Why the reshape:** as a tool-less reasoner it saw only what Problem Solver wrote, so it absorbed nothing the caller didn't already hold and **failed the system's own delegation test** (`agent_kodo_problem_solver.md`: "delegation is justified only by compression"). Giving it read tools makes the whole code study stay in its sub-session. Note it **cannot** delegate to `kodo_investigator` — `_transient.active_subsession` is a single pointer, not a stack (§12.1), so subsessions don't nest; the tools had to be granted directly. Its tool set is deliberately `kodo_investigator` **minus `kodo_web_search`/`read_webpage`** — web research stays Problem Solver's Investigator call. **Invocation is "a code change whose shape Problem Solver would have to work out"** (`agent_kodo_problem_solver.md` Step 3; **reworded 2026-08-15**, previously "anything past the small-ask fast path"): no size threshold, no step count, and explicitly **no caller-side scoping** — Problem Solver must *not* work out the approach or study the code first, since that is the delegated work. `plan_warranted: false` means the work is indivisible (only *coding* steps count; toolchain/test/investigation are supporting work) and is **not** a wasted call: `codebase_context` is required in the schema either way, and Problem Solver passes it as the single Developer task's `context`. A `kodo_toolchain_builder` step, when the project has no working build model, is **always task 1**, ahead of every development step; the Planner now determines this by looking rather than emitting a conditional step. |
@@ -1298,6 +1374,8 @@ narrow per-collaborator host protocols living next to each collaborator):
 | [_checkpointing.py](../src/kodo/runtime/_engine/_checkpointing.py) | collaborator | `CheckpointCoordinator` (+ `CheckpointHost`) — `_MUTATING_TOOLS`, prepare/commit around mutating dispatches, `record_guided_revision`, owns the `RootMirrorManager` (`.mirrors`). Neither `prepare` nor `commit` ever raises: both degrade to "no checkpoint for this call" on `_CHECKPOINT_FAILURES` and log (CHECKPOINTS.md §10). |
 | [_history.py](../src/kodo/runtime/_engine/_history.py) | collaborator | `HistoryProjector` — `session.jsonl` read-back: feed rebuild (`history_entries`) + context rehydration (`load_main_messages`). |
 | [_agent_review.py](../src/kodo/runtime/_engine/_agent_review.py) | collaborator | `AgentReviewHandoff` — Agent Review's `report_agent_review` verdict: posts it as callouts (`agent_review` marker), asks "open Agent Builder?" with an engine-fired `prompt.question` once the turn ends (`turn_ended`, called from `_run_top_agent`, `_resume_main_turn` and `stop`), re-asks an unanswered one on resume (`resume`), and on a yes pushes `agent.handoff` with `handoff_prompt` (doc/AGENT_BUILDER.md §5.3). |
+| [_prompt_context.py](../src/kodo/runtime/_engine/_prompt_context.py) | collaborator | `PromptContext` — the text the engine adds to system prompts for one user prompt: the user's standing instructions (doc/NOTES.md §3) and, under `notes.delivery: list_all`, the list of notes (§6.3). `prepare(agent)` reads both once per prompt, off the event loop; `prepare(agent, continues_prompt=True)`, for a nudge or crash report, keeps what the prompt had, so the system prompt never changes mid-turn. `blocks_for(agent)` returns the blocks that agent gets, for `AgentRegistry.get(..., context_blocks=)`: only interactive top-level agents get the standing instructions, and every agent that declares `check_notes`, sub-agents included, gets the list. `emit_warnings()` posts a file's problem as a recoverable `error` once per file and session. Off entirely when `SessionInfo.notes_enabled` is `False` (headless). `prepare` is called from `_run_top_agent` and `_resume_main_turn`, `blocks_for` from those two and `_drive_subsession`. |
+| [_session_notes.py](../src/kodo/runtime/_engine/_session_notes.py) | collaborator | `SessionNotes` — reads the notes for the two settings that need them per prompt (doc/NOTES.md §6). `list_block()` for `PromptContext`; `attach(text)` for `_run_top_agent`, which matches a real user prompt against the notes, leaves out every path in a `notes` field of an earlier `session.jsonl` line, and returns the `<kodo_notes>` block plus the refs for the `user.notes` event. Neither ever raises: a failure is logged and the prompt runs without notes. |
 | [_services.py](../src/kodo/runtime/_engine/_services.py) | adapter | `_EngineServices` — adapts engine callbacks to the `tools.EngineServices` protocol. |
 | [_shared.py](../src/kodo/runtime/_engine/_shared.py) | helpers | Shared agent-name constants, `_slugify_project_name`, `_unique_child_dir`. |
 
@@ -1477,6 +1555,7 @@ guide-vs-leaf split.
 |---|---|---|
 | [_bootstrap.py](../src/kodo/runtime/_bootstrap.py) | `locate_guide_session()` | Workspace-tier session location only: locate/create the Guide session marker + `sessions/` dir. There is no project-tier bootstrap anymore — a document's state lives entirely in its own `.jsonl` evolution log (§7), read on demand. |
 | [_guide.py](../src/kodo/runtime/_guide.py) | `GuideMarker` | Reads/writes `.kodo/guide.session`. Used by `locate_guide_session`. |
+| [_notes_delivery.py](../src/kodo/runtime/_notes_delivery.py) | `notes_delivery(settings)`, `NOTES_DELIVERY_*` | The one accessor for the `notes.delivery` setting (SETTINGS.md §2.9): any missing or unknown value is `on_demand`. Used by the server's `notes_settings.*` handlers. |
 | [_checkpoints.py](../src/kodo/runtime/_checkpoints.py) | `RootMirrorManager`, `CheckpointRef` (frozen), `command_may_mutate()` | The **single** shadow-git mirror coordinator, now driving both workflow modes (§12.1) — there is no longer a second, Guided-only mirror at the same path to collide with. Bridges the path-agnostic `mirror.ShadowMirror` to Kōdo's conventions: every root a session may touch gets its own independent mirror at `<root>/.kodo/checkpoints`, created **lazily** the first time a file-mutating tool writes under that root (scaffolding `<root>/.kodo/` + `kodo.md` via `ProjectLayout.scaffold_kodo_dir()`, §5, at that moment). `_root_for(path)` maps a path to its enclosing root by longest-prefix match. `_KODO_EXCLUDES` (node_modules/.venv/`__pycache__`/dist/build/egg-info/caches + always `.kodo/`+`.git/`) seed each mirror's `info/exclude` **on top of** the project's own `.gitignore` — this is *why* `.kodo/guided_dev_state/*.jsonl` (§7) is never committed by this same mirror. One `asyncio.Lock` serialises `prepare`/`commit_for_path`/`sweep_initialized`/`undo`/`rollback`. The free function `command_may_mutate(parsed: ParsedCommand) -> bool` is the caller-side mutation heuristic the parser (§10b) deliberately omits: `True` if any redirection is an output redirect (`> >> >\| &> &>> <>`), else `True` unless every executable's basename is on a small read-only allow-list (`ls cat grep find rg fd pwd wc diff …` — notably **not** `git`, since even read-only-looking git subcommands can touch `.git/` state) — **defaults to `True` (mutating) whenever uncertain**, so a missed checkpoint is never the failure mode; an unnecessary no-op commit is. |
 | [_gates.py](../src/kodo/runtime/_gates.py) | `GateOrchestrator`, `ApprovalResponse`, `PermissionResponse` | **Composes** `ResponseChannel` (production: `SessionChannel`) + `TransientStore`. `fire_approval`/`fire_questions`/`fire_permission` send `kind=request`, register a future, and await. Approvals persist `pending_prompt`; permission prompts persist `pending_security_alert` (just the `tool_call_id`, for the duration of the wait) — both for process-restart re-surface, mirroring each other's cleared-on-resolve/kept-on-cancel pattern; a question batch has neither and is re-driven from scratch (SESSIONS.md "Resume", SECURITY.md §7a). None of the three needs anything special for a *live* disconnect/reconnect — the future and its request envelope live on `SessionChannel`, which survives that regardless (SECURITY.md §7b). `fire_questions(questions, tool_call_id)` carries the whole `ask_user` batch plus the calling tool_use id and returns normalized `{selected, free_text}` answers. `fire_permission(...)` carries one gated tool call's preview (tool/risk/intent/reason/params) and returns the user's allow/deny + optional feedback (`prompt.permission`, doc/SECURITY.md §6); malformed actions coerce to deny. `fire = fire_approval` alias. Satisfies `tools.GateLike`; reached by `_finalize_work_product` (§12.1) for the interactive document-review gate, which carries every member file as `paths` so one decision settles the whole set. |
 | [_agenttools.py](../src/kodo/runtime/_agenttools.py) | `agent_tool_specs(registry, agent)` | The **only** place an agent's LLM-facing tool list is assembled, and the join between `kodo.agents` and `kodo.tools` — sibling T3 packages that may not import each other. Resolves the agent's declared `tools:` through `tools_for_agent`, with two names expanded from the registry instead of the static catalog: `run_subagent` → one `run_subagent_<name>` tool per invocable sub-agent (each carrying that sub-agent's own `input_schema`, plus a `max_rounds`/`review` loop contract when it declares a `critic:`), and `return_result` → the same tool with `result` bound to this agent's own `output_schema`. Every caller goes through it — the live turn loop, crash-resume, subsessions, the silent engine-driven turns, and `kodo --tools` — so the surface a model sees cannot differ by code path (doc/TOOLS.md §5A). |
@@ -1665,12 +1744,12 @@ source's.
 | `mirror`/`shellparser` (§10b) + `runtime/_checkpoints.RootMirrorManager` — generic checkpoint/undo/rollback | ✅ Implemented; now drives **both** workflow modes (§12.1) — there is no longer a second Guided-only mirror. Two documented limitations (§15). |
 | Toolchain agent tools (`toolchain_build`/`toolchain_deps`) | ✅ Implemented. `toolchain_build` executes the toolchain-setup agent's generated `scripts/<step>` (§8). `toolchain_deps` spawns the `kodo_toolchain_depsmgr` sub-agent (via the ungated `run_dependency_manager` service) to execute the project's `DEPENDENCIES.md` for one add/remove/update op; a missing `DEPENDENCIES.md` comes back as a remediation message pointing at the toolchain-setup agent (§8). |
 | `disable_autonomous_mode` | ✅ Implemented and dispatched (guide) |
-| `scaffold_new_project` | ✅ Implemented and dispatched (guide + problem_solver); merges the former `create_new_project`/`init_project` tools. No `path`: scaffolds a new project dir + checkpoint mirror and adds it to the workspace. `path` given: augments an *existing* directory with `.kodo/`+checkpoint mirror, laying out `specs/`/`src/`/`test/` only when it's empty, and adds it to the workspace if not already there — or, if `path` already has a `.kodo/`, no-ops as `already_scaffolded` instead of erroring |
+| `scaffold_new_project` | ✅ Implemented and dispatched (guide + problem_solver); merges the former `create_new_project`/`init_project` tools. No `path`: scaffolds a new project dir + checkpoint mirror and adds it to the workspace. `path` given: augments an *existing* directory with `.kodo/`+checkpoint mirror, laying out `specs/`/`src/`/`test/` only when it's empty, and adds it to the workspace if not already there — or, if `path` already has a `.kodo/checkpoints/`, no-ops as `already_scaffolded` instead of erroring |
 | Native file-IO / `run_command` / `read_file` tools | ✅ Implemented; granted to authoring sub-agents and `kodo_problem_solver` |
 | Two user-facing workflows (`guided` Guide / `problem_solving` Problem Solver) | ✅ Implemented; selected by `agent.set` → `SessionState.top_agent` |
 | `security` layer (allow/ask gate over every tool call, `prompt.permission`, PowerShell parser dialect, heuristic rule engine + Phase 2 persistent "always allow" rules) | ✅ Implemented (doc/SECURITY.md) |
 | `state/_memory` | ⛔ Stub |
-| `project/_manifest` | ◽ Parsed by `kodo.md`'s `## Toolchain` heading; purely informational now (no engine-side toolchain selection) |
+| `kodo.md` as standing instructions (`project/_kodo_md`, `runtime/_engine/_prompt_context`) | ✅ Implemented (doc/NOTES.md §3) |
 
 ---
 

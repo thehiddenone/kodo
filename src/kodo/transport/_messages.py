@@ -307,7 +307,7 @@ MSG_WORKSPACE_FOLDERS = "workspace.folders"
 # the project becomes the session's working directory (``state.working_dir``)
 # and is never added to the editor window. Replies ``project.create.done``
 # ``{path, name, open_in_editor}`` on success or ``project.create.error``
-# ``{message}`` if ``path``'s ``kodo.md`` already exists and ``force`` wasn't
+# ``{message}`` if ``path`` is already a Kōdo project and ``force`` wasn't
 # set, ``parent`` is relative, or there is no folder to create the project in.
 MSG_PROJECT_CREATE = "project.create"
 
@@ -382,6 +382,19 @@ MSG_STUCK_DETECTION_GET = "stuck_detection.get"
 # values. Replies ``stuck_detection.set.ack`` echoing the persisted values,
 # so the panel can refresh from the response alone.
 MSG_STUCK_DETECTION_SET = "stuck_detection.set"
+
+# Client → Server. Control connection only. Read how notes reach an agent
+# (``notes.delivery``, doc/NOTES.md §6, doc/SETTINGS.md §2.9) — backs the
+# "Notes" section of the Kōdo Settings panel. No payload. Replies
+# ``notes_settings.get.ack`` ``{delivery: "on_demand"|"match_prompt"|
+# "list_all"}``; a missing or unknown value reads as ``"on_demand"``.
+MSG_NOTES_SETTINGS_GET = "notes_settings.get"
+
+# Client → Server. Control connection only. Write ``notes.delivery``. Payload:
+# ``{delivery}``; an unknown value is stored as ``"on_demand"``. The engine
+# reads the setting at each prompt, so no ``config.reload`` follow-up is
+# needed. Replies ``notes_settings.set.ack`` echoing the stored value.
+MSG_NOTES_SETTINGS_SET = "notes_settings.set"
 
 # Client → Server. Control connection only. Read the housekeeper-LLM catalog
 # and the currently selected option (doc/SETTINGS.md §2.7,
@@ -1071,13 +1084,12 @@ SREQ_PROMPT_EDIT_REVIEW = "prompt.edit_review"
 # workspace bound yet, and the session is not autonomous — see
 # ``EngineCore._bootstrap_project_interactive``, WS_PROTOCOL.md §6.10). No
 # extra request fields. Client shows a native folder-picker dialog (with the
-# OS's own "New Folder" affordance) plus, if the picked folder already has a
-# `.kodo/kodo.md`, an overwrite confirmation. No ``pending_prompt`` is
+# OS's own "New Folder" affordance). The project becomes a new folder inside
+# the picked one, so nothing can be overwritten. No ``pending_prompt`` is
 # persisted — same reasoning as ``SREQ_PROMPT_STUCK_ALERT``: losing this wait
 # to a crash just fails the tool call, and the agent can retry. Response is
-# either ``{"path": <absolute picked folder>, "force": <bool>}`` or
-# ``{"error": "cancelled"}`` if the user dismissed the dialog (or declined to
-# overwrite) at any step.
+# either ``{"path": <absolute picked folder>}`` or ``{"error": "cancelled"}``
+# if the user dismissed the dialog.
 SREQ_PROMPT_CHOOSE_PROJECT_FOLDER = "prompt.choose_project_folder"
 
 # ---------------------------------------------------------------------------
@@ -1493,3 +1505,10 @@ EVT_SUBSESSION_ENDED = "subsession.ended"
 # WebView can render clickable chips on the just-sent bubble pointing at the
 # stored copies. Payload: ``{attachments: [{name, path}]}`` (``path`` absolute).
 EVT_USER_ATTACHMENTS = "user.attachments"
+
+# The engine attached the headers of agent notes to a submitted prompt
+# (``notes.delivery: match_prompt``, doc/NOTES.md §6.2). Emitted after the user
+# message is persisted, and only when there is at least one note. Payload:
+# ``{notes: [{name, category, scope: "global"|"project", path}]}`` (``path``
+# absolute). The client shows them as chips on the just-sent bubble.
+EVT_USER_NOTES = "user.notes"

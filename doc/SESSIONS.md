@@ -208,6 +208,11 @@ order):
   `read_attachment` tool, not re-read from the links), so the reconstructed
   context matches submit time without the log ever holding the file bytes. See
   WS_PROTOCOL.md §7.1 / `kodo.runtime._attachments`.
+  A prompt that got matching notes (NOTES.md §6.2) also has `"notes":
+  {"block", "refs"}`: the exact text the model got after the attachment tags,
+  and `{name, category, scope, path}` per note for the client. On resume the
+  stored block is added again as it is. The notes are not read, because they
+  may have changed since.
 - **Marker lines** — `{"type": "subsession_start"|"subsession_end"|"compaction"|"error"|"security_rule_added"|"agent_stuck_critical"|"usage"|"greeting"|"session_params"|"harbor_job"|"harbor_trial"|"harbor_finished", ...}`.
   `subsession_start`/`subsession_end` record, *in chronological position*, when
   a sub-agent took over and when it handed control back. They carry
