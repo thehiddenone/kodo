@@ -1,0 +1,104 @@
+{
+  "name": "kodo_security_expert",
+  "notes": "SubAgentSpec for the security expert (engine-driven; doc/COMMAND_SCREENING.md §6).\n\nReviews one `run_command` call that Kōdo would otherwise ask the user about.\nThe engine starts it as a silent tool loop inside that call, on the LLM and the\ntier of the top-level agent, whatever its own `capability` says. The engine\nbuilds the whole request text itself (`kodo.runtime`), and checks the result\nin code before acting on it, so a schema value here is a proposal. The kinds of\n`grants` are those of `kodo.confine.GrantKind`.",
+  "input_schema": {
+    "shape": "raw",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string",
+          "description": "The review request: what the user wrote, the project's security notes, the command, and what the sandbox blocked."
+        }
+      },
+      "required": [
+        "request"
+      ]
+    }
+  },
+  "output_schema": {
+    "shape": "raw",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "ask",
+            "deny"
+          ],
+          "description": "allow: go on. ask: the user decides. deny: the calling agent has to do it differently."
+        },
+        "explanation": {
+          "type": "string",
+          "description": "Why, in one or two sentences, in the third person: \"the user\" and \"the command\", never \"you\"."
+        },
+        "grants": {
+          "type": "array",
+          "description": "Only after a run. For allow: what the next run gets. For ask: what the user is asked for. Leave it out when nothing is needed.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "write_path",
+                  "host",
+                  "local_host",
+                  "socket",
+                  "read_path",
+                  "network",
+                  "unconfined"
+                ]
+              },
+              "target": {
+                "type": "string",
+                "description": "Copied exactly from the request. Empty for network and unconfined."
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        },
+        "safer_way": {
+          "type": "string",
+          "description": "Only for deny: what the calling agent should do instead, in one or two sentences."
+        },
+        "permission": {
+          "type": "object",
+          "description": "The user's own sentence that permits the action. Needed for an allow that only the user can give. Leave it out otherwise.",
+          "properties": {
+            "source": {
+              "type": "string",
+              "enum": [
+                "prompt",
+                "kodo_md_global",
+                "kodo_md_project",
+                "note"
+              ],
+              "description": "Where the sentence is."
+            },
+            "quote": {
+              "type": "string",
+              "description": "The whole sentence, copied word for word."
+            },
+            "path": {
+              "type": "string",
+              "description": "Only for source note: the path of the note."
+            }
+          },
+          "required": [
+            "source",
+            "quote"
+          ]
+        }
+      },
+      "required": [
+        "verdict",
+        "explanation"
+      ]
+    }
+  }
+}

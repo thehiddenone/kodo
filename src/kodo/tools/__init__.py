@@ -21,6 +21,7 @@ from __future__ import annotations
 from ._add_local_llm_quant import AddLocalLlmQuantTool
 from ._ask_user import AskUserTool
 from ._check_notes import CheckNotesTool
+from ._check_security_notes import CheckSecurityNotesTool
 from ._context import (
     AgentReview,
     AgentReviewConcern,
@@ -34,6 +35,7 @@ from ._context import (
     PermissionLike,
     PermissionPartLike,
     RootPath,
+    ScreeningPlan,
     SecurityDecisionLike,
     SecurityLike,
     SessionInfo,
@@ -44,6 +46,7 @@ from ._copy_builtin_agent import CopyBuiltinAgentTool
 from ._create_directory import CreateDirectoryTool
 from ._create_file import CreateFileTool
 from ._create_note import CreateNoteTool
+from ._create_security_note import CreateSecurityNoteTool
 from ._disable_autonomous_mode import DisableAutonomousModeTool
 from ._dispatch import (
     DISPATCHABLE_TOOLS_BY_NAME,
@@ -55,6 +58,7 @@ from ._document_status import document_status, status_from_state
 from ._edit_agent import EditAgentTool
 from ._edit_file import EditFileTool, compute_new_content
 from ._edit_review import should_review_edit
+from ._expert_api import ReadPolicy, SecurityReviewLike
 from ._filesystem import FilesystemTool
 from ._finalize_project import FinalizeProjectTool
 from ._find_files import FindFilesTool
@@ -78,6 +82,7 @@ from ._paths import (
     root_for,
 )
 from ._plan_step_forward import PlanStepForwardTool
+from ._protected import protected_paths
 from ._query_search_engine import QuerySearchEngineTool
 from ._read_agent import ReadAgentTool
 from ._read_attachment import ReadAttachmentTool
@@ -92,6 +97,25 @@ from ._rollback import RollbackTool
 from ._run_command import RunCommandTool
 from ._run_subagent import RunSubagentTool
 from ._scaffold_new_project import ScaffoldNewProjectTool
+from ._screening_api import (
+    CommandScreeningLike,
+    ReviewOutcome,
+    ReviewPart,
+    ReviewRequest,
+    ReviewStage,
+    ReviewVerdict,
+    ScreeningAnswer,
+    ScreeningStage,
+)
+from ._security_notes import (
+    is_user_decision,
+    note_permits,
+    security_note_store,
+    user_decision_marks,
+    verified_permission_marks,
+    verified_quote,
+    write_security_note,
+)
 from ._set_mtp_heads import SetMtpHeadsTool
 from ._tool import Tool
 from ._toolchain_build import ToolchainBuildTool
@@ -104,6 +128,26 @@ from ._web_search import WebSearchTool
 from ._write_agent import WriteAgentTool
 
 __all__ = [
+    "CheckSecurityNotesTool",
+    "CommandScreeningLike",
+    "CreateSecurityNoteTool",
+    "ReadPolicy",
+    "SecurityReviewLike",
+    "is_user_decision",
+    "note_permits",
+    "security_note_store",
+    "user_decision_marks",
+    "verified_permission_marks",
+    "verified_quote",
+    "write_security_note",
+    "ReviewOutcome",
+    "ReviewPart",
+    "ReviewRequest",
+    "ReviewStage",
+    "ReviewVerdict",
+    "ScreeningAnswer",
+    "ScreeningPlan",
+    "ScreeningStage",
     "AgentReview",
     "AgentReviewConcern",
     "AgentWorkshopLike",
@@ -178,6 +222,7 @@ __all__ = [
     "document_status",
     "global_note_store",
     "project_note_store",
+    "protected_paths",
     "resolve_logical",
     "resolve_within",
     "root_for",

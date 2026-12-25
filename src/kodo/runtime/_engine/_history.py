@@ -124,7 +124,7 @@ class HistoryProjector:
         own file, via :meth:`subsession_entries` — :meth:`full_history` is
         the usual entry point that does both and hands the client one file's
         worth of content at a time. Every other marker kind (``usage``,
-        ``compaction``, ``error``, ``security_rule_added``,
+        ``compaction``, ``error``, ``security_rule_added``, ``security_review``,
         ``agent_stuck_critical``, ``agent_cyclic_thinking_critical``,
         ``agent_think_in_tool_call_critical``, ``agent_tool_call_cyclic_critical``,
         ``greeting``, the ``harbor_*`` benchmark markers — see
@@ -309,6 +309,9 @@ class HistoryProjector:
             # A benchmark session's record (doc/BENCHMARK_SESSIONS.md §4.3),
             # replayed with the live event's own payload.
             return [dict(line)]
+        if kind == "security_review":
+            # A decision of the security expert (doc/COMMAND_SCREENING.md §9).
+            return [{key: value for key, value in line.items() if key != "id"}]
         if kind == "session_params":
             changes = line.get("changes")
             return [

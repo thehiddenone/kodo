@@ -17,7 +17,12 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from kodo.agents import COMPACTOR_AGENT, DEPSMGR_AGENT, WEB_SEARCH_AGENT
+from kodo.agents import (
+    COMPACTOR_AGENT,
+    DEPSMGR_AGENT,
+    SECURITY_EXPERT_AGENT,
+    WEB_SEARCH_AGENT,
+)
 from kodo.llms import Message, ToolSpec
 from kodo.toolspecs import ALL_TOOLS
 
@@ -32,7 +37,7 @@ from kodo.toolspecs import ALL_TOOLS
 # ``_JUDGE_AGENT_NAME``) are gone: which agent backs which selection is data in
 # the registry now, not a name the engine knows (doc/TOP_AGENT_PLAN.md §4.1).
 _FALLBACK_AGENT_NAME = "kodo_guide"
-# The three engine-driven sub-agents are named in ``kodo.agents`` (which also
+# The four engine-driven sub-agents are named in ``kodo.agents`` (which also
 # needs the set: they cannot be copied, and are exempt from a lint rule).
 _COMPACTOR_AGENT_NAME = COMPACTOR_AGENT
 # Dependency-management sub-agent behind the ``toolchain_deps`` tool. Spawned only
@@ -48,14 +53,41 @@ _DEPSMGR_AGENT_NAME = DEPSMGR_AGENT
 # sub-agent (the investigator) and subsessions do not nest.
 _WEB_SEARCH_AGENT_NAME = WEB_SEARCH_AGENT
 
+# Reviews a command that Kōdo would otherwise ask the user about
+# (doc/COMMAND_SCREENING.md §6). Driven like the web-search agent, as a silent
+# turn inside the ``run_command`` call that is under review (:mod:`._expert`).
+_SECURITY_EXPERT_AGENT_NAME = SECURITY_EXPERT_AGENT
+
 # Sub-agents that the engine drives directly and that must never be reachable
 # through the ``run_subagent`` tool (the Guide/Problem Solver cannot
 # invoke them).
-_DIRECT_ONLY_AGENTS = frozenset({_COMPACTOR_AGENT_NAME, _WEB_SEARCH_AGENT_NAME})
+_DIRECT_ONLY_AGENTS = frozenset(
+    {_COMPACTOR_AGENT_NAME, _WEB_SEARCH_AGENT_NAME, _SECURITY_EXPERT_AGENT_NAME}
+)
 
 # Every tool spec keyed by name — used to normalize each tool's output against
 # its declared schema and to project the customer-visible detail rows.
 _SPECS_BY_NAME: dict[str, ToolSpec] = {t.name: t for t in ALL_TOOLS}
+
+
+@dataclass(frozen=True)
+class SilentLoopTexts:
+    """What a silent tool loop tells its agent (``_run_silent_tool_loop_turn``).
+
+    Attributes:
+        keep_going: After a round in which the agent called no tool.
+        last_round: Before the final round, in which only ``return_result``
+            counts.
+    """
+
+    keep_going: str
+    last_round: str
+
+
+DEFAULT_SILENT_LOOP_TEXTS = SilentLoopTexts(
+    keep_going="Go on with your task, or call return_result if you have what you need.",
+    last_round="Time is up. Call return_result immediately. Do not call any other tool.",
+)
 
 
 @dataclass(frozen=True)

@@ -111,7 +111,7 @@ new is added. Only `kodo_*` (built-in) names are followed. The source must be
 a built-in; copying a user agent is out of scope for v1 (D28).
 
 Engine-driven sub-agents (`kodo_compactor`, `kodo_web_search`,
-`kodo_toolchain_depsmgr`) are bound to engine code by name
+`kodo_toolchain_depsmgr`, `kodo_security_expert`) are bound to engine code by name
 ([_shared.py:33-50](../src/kodo/runtime/_engine/_shared.py#L33-L50)) and never
 appear in `subagents:` or `critic:`. The closure excludes them as a
 consequence of how it is defined, and that is correct: a renamed copy of one
@@ -307,7 +307,7 @@ L5 required sections (D26):
 | Author / solo sub-agent | ✓ | ✓ | ✓ | ✓ |
 | Critic (`role: critic`) | ✓ | | ✓ | ✓ |
 | Top-level agent | | ✓ | | ✓ |
-| Engine-driven (`kodo_compactor`, `kodo_web_search`, `kodo_toolchain_depsmgr`) | exempt | exempt | exempt | exempt |
+| Engine-driven (`kodo_compactor`, `kodo_web_search`, `kodo_toolchain_depsmgr`, `kodo_security_expert`) | exempt | exempt | exempt | exempt |
 
 Built-ins that use `## How You Work` (ADDING_A_SUBAGENT §3.5's worked
 example) are renamed to `## Workflow` in §9. The lint accepts only the one
@@ -699,7 +699,8 @@ one workshop per engine over its registry (`_agent_workshop_service`).
 - **`read_agent`** returns the raw files and the resolved frontmatter, for a
   broken user agent too.
 - **`list_tools`** reads `ALL_TOOLS` directly and leaves out `return_result`,
-  which every sub-agent is granted automatically.
+  which every sub-agent is granted automatically, and every tool with
+  `restricted_to`, which only a named built-in may hold (TOOLS.md §7a).
 - **`lint_agent`** parses the draft under its real filename first; a draft that
   does not parse is an `error`, not a finding.
 - **Sandbox** (`kodo-headless --headless-sandbox`, HEADLESS.md §4): the three

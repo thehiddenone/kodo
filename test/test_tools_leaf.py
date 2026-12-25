@@ -117,6 +117,9 @@ class _StubServices:
     def root_paths(self) -> tuple[RootPath, ...]:
         return self._root_paths
 
+    async def command_screening(self) -> None:
+        return None
+
     def session_info(self) -> SessionInfo:
         return SessionInfo(
             session_id="sess-main", session_name="Main", working_dir="", notes_enabled=False
@@ -181,6 +184,7 @@ def _make_dispatcher(
     autonomous: bool = False,
     has_workspace: bool = True,
     services: _StubServices | None = None,
+    gate: GateOrchestrator | None = None,
 ) -> ToolDispatcher:
     session = SessionState()
     session.autonomous = autonomous
@@ -189,7 +193,7 @@ def _make_dispatcher(
     root_paths = (RootPath(name="proj", path=str(tmp_path)),) if has_workspace else ()
     return _IntentDispatcher(
         resolver=_FakeResolver(tmp_path),
-        gate=_make_gate(answer),
+        gate=gate or _make_gate(answer),
         session=session,
         services=services or _StubServices(has_workspace=has_workspace, root_paths=root_paths),
         agent_name=agent_name,
@@ -482,8 +486,11 @@ async def test_delete_dir_refuses_a_bound_project_root(tmp_path: Path) -> None:
     project root with an ``intent`` that read "List the project root directory
     to see current state"; permissive posture allowed the High-impact call and
     the session was left bound to a directory that no longer existed.
+
+    The root holds a ``kodo.md``, so the protected-path check asks first; the
+    refusal has to hold after the user's Allow too.
     """
-    dispatcher = _make_dispatcher(tmp_path)
+    dispatcher = _make_dispatcher(tmp_path, gate=_make_allowing_gate())
     result = json.loads(
         await dispatcher.dispatch("filesystem", {"operation": "delete_dir", "path": str(tmp_path)})
     )
@@ -497,7 +504,7 @@ async def test_delete_dir_refuses_an_ancestor_of_a_bound_root(tmp_path: Path) ->
     """Deleting the workspace home destroys the root just as thoroughly."""
     root = tmp_path / "workspace" / "proj"
     root.mkdir(parents=True)
-    dispatcher = _make_dispatcher(root)
+    dispatcher = _make_dispatcher(root, gate=_make_allowing_gate())
     result = json.loads(
         await dispatcher.dispatch(
             "filesystem", {"operation": "delete_dir", "path": str(tmp_path / "workspace")}
@@ -510,7 +517,7 @@ async def test_delete_dir_refuses_an_ancestor_of_a_bound_root(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_move_dir_refuses_a_bound_project_root(tmp_path: Path) -> None:
-    dispatcher = _make_dispatcher(tmp_path)
+    dispatcher = _make_dispatcher(tmp_path, gate=_make_allowing_gate())
     result = json.loads(
         await dispatcher.dispatch(
             "filesystem",
@@ -965,6 +972,42 @@ async def test_run_command_timeout_kills_backgrounded_child(tmp_path: Path) -> N
     # Must unblock well within the backgrounded child's 30s lifetime
     # (timeout 0.3s + bounded 5s drain, with generous slack).
     assert elapsed < 15
+
+
+@pytest.mark.asyncio
+async def test_run_command_kills_the_whole_tree_when_cancelled(tmp_path: Path) -> None:
+    # A Stop cancels the call. The child leaves the shell's process group, so
+    # killing that group alone would let it live on.
+    import asyncio
+
+    import psutil  # type: ignore[import-untyped]
+
+    pid_file = tmp_path / "pid"
+    script = tmp_path / "leaves_the_group.py"
+    script.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        " start_new_session=True)\n"
+        f"path = pathlib.Path({str(pid_file)!r})\n"
+        "path.with_suffix('.tmp').write_text(str(child.pid))\n"
+        "path.with_suffix('.tmp').replace(path)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    task = asyncio.create_task(
+        _make_dispatcher(tmp_path).dispatch(
+            "run_command", {"command": f'"{sys.executable}" "{script}"', "timeout": 60}
+        )
+    )
+    async with asyncio.timeout(20):
+        while not pid_file.exists():
+            await asyncio.sleep(0.02)
+        child = psutil.Process(int(pid_file.read_text()))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        while child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
+            await asyncio.sleep(0.02)
 
 
 @pytest.mark.asyncio

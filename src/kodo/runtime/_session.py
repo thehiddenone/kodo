@@ -140,6 +140,10 @@ class SessionState:
             server's job through :meth:`WorkflowEngine.handle_job_start` and
             :meth:`WorkflowEngine.update_job`; while it is set,
             :attr:`interactive` is ``False``.
+        screening_active: ``{tool_call_id, stage}`` while a ``run_command``
+            call is screened (doc/COMMAND_SCREENING.md §9), else ``None``: the
+            last ``security.screening`` event, for a client that reloads in
+            the middle of it.
         workspace_connected: Whether this session's bound directories (if any)
             are hosted by the live workspace currently pushed to this window —
             mirrors :meth:`~kodo.runtime._engine._core.WorkflowEngine.
@@ -159,6 +163,10 @@ class SessionState:
         working_dir_name: The root label :attr:`working_dir` is bound under
             (``""`` with it) — the workspace-folder name kodo-vsix gives the
             folder when the user opens it, so the root keeps its label.
+        screening: ``{available, reason}``: whether commands of this session
+            are screened (doc/COMMAND_SCREENING.md §8), and if not, why, in
+            words for the user. Set by :meth:`WorkflowEngine.refresh_screening`
+            and with :attr:`working_dir`.
     """
 
     session_id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -190,10 +198,12 @@ class SessionState:
     security_rules: frozenset[tuple[str, str]] = field(default_factory=frozenset)
     security_path_rules: frozenset[tuple[str, str]] = field(default_factory=frozenset)
     awaiting_first_chunk: bool = False
+    screening_active: dict[str, object] | None = None
     workspace_connected: bool = True
     working_dir: str = ""
     working_dir_name: str = ""
     job: dict[str, object] | None = None
+    screening: dict[str, object] = field(default_factory=lambda: {"available": False, "reason": ""})
 
     def to_dict(self) -> dict[str, object]:
         """Serialise to a plain dict for wire-protocol events.
@@ -223,8 +233,10 @@ class SessionState:
             "sampling": self.sampling,
             "llm": self.llm,
             "awaiting_first_chunk": self.awaiting_first_chunk,
+            "screening_active": self.screening_active,
             "workspace_connected": self.workspace_connected,
             "working_dir": self.working_dir,
             "working_dir_name": self.working_dir_name,
             "job": self.job,
+            "screening": self.screening,
         }

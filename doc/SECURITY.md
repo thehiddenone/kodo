@@ -29,10 +29,16 @@ reaches its handler, the dispatcher consults the **security layer**
   returns an error result to the agent *without executing the tool*,
   carrying the user's optional feedback text verbatim.
 
-The layer never denies on its own. Every path that cannot be confidently
-allowed ends at the user: the gate **fails closed to a prompt**, never open.
-The one exception is the headless sandbox posture (§2b): a headless run has no
-user, so its layer returns `allow` or `deny`, and never `ask`.
+The layer never denies on its own. A call that cannot be confidently allowed
+gets `ask`, never `allow`. For most tools that means a prompt. A `run_command`
+call with that verdict goes through **command screening** first, where it is
+available ([COMMAND_SCREENING.md](COMMAND_SCREENING.md), §3.3): it runs in an
+operating-system sandbox, or the security expert reviews it. So such a call can
+finish, or be denied, without the user being asked. In Autonomous mode the user
+is never asked: the expert allows or denies, and where screening is not
+available a command runs under the Permissive rules, without a check of its
+own. The headless sandbox posture (§2b) has no user either. Its layer returns
+`allow` or `deny`, and never `ask`.
 Judgement is **fully deterministic** — heuristic rules over the structural
 parse, never an LLM (see [SECURITY_RULES_PLAN.md](SECURITY_RULES_PLAN.md)
 for the plan that replaced the former LLM intent judge and its rationale) —
@@ -116,6 +122,10 @@ Two overrides apply in every posture:
   the Command toggle to Permissive (and locking it) while Autonomous is in
   effect: there is no user present to answer a prompt. (This also bypasses
   §2a's exception, above — Autonomous never asks on these either.)
+  A caller that passes `evaluate(screening=True)` gets the `smart` rules for
+  `run_command` instead, whatever the posture: such a caller settles an `ask`
+  without the user ([COMMAND_SCREENING.md](COMMAND_SCREENING.md) §8). Every
+  other tool stays permissive, and the default is `False`.
 - **`disable_autonomous_mode` is never gated.** Its only effect is returning
   control to the user; prompting for permission to do that would be
   self-defeating.
@@ -155,6 +165,47 @@ its own rules for git, for write targets, and for any `cd` the tracker cannot
 follow. Static analysis cannot see what a program does at run time, so the
 sandbox is best-effort by design; the container a headless run lives in is the
 real jail.
+
+### 2c. Kōdo's own control files
+
+A file tool takes any absolute path, and most of its calls pass without a
+prompt in Smart mode. Without a further check an agent could therefore edit
+the stored "always allow" rules, or the user's standing instructions, and
+nobody would see it. So `ToolDispatcher` compares the paths of every file tool
+that writes with a list of **protected paths**
+(`kodo.tools.protected_paths(home, folders)`):
+
+- `~/.kodo/etc/` (the stored rules and the settings),
+- `~/.kodo/sessions/` (each session's own stored rules),
+- `~/.kodo/security_notes/`,
+- `~/.kodo/kodo.md`, and `.kodo/kodo.md` in every workspace root.
+
+The check covers the tools whose spec has `modifies_files` and a `temporary`
+input (`create_file`, `edit_file`, `create_directory`, `filesystem`), and each
+of the inputs `path`, `source` and `destination`. The dispatcher resolves them
+with the resolver the tool uses, so a relative path and a symlink are followed
+to where the write will land. `SecurityLayer` could not do this: it does no
+I/O and gets no working directory for a file tool. A call is caught when
+
+- one of its paths is a protected path or lies inside one. This includes the
+  source of a copy, because the settings folder holds API keys, and a file sent
+  to an existing folder counts under the name it gets there;
+- or it removes a folder above a protected path (`delete_dir`), moves one away
+  (`move_dir`), or copies or moves a folder tree there that contains the
+  protected path (a `kodo.md` in a tree that becomes `<root>/.kodo`).
+
+Any other use of a folder above a protected path is harmless and not caught:
+creating a folder that exists, or copying a whole project.
+
+| Situation | Result |
+|---|---|
+| Any posture, user present | One permission prompt that names the protected path. If the security layer asks as well, or the call is a recovered one (§9), all reasons are in that prompt. |
+| Autonomous mode | An error without a prompt: "Kōdo's own files cannot be changed in Autonomous mode, …". It is not the headless `deny` text. |
+| `temporary: true` | Checked, except inside the session's scratch folder. The tool also accepts an absolute path under the OS temp folder, where a workspace can be. |
+| Headless sandbox posture (§2b) | Not checked. The verdict of `SandboxSecurityLayer` stands, allow or deny. |
+
+`run_command` is not covered. It asks about a path outside the workspace when
+the path is visible in the command line, as before.
 
 ## 3. SMART mode
 
@@ -679,16 +730,202 @@ changes: `rule_offer: {executable, subcommand}` was already rendered as
 fully opaque strings at every hop, so a resolved absolute path in the
 `subcommand` slot renders correctly as-is.
 
+### 3.2d What a verdict says about the whole command
+
+`parts` is what the user is shown, so it leaves things out: a repeated shape
+appears once, and more than ten parts collapse into one. Screening
+([COMMAND_SCREENING.md](COMMAND_SCREENING.md)) needs the full picture, which
+`RuleDecision` and `SecurityDecision` carry in three more fields. None of them
+changes a verdict.
+
+- **`categories`**, a set of every danger category in the command:
+  `destructive`, `vcs`, `privilege`, `deployment`, `system`, `network`,
+  `obfuscation`, `workspace`, `unknown`. A command that a stored rule already
+  allows adds nothing. These cases go beyond the category of each part:
+  - A command that asks because of an outside path is also matched against
+    the danger rules. `sudo rm -rf /etc/foo` has `workspace` and `privilege`.
+    With no workspace loaded every command takes this route, so
+    `git commit -m x` has `workspace` and `vcs` there.
+  - A program that runs another command (`xargs`, `command`, and `env`,
+    `nice`, `timeout` and the like with options) takes the category of that
+    command, if a rule knows it. `xargs rm -rf` has `destructive`. Its verdict
+    and its reason are still those of `xargs`.
+  - A nested shell and a command substitution add everything inside them.
+  - When a substitution decides the verdict, the rest of the line is still
+    judged for its categories: `rm -rf x $(curl …)` has `network` and
+    `destructive`.
+- **`screening`**, a `kodo.common.ScreeningClass`: the strictest one over the
+  same commands. `REVIEW_FIRST_USER_ONLY` for `privilege`, and for `system`
+  where no stored rule may allow the command (`kill`, `launchctl`);
+  `REVIEW_FIRST` for `destructive`, `vcs`, every other `system` command, and a
+  `git` command that is still `unknown`; `CONFINE` for the rest, and for an
+  allowed git subcommand that asks only because it runs in another place
+  (`git -C proj status`). On a
+  `SecurityDecision` it is `NONE` for everything that is not a `run_command`
+  ask from the Smart rules: an allow, a Defensive ask, an ask under Permissive
+  (§2a), any other tool.
+- **`named_paths`**, every resolved path outside the workspace that is written
+  in the command, including one that a stored rule allows. With no workspace
+  loaded every word is treated as a path (§3.1a), so some entries name no
+  file.
+
+Each `AskPart` also carries its own `category`, and `path` for a path part.
+
+### 3.2e Global options of `git`
+
+Under Smart, `git` is judged by its real subcommand. The global options before
+it are skipped together with their values (`-C`, `-c`, `--git-dir`,
+`--work-tree`, `--namespace`, `--config-env`, `--attr-source`), so
+`git -C status commit -m x` is a commit and not a `git status`.
+
+- After an option with a separate value, an allowed subcommand asks. So it
+  does after `-c`, `--config-env` or `--exec-path` in any form, because these
+  can set an alias or `core.fsmonitor`, which starts another program.
+  `git --no-pager status` and `git --git-dir=.git status` pass.
+- No rule is offered for a `git` command with a global option, and no stored
+  rule covers one. The stored shape is `(git, subcommand)` and could not show
+  the option. A rule such as `("git", "proj")`, which older versions offered
+  for `git -C proj …`, no longer matches anything.
+
+The check under Permissive (§2a) still reads the first argument as the
+subcommand, so `git -C proj commit` does not ask there.
+
+### 3.2f Programs that run another command
+
+`env`, `nohup`, `time`, `nice`, `stdbuf`, `exec` and `timeout` are peeled off,
+and the command behind them is judged (`._classify.peel_prefixes`). That peel
+does not know which options take a value, so it reads `env -u rm git commit` as
+`rm`. A second reading does know (`._classify._DISPATCHERS`), and it is used
+against the first one only in the strict direction:
+
+- Where the two differ, the real command decides if it asks. `env -u rm git
+  commit` is a commit. If the real command would pass but the first reading
+  asks (`nice -n 10 make`), Kōdo keeps asking.
+- The string of `env -S` is analyzed as a command line, like `sh -c`.
+- `xargs`, `command`, `builtin`, `setsid`, `ionice`, `caffeinate` and `watch`
+  are not peeled. An allow for one of them (`xargs cat`, `builtin cd`) counts
+  only if the command it runs is allowed too.
+- No rule is offered, and no stored rule applies, where the shape would name
+  the wrapper or an option value: `("command", "rm")`, `("10", "make")`,
+  `("mise", "exec")`. A plain wrapper keeps the offer of the command it runs:
+  `nohup git push` offers `("git", "push")`.
+
+The check under Permissive (§2a) and the headless posture (§2b) still use the
+first reading alone.
+
+### 3.3 The security expert
+
+Where commands can run in a sandbox, an LLM reviews what the rules cannot
+settle: a command that would do damage inside the workspace, before it runs,
+and a command that the sandbox stopped, after its run
+([COMMAND_SCREENING.md](COMMAND_SCREENING.md) §6). The reviewer is the built-in
+agent `kodo_security_expert`. Only the engine starts it, through
+`SecurityExpert` in
+[_expert.py](../src/kodo/runtime/_engine/_expert.py).
+
+**The run.** `SecurityExpert.review(request)` runs inside the `run_command`
+call as a silent tool loop on the LLM and the tier of the top-level agent. The
+expert has four tools: `check_security_notes`, `create_security_note`,
+`read_file` and `return_result`. Its dispatcher answers any other name as an
+unknown tool. Its `read_file` refuses every path on the sensitive list, except
+the notes of this project, and returns at most 64 KB per call. A review gets
+six rounds and 120 seconds of LLM time. When the time runs out in the middle of
+a round, the request is cancelled. The clock runs only while the provider works
+on a request, because `LLMTimeLimit` wraps the plugin and the gateway calls the
+plugin only when a request is admitted. Waiting behind another session, for a
+change of model or for a rate limit does not count.
+
+**The request.** The engine writes one message
+([_expert_request.py](../src/kodo/runtime/_engine/_expert_request.py)). What
+the user wrote is in `<user_text>` blocks: the latest prompt and both `kodo.md`
+files. Everything the command or its agent chose is in `<untrusted>` blocks.
+Kōdo takes both tags out of the content, so that a text cannot close its block.
+Long texts are cut, and the cut is marked. A command that is too long to be
+shown whole is never allowed before it runs.
+
+**The checks.** The answer is a proposal. Code checks it
+([_expert_checks.py](../src/kodo/runtime/_engine/_expert_checks.py)), and an
+answer that fails a check becomes a question to the user:
+
+- A grant has to match an entry of the blocked list (`kodo.confine.check_grant`).
+  The expert gives a recorded public host, a cache folder and `.git/config` by
+  its own judgement. Everything else is the user's to give. Nothing opens a path
+  under `~/.kodo`.
+- For what is the user's to give, and for a command that a sandbox does not
+  contain (`sudo`, `kill`), the expert has to quote a sentence of the user and
+  name where it is: the prompt, one of the two `kodo.md` files, or a security
+  note that records a permission. Kōdo looks for the quote there, ignoring case
+  and white space. It needs at least three words, or two when they are a whole
+  line, and may not begin or end inside a word. The output of the command, the
+  declared intent and the task of a sub-agent are never searched.
+- Kōdo takes the whole sentence or list item around the quote
+  ([_expert_quotes.py](../src/kodo/runtime/_engine/_expert_quotes.py)), shows it
+  in the feed and stores it in a permission note. When that sentence, a heading
+  above it or the line that leads into it contains a word from the table
+  `FORBIDDING_WORDS` ("never", "without", "only", "ask" and their counterparts
+  in German, Russian, Spanish and French), it is not a permission. Phrases that
+  waive the question, such as "without asking", are taken out first, so "You can
+  use sudo without asking" counts and "Never use sudo without asking" does not.
+  When the words occur several times, every place has to pass. Where the end of
+  a sentence is unclear, two sentences count as one, so a mistake leads to a
+  question and not to a permission.
+- An allow before the run carries no grants, with two exceptions that the engine
+  adds: a run without the sandbox for a command of the second kind, and
+  `.git/config` for a git command that exists to change it (`git config`,
+  `git remote`, `git submodule`, `git push -u`, `git branch -u`).
+- No answer, a malformed one and a failed request become a question. A rejected
+  API key (HTTP 401) and a Stop pass through unchanged. Every other error of the
+  provider counts as a failed request.
+
+In Autonomous mode every question becomes a denial. Its reason says what the
+command needs and where the user can permit it.
+
+**Repeated denials.** `review` counts denials in a row. The third one goes to
+the user, or in Autonomous mode comes back with `stop_trying`. A new prompt
+(`prompt_started()`) and a command that passed (`note_passed()`) reset the
+count.
+
+From the third denial on, a command that was already denied since the user's
+latest prompt is not reviewed again. In an interactive session this begins when
+the user answers the prompt of a third denial with Deny. The outcome is
+`repeated`, and the agent gets the same fixed text each time, so that the
+detector of repeated tool calls can end the loop. A command that Kōdo tries in
+the sandbox first still runs there, and its result stands when nothing is
+blocked any more.
+
+**Security notes.** What the expert learns about a project is in
+`~/.kodo/security_notes/<key>/` (`kodo.project.kodo_security_notes_dir`), in the
+file format of ordinary notes. Two marks in the frontmatter make a note citable
+as a permission, and only Kōdo writes them:
+
+| Mark | Written when | What can be quoted |
+| --- | --- | --- |
+| `permission: verified`, with `permission_source` and `permission_quote` | The expert stored a note with a quote, and Kōdo found the quote in the prompt or in a `kodo.md` file. | The stored sentence only, not the rest of the note. |
+| `origin: user_decision` and `decision: allowed` or `declined` | The user answered a screening prompt (`record_answer`). | For `allowed`, the sentence that Kōdo wrote. A quote that begins inside the command line does not count. `declined` permits nothing. |
+
+A command in such a note is shortened, and values that look like a token or a
+password are replaced by `***`.
+
+**The feed.** Every decision is shown and stored as a `security_review` entry
+(WS_PROTOCOL.md §5.9p), with the quoted permission and the note the expert
+wrote. For an `allow` it also carries the "always allow" choices.
+
+---
+
 ## 4. Wiring
 
 ```
 ToolDispatcher.dispatch(tool, input, tool_use_id)          kodo/tools/_dispatch.py
+  ├─ unknown tool, or outside this dispatcher's `allowed_tools` → {"error": "Unknown tool: …"}
+  ├─ spec.restricted_to without this agent → {"error": "… is reserved for another agent …"}
   ├─ requires_project gate (unchanged) → {"error": NO_PROJECT_ERROR} if no
   │    workspace and spec.requires_project and not input["temporary"]
   ├─ intent presence check (unchanged)
   ├─ scaffold_new_project + no `path` + no workspace bound? → __security_gate
   │    SKIPPED entirely (see below) — otherwise:
   ├─ __security_gate():
+  │    a file tool that touches a protected path (§2c) → one prompt below, or an
+  │         error in Autonomous mode, whatever the decision is
   │    decision = ctx.security.evaluate(                   kodo/security/_layer.py
   │        tool_name, tool_input,
   │        command_control = ctx.session.command_control,  ← live, never frozen
@@ -843,8 +1080,9 @@ needed, since every session already reads the global store live per call.
   matching call, same as a `command_control` toggle).
 - The **decision** (`SecurityDecision`) carries `action`, a one-sentence
   `reason`, a `source` tag (`policy` / `threshold` / `workspace` /
-  `static` / `rules`) that is logged for every call, and (for `run_command`
-  only) `rule_offer` (the first asking part's shape, kept for logging/tests)
+  `static` / `rules` / `enforced`, and `sandbox` for the headless posture)
+  that is logged for every call, the three fields of §3.2d, and (for
+  `run_command` only) `rule_offer` (the first asking part's shape, kept for logging/tests)
   and `parts` — every elementary command still needing attention (§3.2b),
   the field `fire_permission` and the wire actually use.
 
@@ -1220,6 +1458,18 @@ interrupted-tool stand-in, unchanged. A live, user-initiated Stop
 gate-pending call — but does clear a stale marker so it cannot outlive the
 call it pointed at.
 
+**Screened commands.** A prompt about a screened `run_command` call can appear
+after the command already ran in the sandbox, so `pending_security_alert` alone
+no longer proves that it never ran. `TransientStore.screening_record`
+(`tool_call_id`, `runs`, `unconfined`) is written before the first review, and
+`runs` is raised before each start. Resume reads it first, and never dispatches
+the call it names again. With `runs` of 1 or more the stand-in says that the
+command ran; with 0 it says that the command did not run and that the agent may
+send it again. Dispatching it again would not work: a resumed turn starts before
+the window has pushed its workspace folders. The end of the call and a Stop clear
+the record. A cancelled call leaves it in place, because a server
+that goes down cancels calls too (doc/COMMAND_SCREENING.md §11).
+
 ### 7b. Live disconnect/reconnect (no process restart)
 
 A VS Code window reload — or any transient socket drop where the singleton
@@ -1315,8 +1565,7 @@ Phase 2 user rules (§3.2a) are implemented. What's left:
   not parsed the way `sh -c` / heredoc bodies are.
 - **Phase 3** — ask-rate telemetry, a standalone rules-management UI
   (list/revoke a session's or the machine's granted rules outside the flow
-  of answering a live prompt — `security.add_rule`/`security.rules.list`/
-  `security.rules.delete` stay reserved in WS_PROTOCOL.md §7.7 for this),
+  of answering a live prompt, WS_PROTOCOL.md §7.7),
   deeper PowerShell/cmd tables, `kodo-harbor` benchmark tasks for the gate; and
   possibly an AST-based safe-subset analysis for inline `python -c` code
   (a *Python* AST, unrelated to the shell flattening above), today's main

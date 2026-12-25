@@ -8,8 +8,8 @@ use and reused across restarts when the session is resumed.  Layout::
         transient.json   — mutable runtime state (stage, prompt, autonomous,
                            active_subsession, security_rules,
                            security_path_rules, pending_security_alert,
-                           pending_edit_review, workspace_physical_root,
-                           workspace_folders, workspace_code_file,
+                           pending_edit_review, screening_record,
+                           workspace_physical_root, workspace_folders, workspace_code_file,
                            cumulative_input_tokens, cumulative_input_tokens_uncached,
                            cumulative_output_tokens, llm_selection, llm_binding,
                            params_snapshot)
@@ -42,6 +42,7 @@ See ``doc/SESSIONS.md`` for the full session/subsession model.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import logging
 import time
@@ -49,6 +50,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from ._screening_record import ScreeningRecord
 
 __all__ = [
     "TransientStore",
@@ -236,6 +239,7 @@ class TransientStore:
     __pending_prompt: dict[str, object] | None
     __pending_security_alert: str | None
     __pending_edit_review: str | None
+    __screening_record: ScreeningRecord | None
     __active_subsession: dict[str, object] | None
     __workspace_physical_root: str
     __workspace_folders: dict[str, str]
@@ -276,6 +280,7 @@ class TransientStore:
         self.__pending_prompt = None
         self.__pending_security_alert = None
         self.__pending_edit_review = None
+        self.__screening_record = None
         self.__active_subsession = None
         self.__workspace_physical_root = ""
         self.__workspace_folders = {}
@@ -930,6 +935,17 @@ class TransientStore:
         """
         return self.__pending_edit_review
 
+    @property
+    def screening_record(self) -> ScreeningRecord | None:
+        """The ``run_command`` call that is being screened, if any
+        (doc/COMMAND_SCREENING.md §11).
+
+        Counts more than :attr:`pending_security_alert`: a prompt can appear
+        after the command already ran in the sandbox, and such a call must not
+        be dispatched again after a restart.
+        """
+        return self.__screening_record
+
     def attach_session(self, session_id: str, resumed: bool) -> None:
         """Attach to an existing session or create a new one.
 
@@ -1023,6 +1039,7 @@ class TransientStore:
         pending_prompt: dict[str, object] | None = _UNSET,  # type: ignore[assignment]
         pending_security_alert: str | None = _UNSET,  # type: ignore[assignment]
         pending_edit_review: str | None = _UNSET,  # type: ignore[assignment]
+        screening_record: ScreeningRecord | None = _UNSET,  # type: ignore[assignment]
         active_subsession: dict[str, object] | None = _UNSET,  # type: ignore[assignment]
         workspace_physical_root: str | None = None,
         workspace_folders: dict[str, str] | None = None,
@@ -1051,6 +1068,9 @@ class TransientStore:
                 ``create_file``/``edit_file`` call currently blocked at the
                 Edit Control review gate, or ``None`` to clear it. Left
                 unchanged if omitted.
+            screening_record (ScreeningRecord | None): The ``run_command`` call
+                that is being screened and how often it was started, or
+                ``None`` to clear it. Left unchanged if omitted.
             active_subsession (dict[str, object] | None): The in-flight
                 sub-agent subsession record to persist, or ``None`` to clear it
                 (the main agent holds the turn again). Left unchanged if omitted.
@@ -1091,6 +1111,8 @@ class TransientStore:
             self.__pending_security_alert = pending_security_alert
         if pending_edit_review is not _UNSET:
             self.__pending_edit_review = pending_edit_review
+        if screening_record is not _UNSET:
+            self.__screening_record = screening_record
         if active_subsession is not _UNSET:
             self.__active_subsession = active_subsession
         if workspace_physical_root is not None:
@@ -1430,6 +1452,7 @@ class TransientStore:
             self.__pending_security_alert = alert if isinstance(alert, str) and alert else None
             review = data.get("pending_edit_review")
             self.__pending_edit_review = review if isinstance(review, str) and review else None
+            self.__screening_record = ScreeningRecord.from_json(data.get("screening_record"))
             active = data.get("active_subsession")
             self.__active_subsession = active if isinstance(active, dict) else None
             self.__workspace_physical_root = str(data.get("workspace_physical_root", ""))
@@ -1523,6 +1546,11 @@ class TransientStore:
             "pending_prompt": self.__pending_prompt,
             "pending_security_alert": self.__pending_security_alert,
             "pending_edit_review": self.__pending_edit_review,
+            "screening_record": (
+                dataclasses.asdict(self.__screening_record)
+                if self.__screening_record is not None
+                else None
+            ),
             "active_subsession": self.__active_subsession,
             "workspace_physical_root": self.__workspace_physical_root,
             "workspace_folders": self.__workspace_folders,

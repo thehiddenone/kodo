@@ -120,7 +120,12 @@ Crucially, **not all fields reach the LLM the same way:**
   `## Changing Files` block (INTERNALS.md). It is **not** a security signal —
   that is `security_impact` — and it is declared per spec rather than inferred
   from a name list, so a new file-touching tool cannot silently miss the
-  editing discipline.
+  editing discipline. The dispatcher reads it too, together with a `temporary`
+  input, to recognise the file tools it checks against Kōdo's own control files
+  (doc/SECURITY.md §2c).
+- `restricted_to` → never seen by the model. The names of the only agents that
+  may hold the tool; empty (the default) means any agent may be granted it
+  (§7a).
 
 Because `description` is the single prose channel, it must carry everything the
 model needs to *route* to this tool over a neighbouring one — that is why the
@@ -334,7 +339,7 @@ Protocols**, also defined in `_context.py`:
   of the call, because scaffolding changes the directory and the titler changes
   the name. A tool needs it because `ToolContext.session_id` is the sub-agent's
   own run id inside a sub-agent. It backs `create_note` and `check_notes`
-  (§5b).
+  (§5b) and the two security-note tools (§5c).
   `create_project`, `init_project` and `bootstrap_project` back the single `scaffold_new_project` tool, dispatched on which
   input the agent gave: no `path` and no workspace yet → `bootstrap_project`
   (resolves a workspace-home folder — interactively or, in autonomous mode,
@@ -516,6 +521,31 @@ limits, the search and the check that no symlink leads out of a notes folder.
 - **Grants.** An agent that holds `create_note` includes `{SHARED:notes}`, and
   one that holds `check_notes` also holds `read_file`. `test_agents.py` checks
   both for the built-in agents; the loader does not.
+
+---
+
+## 5c. `create_security_note` and `check_security_notes`
+
+The security expert keeps what it learned about a project in notes of its own
+([SECURITY.md](SECURITY.md) §3.3). Both tools have
+`restricted_to = {"kodo_security_expert"}` (§7a), so no other agent can hold or
+call them. They work on the same `NoteStore` class as §5b with another folder,
+which `security_note_store(working_dir)` in
+[tools/_security_notes.py](../src/kodo/tools/_security_notes.py) returns.
+
+- **`create_security_note`** (`LOW`) writes one note per review. With
+  `permission` it records what the user permits. The tool does not trust the
+  quote. It asks the review it runs in (`ToolContext.security_review`, a
+  `SecurityReviewLike` that the engine passes to the dispatcher), and stores
+  nothing when the quote is not in its source. Without a working directory it
+  returns an error.
+- **`check_security_notes`** (`MINIMAL`) returns the headers of up to 20
+  matches and, for each, whether the note permits something. Without a working
+  directory it finds nothing.
+
+`ToolContext.read_policy` belongs to the same run: `read_file` refuses the paths
+it lists and cuts what it returns to a number of bytes. Every other agent has no
+policy.
 
 ---
 
@@ -869,6 +899,36 @@ submitted to the OpenAI-compatible client — via the same production plumbing
 
 ---
 
+## 7a. Tools that only named agents may hold
+
+An agent's `tools:` list decides what the model is *offered*. It does not
+decide what the dispatcher runs: a model can emit any name in the catalog, and
+the call would be handled. For most tools that is harmless, because the
+security layer judges the call whoever makes it. A tool that must stay with one
+agent sets `ToolSpec.restricted_to` to that agent's name. It is enforced in
+three places:
+
+- **`AgentRegistry`** does not accept another agent whose `tools:` lists the
+  tool. For a built-in that is a load error, and the server does not start; a
+  user-installed agent becomes a broken row in the Agents panel.
+- **`ToolDispatcher`** refuses the call when `ToolContext.agent_name` is not in
+  the set, before any other check.
+- **`list_tools`** leaves the tool out, so Agent Builder does not see it. A
+  built-in that holds one, or whose sub-agents do, cannot be copied either,
+  because the renamed copy would not load. The lint says that such a tool is
+  reserved instead of advising to add it to `tools:`.
+
+`ToolDispatcher(allowed_tools=…)` is the opposite tool: a fixed set of names for
+one run. Any other name gets the ordinary "Unknown tool" error. It is meant for
+an agent the engine drives itself on text it does not trust, whose model must
+not reach a tool it was not given. `None`, the default, accepts the whole
+catalog.
+
+Two tools are restricted, `create_security_note` and `check_security_notes`
+(§5c). One dispatcher has a fixed set, the one of the security expert.
+
+---
+
 ## 8. Autonomous mode
 
 Filtering for autonomous mode happens **once**, in the agent registry — not in
@@ -984,7 +1044,7 @@ run** by the engine. It owns the run's `ToolContext` and routes calls:
 class ToolDispatcher:
     def __init__(self, *, resolver, gate, session, services,
                  agent_name, session_id, security=None,
-                 mode="problem_solving", project_root=None):
+                 allowed_tools=None, ...):
         self.__ctx = ToolContext(...)            # one context for the whole run
 
     @property
@@ -994,8 +1054,9 @@ class ToolDispatcher:
 
     async def dispatch(self, tool_name, tool_input, tool_use_id="") -> str:
         tool_cls = _CLASSES_BY_NAME.get(tool_name)
-        if tool_cls is None:
+        if tool_cls is None:                     # or not in allowed_tools (§7a)
             return json.dumps({"error": f"Unknown tool: {tool_name!r}"})
+        # 0. restricted_to (§7a)
         # 1. intent presence (§8A)   2. security gate (doc/SECURITY.md)
         denial = await self.__security_gate(tool_name, tool_input, tool_use_id)
         if denial is not None:
@@ -1140,7 +1201,8 @@ context. A crash mid-answer re-drives the whole batch (SESSIONS.md).
    `ToolSpec` (with `input_schema`, `output_schema`, `security_impact`, and a
    model-facing `description` that **ends with a `When to use: …` paragraph** —
    there is no `when_to_use` field, and `description` is the only prose the model
-   sees; optional `autonomous_mode`). Add it to
+   sees; optional `autonomous_mode`, and `restricted_to` when only one agent
+   may hold the tool, §7a). Add it to
    `toolspecs/__init__.py` imports / `__all__` / `ALL_TOOLS`. If the tool
    mutates content directly (a first-degree mutator, §8A), embed
    `INTENT_PROPERTY` from `toolspecs/_intent.py` as the **first**

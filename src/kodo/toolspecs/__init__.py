@@ -16,6 +16,7 @@ from __future__ import annotations
 from ._add_local_llm_quant import ADD_LOCAL_LLM_QUANT
 from ._ask_user import ASK_USER
 from ._check_notes import CHECK_NOTES, CHECK_NOTES_MAX_RESULTS
+from ._check_security_notes import CHECK_SECURITY_NOTES, CHECK_SECURITY_NOTES_MAX_RESULTS
 from ._compliance import (
     SCHEMA_COMPLIANCE_KEY,
     augment_output_schema,
@@ -26,6 +27,7 @@ from ._copy_builtin_agent import COPY_BUILTIN_AGENT
 from ._create_directory import CREATE_DIRECTORY
 from ._create_file import CREATE_FILE
 from ._create_note import CREATE_NOTE
+from ._create_security_note import CREATE_SECURITY_NOTE, SECURITY_EXPERT_AGENT
 from ._describe import dense_output_schema, optional_output_paths, tool_description
 from ._disable_autonomous_mode import DISABLE_AUTONOMOUS_MODE
 from ._edit_agent import EDIT_AGENT
@@ -108,10 +110,14 @@ __all__ = [
     "ASK_USER",
     "CHECK_NOTES",
     "CHECK_NOTES_MAX_RESULTS",
+    "CHECK_SECURITY_NOTES",
+    "CHECK_SECURITY_NOTES_MAX_RESULTS",
     "COPY_BUILTIN_AGENT",
     "CREATE_DIRECTORY",
     "CREATE_FILE",
     "CREATE_NOTE",
+    "CREATE_SECURITY_NOTE",
+    "SECURITY_EXPERT_AGENT",
     "DISABLE_AUTONOMOUS_MODE",
     "EDIT_AGENT",
     "EDIT_FILE",
@@ -188,10 +194,12 @@ ALL_TOOLS: tuple[ToolSpec, ...] = (
     ADD_LOCAL_LLM_QUANT,
     ASK_USER,
     CHECK_NOTES,
+    CHECK_SECURITY_NOTES,
     COPY_BUILTIN_AGENT,
     CREATE_DIRECTORY,
     CREATE_FILE,
     CREATE_NOTE,
+    CREATE_SECURITY_NOTE,
     DISABLE_AUTONOMOUS_MODE,
     EDIT_AGENT,
     EDIT_FILE,

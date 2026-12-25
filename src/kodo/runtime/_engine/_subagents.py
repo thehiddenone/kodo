@@ -59,12 +59,24 @@ from ._shared import (
     _DEPSMGR_AGENT_NAME,
     _DIRECT_ONLY_AGENTS,
     _WEB_SEARCH_AGENT_NAME,
+    SilentLoopTexts,
 )
 
 # Default web_search timeout when the tool's caller omits `timeout`, and the
 # hard cap the tool itself already enforces before this is ever reached.
 _DEFAULT_WEB_SEARCH_TIMEOUT_S = 180.0
 _MAX_WEB_SEARCH_TIMEOUT_S = 600.0
+
+_WEB_SEARCH_TEXTS = SilentLoopTexts(
+    keep_going=(
+        "Continue the search, or call return_result if you already have enough to produce the "
+        "report."
+    ),
+    last_round=(
+        "Time is up. Call return_result immediately with your best report from what you have "
+        "gathered so far — do not call any other tool."
+    ),
+)
 
 # Author/critic rounds one ``run_subagent_<author>`` call may spend. The default
 # is what the Guide's prompt used to tell it to budget by hand; the hard cap
@@ -1534,6 +1546,7 @@ class SubagentMixin:
                 dispatcher,
                 deadline,
                 on_round_text=_on_round_text,
+                texts=_WEB_SEARCH_TEXTS,
             )
         finally:
             if notes:

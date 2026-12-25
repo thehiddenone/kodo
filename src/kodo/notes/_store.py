@@ -11,7 +11,13 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ._frontmatter import HEADER_MAX_BYTES, is_valid_key, parse_frontmatter, render_frontmatter
+from ._frontmatter import (
+    HEADER_MAX_BYTES,
+    body_after_frontmatter,
+    is_valid_key,
+    parse_frontmatter,
+    render_frontmatter,
+)
 from ._note import (
     NOTE_CATEGORIES,
     NOTE_KEYWORD_MAX_CHARS,
@@ -193,6 +199,27 @@ class NoteStore:
             scope=self.__scope,
             extra={key: value for key, value in texts.items() if key not in _OWN_KEYS},
         )
+
+    def read_text(self, note: Note) -> str:
+        """The text of a note, without its frontmatter.
+
+        Args:
+            note: A note that this store read.
+
+        Returns:
+            str: The text, cut at :data:`~kodo.notes.NOTE_TEXT_MAX_CHARS`;
+            empty when the file is gone, or is not a regular file of this
+            folder.
+        """
+        path = note.path
+        if not self.contained or path.parent != self.__root or path.is_symlink():
+            return ""
+        try:
+            with path.open("rb") as file:
+                data = file.read(HEADER_MAX_BYTES + 4 * NOTE_TEXT_MAX_CHARS)
+        except OSError:
+            return ""
+        return body_after_frontmatter(data)[:NOTE_TEXT_MAX_CHARS]
 
     def entries(self) -> list[Note]:
         """Every note in the folder, newest first."""

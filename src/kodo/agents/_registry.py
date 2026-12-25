@@ -731,7 +731,7 @@ class AgentRegistry:
             # may include them and inherit Kōdo's prose, or ship its own. An
             # unknown block name is still an error either way, because it would
             # silently render nothing.
-            problems.extend(agent.name, self.__validate_tools(agent.tools, path), path)
+            problems.extend(agent.name, self.__validate_tools(agent), path)
             problems.extend(agent.name, self.__validate_shared(agent, required=not user), path)
             problems.extend(agent.name, self.__validate_skills(agent), path)
             problems.extend(agent.name, self.__validate_phases(agent), path)
@@ -1267,16 +1267,22 @@ class AgentRegistry:
                     )
 
     @staticmethod
-    def __validate_tools(agent_tools: frozenset[str], path: Path) -> list[str]:
-        """Fail fast when an agent's frontmatter names an unknown tool.
+    def __validate_tools(agent: SubAgent) -> list[str]:
+        """Fail fast when an agent's frontmatter names an unknown or reserved tool.
 
         Run at load time (not first render) so a typo in ``tools:`` surfaces when
         the registry is built rather than mid-session.
         """
         problems: list[str] = []
-        for name in sorted(agent_tools):
-            if name not in _SPECS_BY_NAME:
+        for name in sorted(agent.tools):
+            spec = _SPECS_BY_NAME.get(name)
+            if spec is None:
                 problems.append(f"tool {name!r} has no ToolSpec in kodo.toolspecs")
+            elif spec.restricted_to and agent.name not in spec.restricted_to:
+                problems.append(
+                    f"tool {name!r} is reserved for {', '.join(sorted(spec.restricted_to))} — "
+                    f"remove it from tools:"
+                )
         return problems
 
     def __validate_shared(self, agent: SubAgent, *, required: bool = True) -> list[str]:

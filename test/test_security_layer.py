@@ -721,6 +721,9 @@ class _FakeWorkspaceServices:
     def root_paths(self) -> tuple[object, ...]:
         return self._root_paths
 
+    async def command_screening(self) -> None:
+        return None
+
     def session_info(self) -> SessionInfo:
         return SessionInfo(
             session_id="sess-main", session_name="Main", working_dir="", notes_enabled=False

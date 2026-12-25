@@ -44,6 +44,7 @@ source:
 | `plan` | *(nothing)* |
 | `workproducts` | *(nothing)* |
 | `notes` | *(nothing)* |
+| `confine` | *(nothing)* |
 | `state` | *(nothing)* |
 | `security` | `common`, `toolspecs`, `shellparser` |
 | `mirror` | *(nothing)* |
@@ -51,12 +52,12 @@ source:
 | `binutils` | *(nothing)* |
 | `transport` | `common` |
 | `toolspecs` | `notes` (the categories and limits `create_note` and `check_notes` declare), `websearch` |
-| `tools` | `common`, `findings`, `guided_state`, `notes`, `plan`, `project`, `toolspecs` |
+| `tools` | `common`, `confine`, `findings`, `guided_state`, `notes`, `plan`, `project`, `toolspecs` |
 | `llms` | `common`, `transport`, `toolspecs`, `project` (only `kodo_user_dir`, for `Usage.usd_cost`'s catalog lookup) |
 | `subagents` | `plan`, `toolspecs` |
 | `titling` | `project`, `llms` |
-| `runtime` | `common`, `transport`, `toolspecs`, `tools`, `findings`, `plan`, `workproducts`, `guided_state`, `project`, `state`, `subagents`, `llms`, `titling`, `mirror`, `shellparser`, `binutils` |
-| `server` | `common`, `transport`, `project`, `notes`, `state`, `subagents`, `llms`, `titling`, `runtime`, `binutils`, `harbor` |
+| `runtime` | `common`, `confine`, `transport`, `toolspecs`, `tools`, `findings`, `plan`, `workproducts`, `guided_state`, `project`, `state`, `subagents`, `llms`, `titling`, `mirror`, `shellparser`, `binutils` |
+| `server` | `common`, `confine`, `transport`, `project`, `notes`, `state`, `subagents`, `llms`, `titling`, `runtime`, `binutils`, `harbor` |
 | `llamaserver` | `llms`, `project` |
 | `memcheck` | `llms`, `project` |
 | `headless` | `common`, `transport` |
@@ -111,6 +112,9 @@ registry. `workproducts` is likewise a leaf.
 `notes` (§7c, doc/NOTES.md) is a leaf like `skills`: it takes its folders as
 arguments. `toolspecs` reads its category list and limits from it, so the tool
 descriptions and the checks in the store cannot differ.
+
+`confine` (§7d) is a leaf too. `tools` uses its records, its path lists and
+`is_under`, `runtime` runs commands through the object that `server` creates.
 
 > **Note — `kodo.workspace` and `kodo.toolchains` were deleted outright** (not
 > merged elsewhere). `workspace` was the artifact-staging + promotion system
@@ -175,7 +179,7 @@ imported); the annotation on each line names the packages pulled in.
        │ common
        ▼
  ┌────────┬─────────┬──────────────┬───────┬────────┬─────────────┬──────────┬───────────┬────────┬───────┐
- │ common │ project │ guided_state │ state │ mirror │ shellparser │ binutils │ websearch │ skills │ notes │   T0  ← import nothing from kodo
+ │ common │ project │ guided_state │ state │ mirror │ shellparser │ binutils │ websearch │ skills │ notes │   T0  ← import nothing from kodo (and `confine`)
  └────────┴─────────┴──────────────┴───────┴────────┴─────────────┴──────────┴───────────┴────────┴───────┘
 ```
 
@@ -206,7 +210,7 @@ T3 — it does not import (or get imported by) any of those three.
 only the principal lines are drawn above to keep the figure readable.)
 
 - **T0 — leaf packages** (`common`, `project`, `guided_state`, `state`,
-  `mirror`, `shellparser`, `binutils`, `websearch`, `skills`, `notes`): import nothing
+  `mirror`, `shellparser`, `binutils`, `websearch`, `skills`, `notes`, `confine`): import nothing
   from `kodo`.
   `state/_memory.py` is a **stub** (see §13); `mirror`/`shellparser`
   are the checkpoint/parse primitives consumed by `runtime` (§10b) — and
@@ -261,6 +265,7 @@ only the principal lines are drawn above to keep the figure readable.)
 |---|---|---|
 | [_envelope.py](../src/kodo/common/_envelope.py) | `Envelope` (frozen dataclass), `MessageKind` (Literal) | The atomic WS frame `{kind, id, correlation_id?, payload}`. Factory classmethods: `make_response`, `make_event`, `make_stream_chunk`, `make_thinking_chunk`, `make_stream_end`; plus `to_json`/`from_json`. |
 | [_protocols.py](../src/kodo/common/_protocols.py) | `ApiKey` (frozen dataclass), `MessageSink` (Protocol), `ApiKeyProvider` (Protocol) | `MessageSink.send(env)` and `ApiKeyProvider.get_key(vendor)` are the two seams that decouple the engine from the transport and the key broker. |
+| [_screening.py](../src/kodo/common/_screening.py) | `ScreeningClass` (StrEnum) | Which path a `run_command` ask takes when commands are screened (doc/SECURITY.md §3.2d). Here because `security` sets it and `tools`, which may not import `security`, reads it. |
 | [_tempdir.py](../src/kodo/common/_tempdir.py) | `system_temp_roots() -> tuple[str, ...]` | Candidate OS temp-directory roots — `tempfile.gettempdir()` and, on POSIX, the literal `/tmp` — each included both as-is and `realpath`-resolved (covers macOS's `/tmp` → `/private/tmp` symlink without dropping the literal spelling a command might use directly). The single source of truth for "is this path system-temp scratch space" — consumed by both `security._analysis` (the `run_command` workspace-escape check, purely lexical, needs the literal spelling) and `tools._paths` (`resolve_within`, compares against `Path.resolve()`'s already-symlink-resolved form) — so the two independently-gated codepaths agree without importing each other (doc/SECURITY_RULES_PLAN.md). |
 
 **Links:** `_protocols.py` imports `Envelope` from `_envelope.py`. Nothing in
@@ -351,7 +356,8 @@ dispatch logic lives here (that is in `tools/`, §6A).
 name, external_name, user_description, description,
 input_schema, output_schema, security_impact,
 input_visibility, output_visibility, autonomous_mode: str | None = None,
-requires_project: bool = False
+requires_project: bool = False, modifies_files: bool = False,
+restricted_to: frozenset[str] = frozenset()
 ```
 
 Only `name`, `description`, and `input_schema` are visible to the model — an LLM
@@ -415,6 +421,7 @@ placeholders.
 | `read_webpage` | ✅ implemented (`ReadWebpageTool`, doc/READ_WEBPAGE.md) — fetch **one caller-given URL** and return its `content`, shaped by `content_filter` (`off`/`html`/`text`, default `text` — the tool's original Markdown-conversion behavior, content-root selected and chrome-stripped). `browser` picks the fetch backend, same choices as `query_search_engine`; `BrowserSession` (`kodo/websearch/_browser.py`) launches exactly the requested kind with **no cascade** — errors immediately if unavailable, since the caller chose deliberately. Since the URL comes straight from the agent, it's SSRF-guarded: non-http(s) schemes and hosts resolving to a private/loopback/link-local/reserved address raise before any request is made. A captcha/anti-bot wall, an HTTP 403/429/503, or (in `text` mode) too-thin residual content raises the same way and the tool returns `{"error": "..."}` advising against retrying the same URL with the same browser — **no cooldown state**. Granted only to the shared `kodo_investigator` sub-agent and the `kodo_web_search` agent. Security impact `LOW`; available in autonomous mode. |
 | `use_skill` | ✅ implemented (`UseSkillTool`, doc/SKILLS.md) — returns one user-installed skill's full `SKILL.md` body plus its absolute directory path, the load half of a progressive-disclosure pair whose other half is the `{SKILLS}` catalog `AgentRegistry` expands into the prompt of every agent granted this tool. `~/.kodo/skills` is re-scanned per call (no cache), so a skill installed or deleted mid-session takes effect on the next turn. The grant *is* the opt-in — `__validate_skills` rejects the tool without the token and the token without the tool — and it is held today by `kodo_problem_solver` plus every sub-agent that itself writes code or documents (`kodo_coder`, `kodo_architect`, `kodo_developer`, `kodo_e2e_test_coder`, `kodo_e2e_test_designer`, `kodo_functional_designer`, `kodo_narrative_author`, `kodo_requirements_author`, `kodo_test_coder`, `kodo_test_designer`); critics, toolchain agents, and read-only/investigative agents opt out (doc/SKILLS.md §7). Security impact `MINIMAL`; available in autonomous mode; grants nothing beyond the text it returns. |
 | `create_note` / `check_notes` | ✅ implemented (`CreateNoteTool`, `CheckNotesTool`, doc/NOTES.md, doc/TOOLS.md §5b) — store a note for later sessions, and find notes by keyword. Neither requires a project or an `intent`. Both read the main session's id, name and working directory from `EngineServices.session_info()`, and both are switched off in a headless run. |
+| `create_security_note` / `check_security_notes` | ✅ implemented (`CreateSecurityNoteTool`, `CheckSecurityNotesTool`, doc/TOOLS.md §5c, doc/SECURITY.md §3.3) — the notes of the security expert about one project, in `~/.kodo/security_notes/<key>/`. `restricted_to` that agent. A `permission` is stored only when the engine found the quote in the user's own words. |
 | `get_web_search_state` / `update_web_search_state` | ✅ implemented — the `kodo_web_search` agent's persistent key-value pacing memory (`kodo.websearch.WebSearchStateStore`, `~/.kodo/websearch/agent_state.json`, 12h TTL per entry refreshed on write). `update_web_search_state`'s special `<time_mark>` value records `time.time()` under a key instead of a literal string; reading it back returns the elapsed seconds, recomputed fresh every call. Exclusive to the `kodo_web_search` agent by convention. Security impact `NONE`; available in autonomous mode. |
 | `wait` / `remaining_time` | ✅ implemented — the `kodo_web_search` agent's anti-burst pacing lever (a clamped sleep, ≤30s/call, never sleeping past `ToolContext.deadline`) and timeout countdown (seconds left before the run's deadline, set from the tool's `timeout`). Exclusive to the `kodo_web_search` agent by convention. Security impact `NONE`; available in autonomous mode. |
 | `run_subagent`, `rollback`, `finalize_project` | ✅ implemented. `run_subagent` is never offered as-is: each caller gets one `run_subagent_<name>` tool per invocable sub-agent, carrying that sub-agent's own `input_schema`, and the engine folds such a call back to the canonical form before dispatch (doc/TOOLS.md §5A). When the target declares a `critic:`, one call runs the whole author/critic loop. `rollback` now delegates to the same shadow-git mirror Problem Solver uses (§7/§10b). |
@@ -459,6 +466,10 @@ to the run's context).
 | `_<tool_name>.py` (one module per dispatchable tool) | one `Tool` subclass each | e.g. `ReadFileTool`, `DocumentFeedbackTool`, `GetRootPathsTool`; implements `handle` reading `self.context`. Mirrors the `toolspecs` one-file-per-tool convention. |
 | [_dispatch.py](../src/kodo/tools/_dispatch.py) | `ToolDispatcher`, `tools_for_agent`, `DISPATCHABLE_TOOLS_BY_NAME` | The `_TOOL_CLASSES` table pairs each dispatchable `ToolSpec` with its `Tool` subclass; `dispatch` instantiates the class bound to the run's context and calls `handle`; exposes per-run `stop_requested`/`returned_output`. `tools_for_agent(frozenset[str])` resolves an agent's declared names to specs (skipping spec-only placeholders — none today). |
 | [_paths.py](../src/kodo/tools/_paths.py) | `resolve_within`, `resolve_logical`, `LogicalPathResolver`, `root_for` | Logical-workspace path resolution (`LogicalPathResolver`/`resolve_logical`, shared by both workflow modes since the 2026-07-24 multi-project rework — there is no separate project-confined resolver any more), the standalone `resolve_within` used only by `Tool.resolve_path`'s `temporary=True` scratch-directory confinement, and `root_for` (longest-matching-root lookup, "which bound root does this resolved path belong to"). |
+| [_protected.py](../src/kodo/tools/_protected.py) | `protected_paths`, `protected_target`, `is_writing_file_tool` | Kōdo's own control files, which a file tool changes only after a prompt (doc/SECURITY.md §2c). |
+| [_screening.py](../src/kodo/tools/_screening.py) | `ScreeningFlow`, `plan_screening` | The loop of doc/COMMAND_SCREENING.md §3 for one `run_command` call: the review before a run (called by the dispatcher's gate), and confined run → review → rerun (called by `RunCommandTool`). |
+| [_screening_api.py](../src/kodo/tools/_screening_api.py) | `CommandScreeningLike`, `ReviewRequest`, `ReviewOutcome`, `ReviewVerdict`, `ScreeningAnswer`, … | What the flow and the engine say to each other. |
+| [_screening_text.py](../src/kodo/tools/_screening_text.py) | `prompt_payload`, `denial_text`, `blocked_lines`, … | The wording of a screened command's result, denial and prompt. |
 | [_search.py](../src/kodo/tools/_search.py) | `run_util`, `UtilTimeout` | Shared subprocess launcher for `find_files`/`find_text_in_files`/`read_file`'s pattern mode and `toolchain_build`'s script execution: runs the util with stdin closed under a bounded timeout, killing the whole process tree on POSIX. Holds no tool dispatch. |
 
 **Links:** `runtime/_engine/` builds one `ToolDispatcher` per agent run via
@@ -663,7 +674,7 @@ The Markdown files behind `create_note` and `check_notes`, specified in
 |---|---|
 | [_note.py](../src/kodo/notes/_note.py) | `Note` (the header of a note, without its text), `NoteMatch`, `NoteError`, the category list and the limits. |
 | [_frontmatter.py](../src/kodo/notes/_frontmatter.py) | The frontmatter writer (every value a JSON string) and the tolerant reader, which looks at the first 8 KB of a file only. |
-| [_store.py](../src/kodo/notes/_store.py) | `NoteStore(root, within=…, scope=…)`: `ensure_root()`, `entries()`, `search()`, `create()`. `scan_notes(stores, limit)` reads several stores and says how many files it left out. |
+| [_store.py](../src/kodo/notes/_store.py) | `NoteStore(root, within=…, scope=…)`: `ensure_root()`, `entries()`, `read_text()`, `search()`, `create()`. `scan_notes(stores, limit)` reads several stores and says how many files it left out. |
 | [_search.py](../src/kodo/notes/_search.py) | `search_notes()` for exact keywords, and `match_prompt()` for keywords that occur in a user's prompt. |
 | [_render.py](../src/kodo/notes/_render.py) | `render_attached_notes()` (the `<kodo_notes>` block) and `render_note_list()` (the `## Notes` section). |
 
@@ -680,6 +691,39 @@ The Markdown files behind `create_note` and `check_notes`, specified in
   and pass `extra` frontmatter values, which come back in `Note.extra`.
 
 **State:** the store, the tools and the renderers are complete.
+
+---
+
+## 7d. `kodo.confine` — one command in an operating-system sandbox
+
+Runs one shell command so that it can write only where its policy permits,
+reads no credentials, and reaches the network only through a proxy of the
+server; then says what was blocked. Specified in
+[COMMAND_SCREENING.md](COMMAND_SCREENING.md) §5. Not to be confused with the
+headless sandbox posture (`security/_sandbox.py`), which confines nothing.
+
+| Module | Defines |
+|---|---|
+| [_model.py](../src/kodo/confine/_model.py) | The records: `ConfinePolicy`, `Grant`, `ConfinedRequest`, `ConfinedResult` (`needs_review`), `BlockedAction`, `Availability`. |
+| [_lists.py](../src/kodo/confine/_lists.py) | The path lists (sensitive, start-up, cache) and `protected_places(root)`; `is_under`, `resolve_path`, `covers_home`, `cache_folder`. |
+| [_confinement.py](../src/kodo/confine/_confinement.py) | `CommandConfinement` (`start`, `availability`, `reason_for(roots)`, `run(request)`, `close`) — the run loop that all platforms share: proxy, process, timeout, merging the blocked list. `create_confinement(home, forbidden_ports)` picks the confiner. |
+| [_confiner.py](../src/kodo/confine/_confiner.py) | `Confiner`, the protocol of one mechanism: `probe`, `prepare` (policy → command line), `collect` (what was blocked), `close`. |
+| [_macos.py](../src/kodo/confine/_macos.py), [_oslog.py](../src/kodo/confine/_oslog.py) | `MacConfiner`: the `sandbox-exec` profile. `KernelLog`: the blocked actions from the system log. |
+| [_linux.py](../src/kodo/confine/_linux.py), [_inside.py](../src/kodo/confine/_inside.py), [_seccomp.py](../src/kodo/confine/_seccomp.py) | `LinuxConfiner`: the `bwrap` command line. `_inside.py` runs in the sandbox as process 1 and imports nothing from Kōdo. |
+| [_proxy.py](../src/kodo/confine/_proxy.py), [_address.py](../src/kodo/confine/_address.py) | `RunProxy`: one HTTP proxy per run, which refuses and records every host without a grant, and never connects to a port of Kōdo. |
+| [_process.py](../src/kodo/confine/_process.py), [_marker.py](../src/kodo/confine/_marker.py) | Starting a command, limiting its output, and killing everything it started, also what detached itself. `end_stale_runs()` ends the commands of a server that was killed (macOS). |
+| [_output.py](../src/kodo/confine/_output.py), [_noise.py](../src/kodo/confine/_noise.py) | `scan_output`: guesses from the output of a failed command. The noise list: blocked actions that say nothing about a command. |
+| [_grants.py](../src/kodo/confine/_grants.py) | `check_grant`: who may give a grant (the expert, the user, nobody). |
+| [_selfcheck.py](../src/kodo/confine/_selfcheck.py) | `python -m kodo.confine`: tests the sandbox of this machine. |
+
+- **One object per server.** `server/_screening.py` creates the
+  `CommandConfinement` and tests it in the background; every session shares it.
+- **The blocked list is a lower bound.** `ConfinedResult.kernel_source` says
+  whether the operating system's own record was read.
+- **Paths are compared resolved.** A caller passes any spelling; the confiners
+  resolve symlinks.
+
+**State:** complete for macOS and Linux. Windows is on its own branch.
 
 ---
 
@@ -1303,6 +1347,7 @@ both, and the critics, `kodo_planner` and `kodo_investigator` hold
 | `kodo_developer` | filesystem, edit_file, create_file, create_directory, read_file, run_command, find_files, find_text_in_files, get_root_paths, toolchain_build, toolchain_deps | **Coder + Test Coder in one** for Problem Solver (`solo` + `standalone`). From free-form `instructions` works out the target behavior, writes production code and behavioral tests, and keeps the project building. No upstream artifacts, no critic loop. It does **not** set up a missing toolchain (that would require a nested subsession spawn, which the single-level subsession model doesn't support); instead it returns `verification` starting with the token `toolchain_not_set_up` and the Problem Solver sets the toolchain up and re-runs it. |
 | `kodo_toolchain_builder` | run_command, filesystem, edit_file, create_file, create_directory, find_files, find_text_in_files, get_root_paths, ask_user | **Toolchain-setup** agent (`bases: [dependencies]`), the single, **language-agnostic** replacement for the former `toolchain_python`/`toolchain_cpp`/`toolchain_rust`/`toolchain_typescript` family (merged 2026-07-28; `base_toolchain.md` was folded into its body at the same time). Spawnable by `kodo_guide` and `kodo_problem_solver` (both top-level agents — never by a sub-agent, to avoid nested subsessions). Runs six ordered phases: **detect** the state on disk → **choose** the toolchain → **create** it when absent → write the **five scripts** → write the **docs** → **verify and report**. The task's `mode` is a caller *hint*; the agent classifies bootstrap-vs-convert from disk and returns `mode_used`. On bootstrap it takes the ecosystem's industry-standard stack from a compact **Ecosystem Defaults** table (Python, TypeScript, JavaScript, Rust, C/C++, Go, Java/Kotlin, C#/.NET, Ruby, Swift — anything outside it is still in scope via that ecosystem's most widely adopted equivalents); when two standards genuinely compete it makes **one** batched `ask_user` call with its default listed first, and in autonomous mode takes the default and records it. Outputs the five per-platform script pairs (`scripts/{build,format,static_analysis,test,full_build}.{sh,ps1}`) + `DEVELOPMENT.md` + `DEPENDENCIES.md`, executed by `toolchain_build`/`toolchain_deps` (§8). Key contract rule: **`build` is never a no-op** — a four-rung ladder (distributable package → executable/bundle → compile every target → whole-program syntax/import check) closes the "this language needs no build" trap that the per-language prompts each had to close separately. The old family's deliberate divergences survive as *Ecosystem notes*: C++ bakes warnings-as-errors into `CMakeLists.txt` so every build fails on a warning and `static_analysis` has three mandatory parts; Rust deliberately keeps `build` lenient with all strictness in `static_analysis` (`-D warnings`); TS/JS makes `scripts/` the single source of truth on bootstrap and wraps `package.json` `"scripts"` on convert, and never migrates a JavaScript project to TypeScript on its own initiative (JS is now set up **as JS**, no longer reported out of scope); Python requires a type checker in `static_analysis`; and each manager's dependency-kind collapse is stated honestly rather than invented. Suggest-then-confirm invocation. |
 | `kodo_toolchain_depsmgr` | get_root_paths, find_files, read_file, run_command, edit_file, create_file | **Dependency-management** agent (`{SHARED:dependencies}`). The acting force behind the `toolchain_deps` tool — **not** spawnable via `run_subagent` by anyone (no agent lists it; the tool drives it through the ungated `run_dependency_manager` service). Per run it performs one add/remove/update op by reading and executing the project's `DEPENDENCIES.md`; returns `status: completed/failed/dependencies_md_missing`. Toolchain-agnostic: all language specifics come from `DEPENDENCIES.md`. |
+| `kodo_security_expert` | check_security_notes, create_security_note, read_file (+ auto-granted `return_result`) | **Reviews one `run_command` call** that Kōdo would otherwise ask about (doc/SECURITY.md §3.3). Engine-driven: `SecurityExpert` runs it as a silent tool loop inside the call, on the LLM of the top-level agent. Its verdict is checked in code before anything happens. |
 | `kodo_narrative_author` | filesystem, edit_file, create_file, create_directory, read_file, ask_user | Solo, user-facing intake. Writes the Narrative and Tech Stack documents directly. |
 | `kodo_architect`, `kodo_requirements_author`, `kodo_functional_designer`, `kodo_e2e_test_designer`, `kodo_test_designer` | filesystem, edit_file, create_file, create_directory, read_file | Authors (paired with a critic), all carrying `bases: [escalation]` — they escalate a blocker through `return_result`'s `reason`/`summary`/`options`, not through a tool. `kodo_coder` and `kodo_e2e_test_coder` additionally hold `toolchain_build`/`toolchain_deps`. |
 | `kodo_architect_critic`, `kodo_requirements_critic`, `kodo_functional_design_critic`, `kodo_test_design_critic`, `kodo_e2e_test_design_critic`, `kodo_code_critic`, `kodo_e2e_test_code_critic` | read_file (+ the auto-granted `return_result`) | Critics (`role: critic`) — their `return_result` payload *is* the verdict (`{path, accept, concerns, summary}`), which the engine records; the engine alone drives the accept/review flow (§7/§12.1). `kodo_test_design_critic` reviews the per-component Test Plan, holding every test to behavior over implementation; `kodo_e2e_test_code_critic` reviews the end-to-end suite *as code*, enforcing opaque-box, behavior-and-side-effect assertions over implementation details. |
@@ -1376,6 +1421,13 @@ narrow per-collaborator host protocols living next to each collaborator):
 | [_agent_review.py](../src/kodo/runtime/_engine/_agent_review.py) | collaborator | `AgentReviewHandoff` — Agent Review's `report_agent_review` verdict: posts it as callouts (`agent_review` marker), asks "open Agent Builder?" with an engine-fired `prompt.question` once the turn ends (`turn_ended`, called from `_run_top_agent`, `_resume_main_turn` and `stop`), re-asks an unanswered one on resume (`resume`), and on a yes pushes `agent.handoff` with `handoff_prompt` (doc/AGENT_BUILDER.md §5.3). |
 | [_prompt_context.py](../src/kodo/runtime/_engine/_prompt_context.py) | collaborator | `PromptContext` — the text the engine adds to system prompts for one user prompt: the user's standing instructions (doc/NOTES.md §3) and, under `notes.delivery: list_all`, the list of notes (§6.3). `prepare(agent)` reads both once per prompt, off the event loop; `prepare(agent, continues_prompt=True)`, for a nudge or crash report, keeps what the prompt had, so the system prompt never changes mid-turn. `blocks_for(agent)` returns the blocks that agent gets, for `AgentRegistry.get(..., context_blocks=)`: only interactive top-level agents get the standing instructions, and every agent that declares `check_notes`, sub-agents included, gets the list. `emit_warnings()` posts a file's problem as a recoverable `error` once per file and session. Off entirely when `SessionInfo.notes_enabled` is `False` (headless). `prepare` is called from `_run_top_agent` and `_resume_main_turn`, `blocks_for` from those two and `_drive_subsession`. |
 | [_session_notes.py](../src/kodo/runtime/_engine/_session_notes.py) | collaborator | `SessionNotes` — reads the notes for the two settings that need them per prompt (doc/NOTES.md §6). `list_block()` for `PromptContext`; `attach(text)` for `_run_top_agent`, which matches a real user prompt against the notes, leaves out every path in a `notes` field of an earlier `session.jsonl` line, and returns the `<kodo_notes>` block plus the refs for the `user.notes` event. Neither ever raises: a failure is logged and the prompt runs without notes. |
+| [_screening.py](../src/kodo/runtime/_engine/_screening.py) | collaborator | `CommandScreening` (+ `CommandReviewer`, `ConfinementLike`) — the engine's half of command screening, satisfies `tools.CommandScreeningLike`: runs a command in the sandbox, passes reviews on to `SecurityExpert`, sends the `security.screening` stages, and keeps the record a restarted session needs (doc/COMMAND_SCREENING.md §9 to §11). |
+| [_expert.py](../src/kodo/runtime/_engine/_expert.py) | collaborator | `SecurityExpert` (+ `ExpertHost`) — `review(request)` asks the security expert about a command, checks the answer and shows it; `record_answer` keeps the user's answer at a prompt as a security note; `prompt_started`/`note_passed` reset the count of denials (doc/SECURITY.md §3.3). |
+| [_expert_request.py](../src/kodo/runtime/_engine/_expert_request.py) | helpers | `render_review_request` — the expert's one task message, with the user's words and untrusted text in separate blocks. |
+| [_expert_checks.py](../src/kodo/runtime/_engine/_expert_checks.py) | helpers | `GrantRules` — who may give a grant, and which grants would open what was blocked — and `git_config_grants`. |
+| [_expert_quotes.py](../src/kodo/runtime/_engine/_expert_quotes.py) | helpers | `find_permission`/`find_sentence` — whether a quote of the expert is a permission of the user: finds it in its source, takes the whole sentence, and refuses one with a word from `FORBIDDING_WORDS` in it or in the lines above it. |
+| [_review_rules.py](../src/kodo/runtime/_engine/_review_rules.py) | helpers | `rule_from_review` — the "always allow" rule that a stored review offers. It is read from the `security_review` marker in the session's log, never from client data (doc/WS_PROTOCOL.md §7.7). |
+| [_llm_time.py](../src/kodo/runtime/_engine/_llm_time.py) | helpers | `LLMTimeLimit` — cancels a silent round when its LLM time is used up; time in the gateway's queue does not count. |
 | [_services.py](../src/kodo/runtime/_engine/_services.py) | adapter | `_EngineServices` — adapts engine callbacks to the `tools.EngineServices` protocol. |
 | [_shared.py](../src/kodo/runtime/_engine/_shared.py) | helpers | Shared agent-name constants, `_slugify_project_name`, `_unique_child_dir`. |
 
@@ -1593,6 +1645,7 @@ implemented and exercised by the guide/author-critic flow.
 | [_lifecycle.py](../src/kodo/server/_lifecycle.py) | `Lifecycle` — PID file + signal handlers. |
 | [_key_broker.py](../src/kodo/server/_key_broker.py) | `KeyBroker` — **implements `ApiKeyProvider`** (structural) over `ResponseChannel` (production: `SessionChannel`, not `WebSocketDispatcher` — that class is the superseded single-connection path, see the `_ws.py` row below). A live disconnect no longer cancels a pending key request (§883 row); only genuine session teardown does. |
 | [_app.py](../src/kodo/server/_app.py) | `create_app()` — **the wiring**. |
+| [_screening.py](../src/kodo/server/_screening.py) | Command screening, the server's part: `make_confinement` (none for the headless server), `ConfinementLifetime` (tests the sandbox in the background, closes it at shutdown), and the handlers of `command_screening.get`/`.set` and `security.add_rule`. |
 
 **`create_app` builds the object graph** (this is the canonical DI map):
 

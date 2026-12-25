@@ -190,6 +190,8 @@ from kodo.transport import (
     MSG_CHECKPOINT_UNDO,
     MSG_CLOUD_MODELS_REFRESH,
     MSG_COMMAND_CONTROL_SET,
+    MSG_COMMAND_SCREENING_GET,
+    MSG_COMMAND_SCREENING_SET,
     MSG_COMPACT_NOW,
     MSG_CONFIG_RELOAD,
     MSG_DEFAULT_AGENT_GET,
@@ -235,6 +237,7 @@ from kodo.transport import (
     MSG_PROJECT_CREATE,
     MSG_PROMPT_SUBMIT,
     MSG_SAMPLING_SET,
+    MSG_SECURITY_ADD_RULE,
     MSG_SECURITY_RULES_DELETE,
     MSG_SECURITY_RULES_LIST,
     MSG_SERVER_SHUTDOWN,
@@ -268,6 +271,13 @@ from ._connection_registry import (
     Request,
 )
 from ._harbor_job import HarborJobs, push_trial_activity
+from ._screening import (
+    ConfinementLifetime,
+    handle_security_add_rule,
+    make_command_screening_get_handler,
+    make_command_screening_set_handler,
+    make_confinement,
+)
 from ._session import Session
 from ._session_manager import SessionManager
 
@@ -276,6 +286,7 @@ _log = logging.getLogger(__name__)
 _SERVER_VERSION: str = "0.2.0b1"
 _MANAGER_KEY: web.AppKey[SessionManager] = web.AppKey("session_manager")
 _HARBOR_JOBS_KEY: web.AppKey[HarborJobs] = web.AppKey("harbor_jobs")
+_CONFINEMENT_KEY: web.AppKey[ConfinementLifetime | None] = web.AppKey("confinement")
 
 # Agents directory: kodo/agents/ next to kodo/server/
 _AGENTS_DIR = Path(__file__).parent.parent / "agents"
@@ -899,6 +910,12 @@ async def _handle_session_delete_by_id(req: Request) -> None:
 # item 2). Session-scoped rules are handled just below — they live in
 # per-session runtime state rather than this machine-wide store.
 # ------------------------------------------------------------------
+
+
+async def _handle_security_add_rule(req: Request) -> None:
+    session = await _require_session(req)
+    if session is not None:
+        await handle_security_add_rule(req)
 
 
 async def _handle_security_rules_list(req: Request) -> None:
@@ -2182,6 +2199,8 @@ def _make_config_reload_handler(config: Config) -> HandlerFn:
             # a switch to a smaller-context model can compact right away.
             for session in req.manager.live_sessions():
                 await session.engine.handle_config_changed()
+            # `command_screening` may have been edited by hand.
+            await req.manager.refresh_screening()
             # A setting can move a vendor's tier defaults (Meta's
             # meta_contributor_tier), so the ack carries the registry again.
             await req.reply(
@@ -3657,15 +3676,29 @@ async def _recover_harbor_jobs(app: web.Application) -> None:
     await asyncio.to_thread(app[_HARBOR_JOBS_KEY].recover, WorkspaceLayout().sessions_dir)
 
 
+async def _start_confinement(app: web.Application) -> None:
+    confinement = app[_CONFINEMENT_KEY]
+    if confinement is not None:
+        confinement.start()
+
+
 async def _stop_background(app: web.Application) -> None:
-    # A benchmark run is stopped as Stop does — its finished trials are kept —
-    # before the llama-server it runs on goes (D5).
-    await app[_HARBOR_JOBS_KEY].stop_all()
-    server = LlamaServer.get_active_llama_server()
-    if server is not None and server.is_running:
-        await server.stop()
-    await stop_titling()
-    await app[_MANAGER_KEY].shutdown()
+    try:
+        # A benchmark run is stopped as Stop does — its finished trials are kept —
+        # before the llama-server it runs on goes (D5).
+        await app[_HARBOR_JOBS_KEY].stop_all()
+        server = LlamaServer.get_active_llama_server()
+        if server is not None and server.is_running:
+            await server.stop()
+        await stop_titling()
+        await app[_MANAGER_KEY].shutdown()
+    finally:
+        # After the sessions: a session that is stopped records its interrupted
+        # call, while a closed sandbox would hand it a failed result. Always,
+        # because a confined command must not outlive the server.
+        confinement = app[_CONFINEMENT_KEY]
+        if confinement is not None:
+            await confinement.close()
 
 
 def _make_gpu_release(gateway: LLMGateway) -> Callable[[], Awaitable[None]]:
@@ -3754,6 +3787,7 @@ def create_app(config: Config) -> web.Application:
     # every session, and local inference only ever by URL. Both are
     # process-wide for this server, never set in the interactive one.
     RemoteLlamaEndpoint.configure(config.llama_url)
+    confinement = make_confinement(config)
     manager = SessionManager(
         registry=registry,
         gateway=gateway,
@@ -3761,6 +3795,7 @@ def create_app(config: Config) -> web.Application:
         layout=layout,
         sandbox_root=sandbox_root,
         default_settings=Config.default_settings,
+        confinement=confinement,
     )
     conn_registry = ConnectionRegistry(manager)
     conn_registry.set_gpu_release_hook(_make_gpu_release(gateway))
@@ -3775,6 +3810,7 @@ def create_app(config: Config) -> web.Application:
     conn_registry.register_handler(
         MSG_SESSION_DELETE_BY_ID, _make_session_delete_by_id_handler(jobs)
     )
+    conn_registry.register_handler(MSG_SECURITY_ADD_RULE, _handle_security_add_rule)
     conn_registry.register_handler(MSG_SECURITY_RULES_LIST, _handle_security_rules_list)
     conn_registry.register_handler(MSG_SECURITY_RULES_DELETE, _handle_security_rules_delete)
     conn_registry.register_handler(
@@ -3789,6 +3825,12 @@ def create_app(config: Config) -> web.Application:
     conn_registry.register_handler(MSG_STUCK_DETECTION_SET, _handle_stuck_detection_set)
     conn_registry.register_handler(MSG_NOTES_SETTINGS_GET, _make_notes_settings_get_handler(config))
     conn_registry.register_handler(MSG_NOTES_SETTINGS_SET, _handle_notes_settings_set)
+    conn_registry.register_handler(
+        MSG_COMMAND_SCREENING_GET, make_command_screening_get_handler(config, confinement)
+    )
+    conn_registry.register_handler(
+        MSG_COMMAND_SCREENING_SET, make_command_screening_set_handler(config, confinement)
+    )
     conn_registry.register_handler(
         MSG_HOUSEKEEPER_LLM_GET, _make_housekeeper_llm_get_handler(config)
     )
@@ -3880,7 +3922,14 @@ def create_app(config: Config) -> web.Application:
     app[CONNECTION_REGISTRY_KEY] = conn_registry
     app[_MANAGER_KEY] = manager
     app[_HARBOR_JOBS_KEY] = jobs
+    app[_CONFINEMENT_KEY] = (
+        ConfinementLifetime(confinement, manager.refresh_screening)
+        if confinement is not None
+        else None
+    )
     app.router.add_get("/ws", _ws_endpoint)
+    # Before the other start-up steps, some of which wait for a download.
+    app.on_startup.append(_start_confinement)
     if sandbox_root is None:
         app.on_startup.append(_recover_harbor_jobs)
     app.on_startup.append(

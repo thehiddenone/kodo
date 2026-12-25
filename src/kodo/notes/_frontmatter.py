@@ -12,7 +12,13 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 
-__all__ = ["HEADER_MAX_BYTES", "is_valid_key", "parse_frontmatter", "render_frontmatter"]
+__all__ = [
+    "HEADER_MAX_BYTES",
+    "body_after_frontmatter",
+    "is_valid_key",
+    "parse_frontmatter",
+    "render_frontmatter",
+]
 
 #: How much of a file is read when looking for the closing ``---``.
 HEADER_MAX_BYTES = 8 * 1024
@@ -103,6 +109,26 @@ def parse_frontmatter(data: bytes) -> dict[str, str | list[str]] | None:
             value = items or ""
         fields.setdefault(key, value)
     return fields
+
+
+def body_after_frontmatter(data: bytes) -> str:
+    """The text of a note file after its frontmatter.
+
+    Args:
+        data: The file, from its first byte.
+
+    Returns:
+        str: The text without blank lines around it; empty when *data* has no
+        complete frontmatter.
+    """
+    lines = data.removeprefix(_BOM).split(b"\n")
+    if lines[0].rstrip() != _FENCE:
+        return ""
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.rstrip() == _FENCE), None)
+    if end is None:
+        return ""
+    body = b"\n".join(lines[end + 1 :]).decode("utf-8", "replace").replace("\r\n", "\n")
+    return body.strip("\n").rstrip()
 
 
 def _scalar(text: str) -> str:

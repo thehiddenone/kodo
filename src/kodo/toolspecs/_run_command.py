@@ -35,6 +35,13 @@ RUN_COMMAND: ToolSpec = ToolSpec(
         "covers the expected runtime — e.g. ~10s for a quick CLI check, ~120s "
         "for a build, more for a long test suite — but small enough that a hung "
         "command fails fast instead of stalling the agent.\n\n"
+        "Kōdo can run a command it would otherwise ask the user about in a "
+        "sandbox, and the result then lists what the sandbox blocked. When a "
+        "call comes back with 'The security review DENIED this run_command "
+        "call', read the reason and send a command that follows the safer way; "
+        "never send the same command again. Such a command can run more than "
+        "once in one call, so put a step that must not repeat (it appends, "
+        "sends or publishes something) in a call of its own.\n\n"
         "When to use: running a command the toolchain tools "
         "(`toolchain_build` / `toolchain_deps`) don't cover — e.g. a one-off CLI "
         "invocation needed to scaffold or inspect the project."
@@ -95,6 +102,54 @@ RUN_COMMAND: ToolSpec = ToolSpec(
                     "(present alongside checkpoint_sha)."
                 ),
             },
+            "confined": {
+                "type": "boolean",
+                "description": (
+                    "True when the command ran in the sandbox, false when it was allowed to "
+                    "run without it. Absent, like every field below, for a command that was "
+                    "not screened."
+                ),
+            },
+            "blocked": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "What the sandbox blocked in the last run. The list may be incomplete."
+                ),
+            },
+            "granted": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "What the last run was allowed on top of the sandbox's limits.",
+            },
+            "runs": {
+                "type": "integer",
+                "description": (
+                    "How often the command ran in this call. Every run started from the beginning."
+                ),
+            },
+            "earlier_runs": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "exit_code": {"type": ["integer", "null"]},
+                        "output_tail": {"type": "string"},
+                    },
+                    "required": ["exit_code", "output_tail"],
+                },
+                "description": (
+                    "The exit code and the last lines of output of each run before the last one."
+                ),
+            },
+            "hidden_paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "For a failed command: files with credentials that exist and that the "
+                    "sandbox hid from it. The command may have failed because of one of them."
+                ),
+            },
         },
         "required": ["exit_code", "stdout", "stderr"],
     },
@@ -105,7 +160,17 @@ RUN_COMMAND: ToolSpec = ToolSpec(
         "timeout": "always",
         "working_dir": "visible",
     },
-    output_visibility={"exit_code": "always", "stdout": "visible", "stderr": "visible"},
+    output_visibility={
+        "exit_code": "always",
+        "stdout": "visible",
+        "stderr": "visible",
+        "confined": "visible",
+        "blocked": "visible",
+        "granted": "visible",
+        "runs": "visible",
+        "earlier_runs": "visible",
+        "hidden_paths": "visible",
+    },
     requires_project=False,
     modifies_files=True,
 )

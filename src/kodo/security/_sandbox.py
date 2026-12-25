@@ -59,6 +59,9 @@ _ALLOWED_TOOLS = frozenset(
         # nothing and the second writes nothing. Neither is a sandbox denial.
         "check_notes",
         "create_note",
+        # Only the security expert holds these, and it reviews nothing here.
+        "check_security_notes",
+        "create_security_note",
         "finalize_project",
         "find_files",
         "find_text_in_files",
@@ -381,6 +384,7 @@ class SandboxSecurityLayer(SecurityLayer):
         roots: tuple[str, ...],
         session_rules: frozenset[tuple[str, str]] = frozenset(),
         session_path_rules: frozenset[tuple[str, str]] = frozenset(),
+        screening: bool = False,
     ) -> SecurityDecision:
         """Judge one tool call — ``allow`` or ``deny``, never ``ask``.
 
@@ -393,6 +397,7 @@ class SandboxSecurityLayer(SecurityLayer):
             roots: Absolute workspace root paths (to resolve logical paths).
             session_rules: Ignored — there are no user grants to honor.
             session_path_rules: Ignored — there are no user grants to honor.
+            screening: Ignored — this layer never asks, so nothing is screened.
 
         Returns:
             SecurityDecision: ``allow`` or ``deny``, with a reason.

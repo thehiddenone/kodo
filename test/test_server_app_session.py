@@ -100,6 +100,7 @@ _SESSION_SCOPED = (
     "agent.set",
     "edit_control.set",
     "command_control.set",
+    "security.add_rule",
     "thinking_level.set",
     "sampling.set",
     "llm_selection.capture",

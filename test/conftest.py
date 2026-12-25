@@ -30,13 +30,14 @@ parsing case), and one of each kind the drivable filter drops
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from importlib import resources
 from pathlib import Path
 
 import aiohttp
 import pytest
 
+from kodo.confine import CommandConfinement
 from kodo.llms import OpenRouterModelInfo, get_openrouter_catalog, refresh_openrouter_catalog
 from kodo.llms.bedrock import BedrockModelPrices
 from kodo.llms.cloud_catalog import CATALOG_VENDORS, CloudModelInfo, catalog_source
@@ -141,6 +142,24 @@ def _no_live_bedrock_price_fetch() -> Iterator[None]:
     """Keep a Bedrock refresh from downloading AWS's Price List files."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("kodo.llms._bedrock_catalog.fetch_region_prices", _no_price_list_download)
+        yield
+
+
+def _no_sandbox(home: Path, forbidden_ports: Callable[[], frozenset[int]]) -> CommandConfinement:
+    return CommandConfinement(
+        None, home=home, forbidden_ports=forbidden_ports, missing="Tests run without a sandbox."
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_sandbox_test() -> Iterator[None]:
+    """Keep a booted server from testing this machine's sandbox.
+
+    The test runs real commands and, on macOS, reads the system log. A test
+    that needs a sandbox patches ``create_confinement`` on top of this.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("kodo.server._screening.create_confinement", _no_sandbox)
         yield
 
 

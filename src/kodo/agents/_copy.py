@@ -17,7 +17,9 @@ in no ``subagents:`` or ``critic:``, so the closure excludes them as a
 consequence of how it is defined — which is right, because the engine calls
 them by their built-in name and a renamed copy would never run. For the same
 reason one of them cannot be the source of a copy, and neither can a top-level
-agent with ``interactive: false``, which a user agent may not declare.
+agent with ``interactive: false``, which a user agent may not declare, nor an
+agent whose closure holds a tool with ``ToolSpec.restricted_to``: the tool names
+the built-in, so the renamed copy would not load.
 
 Renaming
 ========
@@ -62,6 +64,8 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+from kodo.toolspecs import ALL_TOOLS
 
 from ._builtin import ENGINE_DRIVEN_AGENTS, PACKAGED_AGENTS_DIR
 from ._install import KIND_AGENT, KIND_SUBAGENT, UNVERSIONED, Candidate, SourceScan
@@ -211,8 +215,8 @@ def copy_sources(builtin_dir: Path = PACKAGED_AGENTS_DIR) -> tuple[CopySource, .
     """Every built-in agent that can be copied, top-level agents first.
 
     Leaves out exactly what :func:`plan_copy` refuses as a source: the
-    engine-driven sub-agents and any top-level agent with
-    ``interactive: false``.
+    engine-driven sub-agents, any top-level agent with ``interactive: false``,
+    and any agent whose closure holds a restricted tool.
 
     Args:
         builtin_dir: The packaged agents directory. Injectable for tests.
@@ -409,6 +413,13 @@ class _Builtins:
                 f'{agent.name!r} runs only through agent.run ("interactive": false), '
                 f"which a user agent may not declare"
             )
+        for member in self.closure(agent):
+            reserved = sorted(member.tools & {t.name for t in ALL_TOOLS if t.restricted_to})
+            if reserved:
+                return (
+                    f"{member.name!r} holds {', '.join(reserved)}, which Kōdo reserves for its "
+                    f"own agents, so a renamed copy would not load"
+                )
         return ""
 
     def closure(self, source: SubAgent) -> list[SubAgent]:

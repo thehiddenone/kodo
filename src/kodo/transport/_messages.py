@@ -311,10 +311,13 @@ MSG_WORKSPACE_FOLDERS = "workspace.folders"
 # set, ``parent`` is relative, or there is no folder to create the project in.
 MSG_PROJECT_CREATE = "project.create"
 
-# Client → Server. ⟪planned⟫ — persistent user-defined allow/deny rules layered
-# ahead of the per-call security judgement (doc/SECURITY.md §9, FR-SEC-07).
-# Defined here but no handler is registered for it on the server and nothing on
-# the client sends it yet; it is inert today.
+# Client → Server. Add the "always allow" rule that a decision of the security
+# expert offers in the feed (doc/COMMAND_SCREENING.md §9, doc/WS_PROTOCOL.md
+# §7.7). Payload: ``{session_id, tool_call_id, part, scope: "session"|"global"}``
+# with ``part`` an index into the ``parts`` of the ``security_review`` entry. The
+# server takes the rule from its own stored entry, never from the message.
+# Replies ``security.add_rule.ack`` ``{ok, error?}``; ``security.rule_added``
+# goes out as well when the rule was added.
 MSG_SECURITY_ADD_RULE = "security.add_rule"
 
 # Client → Server. Control connection only. List every globally-granted
@@ -395,6 +398,19 @@ MSG_NOTES_SETTINGS_GET = "notes_settings.get"
 # reads the setting at each prompt, so no ``config.reload`` follow-up is
 # needed. Replies ``notes_settings.set.ack`` echoing the stored value.
 MSG_NOTES_SETTINGS_SET = "notes_settings.set"
+
+# Client → Server. Control connection only. Read whether command screening is
+# switched on (``command_screening``, doc/SETTINGS.md §2.10) and whether this
+# machine can do it. No payload. Replies ``command_screening.get.ack``
+# ``{enabled, available, reason}``; ``available`` and ``reason`` describe the
+# machine alone, never the setting.
+MSG_COMMAND_SCREENING_GET = "command_screening.get"
+
+# Client → Server. Control connection only. Write ``command_screening``.
+# Payload: ``{enabled: bool}``. Takes effect at the next command, and every live
+# session sends a new ``state``. Replies ``command_screening.set.ack`` with the
+# same three fields.
+MSG_COMMAND_SCREENING_SET = "command_screening.set"
 
 # Client → Server. Control connection only. Read the housekeeper-LLM catalog
 # and the currently selected option (doc/SETTINGS.md §2.7,
@@ -1030,10 +1046,11 @@ SREQ_PROMPT_APPROVAL = "prompt.approval"
 
 # Server → Client request. Fired when the security layer's verdict on a gated
 # tool call is "ask" (doc/SECURITY.md) — the dispatcher blocks the call until
-# the user allows or denies. No ``pending_prompt`` is persisted: a crash
-# mid-prompt resolves through the dangling-tool-use resume path (the
-# un-executed call gets an interrupted stand-in, and the agent may simply
-# retry, re-triggering the same judgement). Client shows a transient permission
+# the user allows or denies. ``pending_security_alert`` names the call while the
+# prompt waits, so a restart judges it again and asks again. A prompt about a
+# screened command (doc/COMMAND_SCREENING.md §3) carries ``screening`` and can
+# come after the command already ran in the sandbox; a restart then does not
+# run it again. Client shows a transient permission
 # panel — not a session entry, the gated tool call's own card records the
 # outcome. On allow the call dispatches normally; on deny the tool is *not*
 # executed and the agent receives a "user DENIED permission" error result.
@@ -1139,6 +1156,12 @@ EVT_AGENT_TOOL_CALL_PREP = "agent.tool_call_prep"
 # defer the "waiting for tool output" timeout animation past any judging
 # round / permission wait (see doc/SECURITY.md §6).
 EVT_AGENT_TOOL_CALL_IN_PROGRESS = "agent.tool_call_in_progress"
+
+# Server → Client event. Where a screened ``run_command`` call is
+# (doc/COMMAND_SCREENING.md §9): ``{tool_call_id, stage}`` with the stages
+# ``review``, ``confined_run``, ``rerun`` and ``done``. ``done`` always comes last,
+# also when the call was denied or failed. Mirrored in ``state.screening_active``.
+EVT_SECURITY_SCREENING = "security.screening"
 
 # Post-dispatch follow-up to EVT_AGENT_TOOL_CALL_PREP: carries the customer-visible
 # input/output projection, the persisted Markdown doc path, and the
@@ -1294,6 +1317,15 @@ EVT_ERROR = "error"
 # ``prompt.permission``, §6.7). Also persisted as a ``security_rule_added``
 # marker so it replays on reload (see ``EngineEmitters.emit_security_rule_added``).
 EVT_SECURITY_RULE_ADDED = "security.rule_added"
+
+# Server → Client event. One decision of the security expert about a
+# ``run_command`` call (doc/COMMAND_SCREENING.md §9), sent for every verdict:
+# ``{tool_call_id, command, stage, verdict, explanation, blocked, grants,
+# permission, note, parts, ts}``. ``parts`` holds the "always allow" choices and
+# is non-empty only for ``allow``. Also persisted as a ``security_review``
+# marker, which replays on reload with the same fields and from which the server
+# takes the rule of a later ``security.add_rule``.
+EVT_SECURITY_REVIEW = "security.review"
 
 # Server → Client event. Fired right after any watchdog detector
 # (doc/STUCK_DETECTION.md) injects a course-correction — an ordinary stall

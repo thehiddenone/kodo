@@ -42,6 +42,7 @@ from pathlib import Path
 from kodo.agents import AgentLoadError, AgentRegistry, AgentWorkshop, SubAgent
 from kodo.binutils import find_util
 from kodo.common import ApiKeyProvider, Envelope, MessageSink
+from kodo.confine import Availability, CommandConfinement
 from kodo.findings import (
     STATE_FIXED,
     USER_FEEDBACK_REPORTER,
@@ -62,6 +63,8 @@ from kodo.project import (
     kodo_user_dir,
 )
 from kodo.security import (
+    MODE_DEFENSIVE,
+    MODE_PERMISSIVE,
     SandboxSecurityLayer,
     SecurityLayer,
     add_global_path_rule,
@@ -69,7 +72,14 @@ from kodo.security import (
 )
 from kodo.state import TransientStore
 from kodo.titling import generate_project_name
-from kodo.tools import LogicalPathResolver, PathResolver, RootPath, SessionInfo, root_for
+from kodo.tools import (
+    CommandScreeningLike,
+    LogicalPathResolver,
+    PathResolver,
+    RootPath,
+    SessionInfo,
+    root_for,
+)
 from kodo.transport import (
     EVT_AUTONOMOUS_CHANGED,
     EVT_SESSION_NAME,
@@ -79,17 +89,21 @@ from kodo.workproducts import WorkProduct
 from .._attachments import parse_attachment_marker
 from .._checkpoints import CheckpointState
 from .._gates import GateOrchestrator
+from .._screening_setting import command_screening_enabled
 from .._session import SessionState
 from ._agent_review import AgentReviewHandoff
 from ._binding import BindingMixin
 from ._checkpointing import CheckpointCoordinator
 from ._compaction import ContextCompactor, estimate_tokens
 from ._events import EngineEmitters
+from ._expert import SecurityExpert
 from ._greeting import SessionGreeter
 from ._history import HistoryProjector
 from ._llm import LLMPlumbingMixin
 from ._prompt_context import PromptContext
 from ._resume import ResumeMixin
+from ._review_rules import ReviewRuleError, rule_from_review
+from ._screening import CommandScreening
 from ._services import _EngineServices
 from ._session_notes import SessionNotes
 from ._shared import _sanitize_short_name, _slugify_project_name, _unique_child_dir
@@ -184,6 +198,7 @@ class WorkflowEngine(
     _agent_review: AgentReviewHandoff
     _prompt_context: PromptContext
     _session_notes: SessionNotes
+    _security_expert: SecurityExpert
     _checkpoints: CheckpointCoordinator
     _history: HistoryProjector
     _queue: asyncio.Queue[dict[str, object]]
@@ -206,6 +221,7 @@ class WorkflowEngine(
     _turn_halt_notice: str | None
     _unopened_folders: dict[str, Path]
     _notes_enabled: bool
+    _confinement: CommandConfinement | None
 
     def __init__(
         self,
@@ -220,6 +236,7 @@ class WorkflowEngine(
         session_workspace: SessionWorkspace | None = None,
         sandbox_root: Path | None = None,
         default_settings: Callable[[], dict[str, object]] | None = None,
+        confinement: CommandConfinement | None = None,
     ) -> None:
         """Initialise the runtime engine.
 
@@ -251,6 +268,10 @@ class WorkflowEngine(
                 shipped defaults — what the change element measures a cloud
                 card's tier models against (doc/SESSION_LLM_BINDING.md §4).
                 ``None`` means no defaults (every tier model counts as set).
+            confinement (CommandConfinement | None): The server's sandbox for
+                commands (doc/COMMAND_SCREENING.md §5), shared by all
+                sessions. Ignored with *sandbox_root*: a headless run has its
+                own posture. ``None`` means no command is screened.
         """
         self._sink = sink
         self._gate = gate
@@ -336,6 +357,7 @@ class WorkflowEngine(
         # A headless run must not read the notes of the user, or of the folder it
         # works in, and must not leave notes behind (doc/NOTES.md §9).
         self._notes_enabled = sandbox_root is None
+        self._confinement = confinement if sandbox_root is None else None
         # Collaborators. The emitters' context gauge and the compactor's cost
         # folding cross-reference each other, so both sides are late-bound:
         # the emitters get a lambda that reads the compactor built right after.
@@ -373,6 +395,13 @@ class WorkflowEngine(
             session_info=self._session_info,
             notes=self._session_notes,
         )
+        self._security_expert = SecurityExpert(
+            self,
+            registry=registry,
+            emitters=self._emitters,
+            transient=transient,
+            global_kodo_md=workspace_layout.kodo_md,
+        )
         self._checkpoints = CheckpointCoordinator(self, sink=sink)
         self._history = HistoryProjector(transient, self._checkpoints)
         self._services = _EngineServices(
@@ -391,6 +420,7 @@ class WorkflowEngine(
             has_workspace=self._has_workspace,
             root_paths=self._root_paths,
             session_info=self._session_info,
+            command_screening=self._command_screening,
             local_catalog=self._local_catalog_service,
             agent_workshop=self._agent_workshop_service,
             report_agent_review=self._agent_review.report,
@@ -678,6 +708,75 @@ class WorkflowEngine(
             return roots[0].name, roots[0].path
         return "", ""
 
+    async def _command_screening(self) -> CommandScreeningLike | None:
+        """The engine's half of command screening, or ``None`` when it is not in effect.
+
+        Built per call and stateless: what has to outlive a call is in the
+        transient store and in the security expert.
+
+        The sandbox is tested in the background while the server starts, and a
+        resumed turn can reach its first command before the test ends. That
+        command waits here: judged as "no sandbox" it would run without any
+        check in Autonomous mode.
+
+        Raises:
+            RuntimeError: The server is stopping and the test has no answer.
+        """
+        if self._confinement is None or not command_screening_enabled(self._get_settings()):
+            return None
+        posture = self._session.command_control
+        if not self._session.effective_autonomous and posture in (MODE_PERMISSIVE, MODE_DEFENSIVE):
+            return None
+        await self._confinement.start()
+        if not self._confinement.tested:
+            raise RuntimeError("The command was not run: the Kōdo server is stopping.")
+        if not self._screening_availability().available:
+            return None
+        return CommandScreening(
+            confinement=self._confinement,
+            reviewer=self._security_expert,
+            emitters=self._emitters,
+            transient=self._transient,
+            on_passed=self._security_expert.note_passed,
+        )
+
+    def _screening_availability(self) -> Availability:
+        """Whether commands of this session are screened right now, and if not, why.
+
+        The one place that decides it, for the next command and for the
+        ``state`` event alike. Reads the setting and the workspace roots at
+        the moment of the call.
+
+        Returns:
+            Availability: ``reason`` is ``""`` when screening is in effect,
+            else whole sentences for the user.
+        """
+        if self._confinement is None:
+            return Availability(False, reason="This Kōdo server runs no commands in a sandbox.")
+        if not command_screening_enabled(self._get_settings()):
+            return Availability(False, reason="Command screening is switched off in Kōdo Settings.")
+        reason = self._confinement.reason_for(root.path for root in self._root_paths())
+        if reason:
+            return Availability(False, reason=reason)
+        return self._confinement.availability
+
+    async def refresh_screening(self) -> None:
+        """Tell the client when it changed whether commands are screened.
+
+        Called when the server has tested the sandbox, after a change of the
+        ``command_screening`` setting, and on ``config.reload``. Only the
+        ``state`` event depends on it: each command reads the answer anew.
+        """
+        before = self._session.screening
+        self._refresh_screening_state()
+        if self._session.screening != before:
+            await self._emitters.emit_state()
+
+    def _refresh_screening_state(self) -> None:
+        """Recompute ``state.screening`` (not emitted here)."""
+        now = self._screening_availability()
+        self._session.screening = {"available": now.available, "reason": now.reason}
+
     def _session_info(self) -> SessionInfo:
         """What the tools can learn about this session, read at the moment of the call."""
         return SessionInfo(
@@ -693,6 +792,7 @@ class WorkflowEngine(
         name, path = self._working_dir()
         self._session.working_dir = path
         self._session.working_dir_name = name
+        self._refresh_screening_state()
 
     async def _resume_pending_prompt(self, pending: dict[str, object]) -> None:
         """Re-surface a ``prompt.approval`` lost to a server restart.
@@ -1026,6 +1126,29 @@ class WorkflowEngine(
         else:
             return
         await self._emitters.emit_security_rule_added(scope, executable, path)
+
+    async def add_rule_from_review(self, tool_call_id: str, part: object, scope: object) -> None:
+        """Add the "always allow" rule that a stored security review offers.
+
+        The arguments come from the client and only point at the review; the
+        rule itself is the one the server stored with it (doc/WS_PROTOCOL.md
+        §7.7).
+
+        Args:
+            tool_call_id (str): The reviewed ``run_command`` call.
+            part (object): Index into the parts of the review.
+            scope (object): ``"session"`` or ``"global"``.
+
+        Raises:
+            ReviewRuleError: Nothing was added; the message says why.
+        """
+        if not isinstance(scope, str) or scope not in ("session", "global"):
+            raise ReviewRuleError("A rule is added for this session or for all sessions.")
+        rule = rule_from_review(self._transient, tool_call_id, part)
+        if rule.kind == "path":
+            await self.add_security_path_rule(scope, rule.executable, rule.subcommand)
+        else:
+            await self.add_security_rule(scope, rule.executable, rule.subcommand)
 
     def _freeze_effective_modes(self) -> None:
         """Snapshot the two frozen toggles into their ``effective_*`` twins.

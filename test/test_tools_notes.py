@@ -33,6 +33,9 @@ class _Services:
     def has_workspace(self) -> bool:
         return bool(self.info.working_dir)
 
+    async def command_screening(self) -> None:
+        return None
+
     def session_info(self) -> SessionInfo:
         return self.info
 

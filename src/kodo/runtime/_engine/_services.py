@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-from kodo.tools import AgentReview, AgentWorkshopLike, LocalCatalogLike, RootPath, SessionInfo
+from kodo.tools import (
+    AgentReview,
+    AgentWorkshopLike,
+    CommandScreeningLike,
+    LocalCatalogLike,
+    RootPath,
+    SessionInfo,
+)
 
 
 class _EngineServices:
@@ -38,6 +45,7 @@ class _EngineServices:
         has_workspace: Callable[[], bool],
         root_paths: Callable[[], tuple[RootPath, ...]],
         session_info: Callable[[], SessionInfo],
+        command_screening: Callable[[], Awaitable[CommandScreeningLike | None]],
         local_catalog: Callable[[], LocalCatalogLike],
         agent_workshop: Callable[[], AgentWorkshopLike],
         report_agent_review: Callable[[AgentReview], Awaitable[str | None]],
@@ -57,6 +65,7 @@ class _EngineServices:
         self.__has_workspace = has_workspace
         self.__root_paths = root_paths
         self.__session_info = session_info
+        self.__command_screening = command_screening
         self.__local_catalog = local_catalog
         self.__agent_workshop = agent_workshop
         self.__report_agent_review = report_agent_review
@@ -138,6 +147,10 @@ class _EngineServices:
     def root_paths(self) -> tuple[RootPath, ...]:
         """Delegate to the engine's ``_root_paths``, read live."""
         return self.__root_paths()
+
+    async def command_screening(self) -> CommandScreeningLike | None:
+        """Delegate to the engine's ``_command_screening``, read live."""
+        return await self.__command_screening()
 
     def session_info(self) -> SessionInfo:
         """Delegate to the engine's ``_session_info``, read live."""

@@ -385,6 +385,27 @@ async def test_fire_permission_deny_defaults_and_normalizes_action() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("screening", "expected"),
+    [(None, "deny"), ({"stage": "after_run", "grants": []}, "allow_unconfined")],
+)
+async def test_fire_permission_accepts_allow_unconfined_only_with_screening(
+    screening: dict[str, object] | None, expected: str
+) -> None:
+    state = _make_app_state()
+    gate = GateOrchestrator(state, _make_transient())
+    task = asyncio.create_task(gate.fire_permission(**_fire_permission_kwargs(screening=screening)))
+    await asyncio.sleep(0)
+    req_id = next(iter(state._captured))
+    state._captured[req_id].set_result({"action": "allow_unconfined"})
+
+    assert (await task).action == expected
+    payload = _get_sent_envelopes(state)[0].payload
+    assert payload.get("screening") == screening
+    assert ("screening" in payload) is (screening is not None)
+
+
+@pytest.mark.asyncio
 async def test_fire_permission_invalid_remember_normalizes_to_none() -> None:
     state = _make_app_state()
     gate = GateOrchestrator(state, _make_transient())

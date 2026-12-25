@@ -62,11 +62,11 @@ one requires touching the engine at all.
 *agent* decides to delegate to it, it is a sub-agent. When in doubt build a
 sub-agent — it is pure data, it fails fast at startup if it is wrong, and it
 costs no engine surface. There are three entry agents and there has not been a
-new one in a long time; there are 23 sub-agents.
+new one in a long time; there are 25 sub-agents.
 
 A third category exists but is not a third kind: **engine-driven sub-agents**
-(`kodo_compactor`, `kodo_web_search`, `kodo_toolchain_depsmgr`). They are ordinary sub-agents
-with ordinary specs, but the engine spawns them from a dedicated service instead
+(`kodo_compactor`, `kodo_web_search`, `kodo_toolchain_depsmgr`,
+`kodo_security_expert`). They are ordinary sub-agents with ordinary specs, but the engine spawns them from a dedicated service instead
 of a caller's tool — see [recipe 5.6](#56-an-engine-driven-sub-agent-no-caller).
 
 ---
@@ -610,22 +610,29 @@ matters.
 
 ### 5.6 An engine-driven sub-agent (no caller)
 
-`kodo_compactor`, `kodo_web_search` and `kodo_toolchain_depsmgr` have ordinary specs but no
-caller: the engine spawns them from a dedicated service. Three consequences:
+`kodo_compactor`, `kodo_web_search`, `kodo_toolchain_depsmgr` and
+`kodo_security_expert` have ordinary specs but no caller: the engine spawns them
+from a dedicated service. Three consequences:
 
 - They are in **no** agent's `subagents:` list, so they get no
   `run_subagent_<name>` tool.
-- `kodo_compactor` and `kodo_web_search` are additionally listed in `_DIRECT_ONLY_AGENTS`
+- `kodo_compactor`, `kodo_web_search` and `kodo_security_expert` are additionally listed in `_DIRECT_ONLY_AGENTS`
   (`runtime/_engine/_shared.py`), which makes `_spawn_subagent` short-circuit
   them — they can never be reached through `run_subagent` even by accident.
   `kodo_toolchain_depsmgr` deliberately is *not*: its ungated tool service is the only
   path to it anyway.
 - They may omit `## Purpose` (nobody reads a description for them) and, if the
   engine seeds them some way other than `_render_task_input`,
-  `{SHARED:task_input}` too — `kodo_compactor` is the one agent that describes its own
-  input instead.
+  `{SHARED:task_input}` too — `kodo_compactor` and `kodo_security_expert`
+  describe their own input instead.
 
-Adding one is an engine change (a service that spawns it), not just a spec.
+Adding one is an engine change (a service that spawns it), not just a spec. An
+agent that runs inside a tool call of another agent uses
+`_run_silent_tool_loop_turn`, because subsessions do not nest. Pass it the two
+texts the agent is told (`SilentLoopTexts`) and, if a slow request has to be
+cancelled, `llm_seconds`. An agent that reads text it must not trust gets a
+dispatcher with `allowed_tools`, as `kodo_security_expert` does
+([_expert.py](../src/kodo/runtime/_engine/_expert.py)).
 
 ### 5.7 A per-component pipeline stage
 

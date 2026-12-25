@@ -22,7 +22,8 @@ class ListToolsTool(Tool):
 
     async def handle(self, tool_input: dict[str, object]) -> str:
         # `return_result` is granted to every sub-agent by the registry, never
-        # declared, so offering it would only invite a redundant grant.
+        # declared, so offering it would only invite a redundant grant. A
+        # restricted tool cannot be granted to an agent somebody writes.
         rows = [
             {
                 "name": spec.name,
@@ -33,6 +34,6 @@ class ListToolsTool(Tool):
                 "modifies_files": spec.modifies_files,
             }
             for spec in sorted(ALL_TOOLS, key=lambda s: s.name)
-            if spec.name != RETURN_RESULT.name
+            if spec.name != RETURN_RESULT.name and not spec.restricted_to
         ]
         return json.dumps({"tools": rows}, ensure_ascii=False)

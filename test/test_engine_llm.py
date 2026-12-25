@@ -38,6 +38,7 @@ from kodo.llms import (
 from kodo.llms.cloud_catalog import CloudCatalogStore
 from kodo.runtime import WorkflowEngine
 from kodo.runtime._engine import _llm
+from kodo.runtime._engine._shared import SilentLoopTexts
 from kodo.runtime._session import SessionState
 
 _AGENTS_DIR = Path(__file__).resolve().parents[1] / "src" / "kodo" / "agents"
@@ -1167,3 +1168,25 @@ async def test_silent_tool_loop_turn_carries_thinking_signature_into_assistant_b
     )
 
     assert result == {"ok": True}
+
+
+async def test_silent_tool_loop_turn_tells_the_agent_the_callers_words() -> None:
+    engine = _make_engine(gateway=_FakeGateway([[TokenDelta(text="hm")]]))
+    agent = SimpleNamespace(name="stub", system_prompt="sys", tools=frozenset())
+
+    await engine._run_silent_tool_loop_turn(
+        _ROUTING,
+        SimpleNamespace(),
+        "model-x",
+        agent,
+        [],
+        _FakeToolDispatcher(),
+        max_rounds=1,
+        texts=SilentLoopTexts(keep_going="Go on reviewing.", last_round="Decide now."),
+    )
+
+    conversation = engine._gateway.calls[-1]["messages"]
+    assert [m.content for m in conversation if m.role == "user"] == [
+        "Go on reviewing.",
+        "Decide now.",
+    ]

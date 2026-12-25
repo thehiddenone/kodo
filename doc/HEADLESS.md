@@ -245,7 +245,7 @@ to `--result` when given. Its fields:
 Two optional `kodo-server` flags, both off by default. `--llama-url` requires
 `--headless-sandbox`.
 
-- **`--headless-sandbox DIR`** has four effects:
+- **`--headless-sandbox DIR`** has five effects:
   - `SessionManager(sandbox_root=…)` makes every engine build a
     `SandboxSecurityLayer(DIR)` instead of the interactive `SecurityLayer`. The
     server passes only the path; `runtime` stays the only importer of
@@ -265,6 +265,11 @@ Two optional `kodo-server` flags, both off by default. `--llama-url` requires
     those in the folder it works in, adds nothing to a prompt, and treats
     `notes.delivery` as `on_demand`, whatever the copied settings say. A
     benchmark trial would otherwise depend on the machine it runs on.
+  - Commands are never screened ([COMMAND_SCREENING.md](COMMAND_SCREENING.md)
+    §8). The `SandboxSecurityLayer` answers only allow or deny, so there is no
+    command that Kōdo would ask about. The server creates no operating-system
+    sandbox and runs no test of it, `state.screening.available` is `false`, and
+    the `command_screening` setting has no effect.
 - **`--llama-url URL`** sets `RemoteLlamaEndpoint` for the whole process.
   `LlamaPlugin.__ensure_running` then never launches or touches a managed
   llama-server: it points its client at the URL. On first use per
@@ -330,7 +335,8 @@ Command Control and Autonomous mode are ignored.
   verdict to the engine. `check_notes` and `create_note` are allowed too, but
   notes are switched off in a headless run (NOTES.md §9): the first finds
   nothing and the second returns "Notes are switched off in this run.", so
-  neither call counts as a sandbox denial. The switch is
+  neither call counts as a sandbox denial. The two security-note tools are
+  allowed for the same reason; no agent of a headless run holds them. The switch is
   `SessionInfo.notes_enabled`, which the engine sets to `False` when it has a
   sandbox root. Any tool without an
   explicit policy is also denied: `test_every_dispatchable_tool_has_an_explicit_sandbox_policy`
@@ -375,7 +381,8 @@ Harbor configuration (no Harbor change is needed):
 - **The sandbox is best-effort.** Static analysis cannot see what a program
   does at run time: `python build.py` may write anywhere. The container is the
   jail. An OS sandbox (bwrap / sandbox-exec) around `run_command` would be the
-  real guarantee and is future work.
+  real guarantee. The interactive server has one for command screening
+  ([COMMAND_SCREENING.md](COMMAND_SCREENING.md)); a headless run does not use it.
 - **One llama-server serializes concurrent trials.** Run a local arm with
   Harbor `-n 1`, or give the profile `--parallel N`. The attach check already
   divides the context by N.

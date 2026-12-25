@@ -394,6 +394,35 @@ through the `notes_settings.get`/`.set` WS commands
 The user's standing instructions are not a setting. They are the text of
 `~/.kodo/kodo.md` and of a project's `.kodo/kodo.md` (NOTES.md §3).
 
+### 2.10 `command_screening`
+
+Whether a shell command that Kōdo would ask about runs in an operating-system
+sandbox first, with Kōdo's security expert, an AI agent, deciding about what
+the sandbox blocked ([COMMAND_SCREENING.md](COMMAND_SCREENING.md)).
+
+| Value | Meaning |
+|---|---|
+| `"on"` | **The default.** In Smart and in Autonomous mode, Kōdo screens such commands, on a machine that has a sandbox. |
+| `"off"` | Nothing is screened. Smart asks the user, and Autonomous runs commands as Permissive does. |
+
+```json
+{ "command_screening": "on" }
+```
+
+Only `"off"` switches screening off. A missing or unknown value counts as
+`"on"` (`kodo.runtime.command_screening_enabled`). The engine reads the setting
+at each command, so a change takes effect at the next command with no restart.
+The Kōdo Settings panel changes it through the `command_screening.get`/`.set`
+WS commands ([WS_PROTOCOL.md](WS_PROTOCOL.md) §7.6r), and every live session
+then sends a new `state` event. After an edit by hand, `config.reload` sends
+that event.
+
+The value `"on"` does not mean that commands are screened. The machine needs a
+working sandbox, and no workspace folder of the session may contain the user's
+home folder. `state.screening` (WS_PROTOCOL.md §5.1) says for each session
+whether commands are screened, and why not. A headless run ignores the setting
+([HEADLESS.md](HEADLESS.md) §3).
+
 ## 3. Default user settings
 
 `~/.kodo/etc/settings.json` is written automatically on first server startup if it does not exist:
@@ -422,7 +451,8 @@ The user's standing instructions are not a setting. They are the text of
     "scope": "top_level_and_subagents",
     "auto_unstuck_interactive": false
   },
-  "notes": { "delivery": "on_demand" }
+  "notes": { "delivery": "on_demand" },
+  "command_screening": "on"
 }
 ```
 

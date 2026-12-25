@@ -7,8 +7,8 @@ Two of them:
   sources from;
 - which built-in sub-agents the **engine** drives by name
   (:data:`ENGINE_DRIVEN_AGENTS`), outside any ``subagents:`` allow-list. The
-  runtime binds its compactor, web-search and dependency-manager calls to these
-  exact names, so they are defined here, once, and the runtime imports them.
+  runtime binds its compactor, web-search, dependency-manager and command-review
+  calls to these exact names, so they are defined here, once, and the runtime imports them.
   Agent Builder needs the same set for two reasons: a renamed copy of one would
   never be called, so it cannot be copied (doc/AGENT_BUILDER.md §9), and its
   prompt is exempt from the required-sections lint rule (§5.2, D26).
@@ -18,11 +18,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from kodo.toolspecs import SECURITY_EXPERT_AGENT
+
 __all__ = [
     "COMPACTOR_AGENT",
     "DEPSMGR_AGENT",
     "ENGINE_DRIVEN_AGENTS",
     "PACKAGED_AGENTS_DIR",
+    "SECURITY_EXPERT_AGENT",
     "WEB_SEARCH_AGENT",
 ]
 
@@ -39,6 +42,11 @@ WEB_SEARCH_AGENT = "kodo_web_search"
 #: Behind the ``toolchain_deps`` tool; spawned through its ungated service.
 DEPSMGR_AGENT = "kodo_toolchain_depsmgr"
 
+# SECURITY_EXPERT_AGENT, which reviews commands before Kōdo runs them, is defined
+# beside the two tools that only it may hold.
+
 #: Every sub-agent the engine calls by name rather than through a caller's
 #: ``subagents:`` allow-list.
-ENGINE_DRIVEN_AGENTS: frozenset[str] = frozenset({COMPACTOR_AGENT, WEB_SEARCH_AGENT, DEPSMGR_AGENT})
+ENGINE_DRIVEN_AGENTS: frozenset[str] = frozenset(
+    {COMPACTOR_AGENT, WEB_SEARCH_AGENT, DEPSMGR_AGENT, SECURITY_EXPERT_AGENT}
+)

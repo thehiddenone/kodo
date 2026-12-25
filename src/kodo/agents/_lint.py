@@ -38,7 +38,8 @@ editor can jump straight to them.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from ._builtin import ENGINE_DRIVEN_AGENTS
 from ._loader import AgentLoadError, SubAgent, split_frontmatter
@@ -155,12 +156,16 @@ class LintContext:
         agent_names: Every agent that loaded — built-in and user.
         broken_names: Every user agent present on disk that failed to load.
         engine_driven: The sub-agents the engine calls by name, exempt from L5.
+        restricted_tools: Tool name → the only agents that may hold it, for
+            the tools with ``ToolSpec.restricted_to``. L1 does not advise
+            another agent to add one to ``tools:``, because it would not load.
     """
 
     tool_names: frozenset[str]
     agent_names: frozenset[str]
     broken_names: frozenset[str] = frozenset()
     engine_driven: frozenset[str] = ENGINE_DRIVEN_AGENTS
+    restricted_tools: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 def lint_prompt(
@@ -200,7 +205,7 @@ def lint_prompt(
     unfenced, fences = _split_fences(body)
     spans = [(m.group(1).strip(), _line(body, m.start())) for m in _CODE_SPAN_RE.finditer(unfenced)]
     findings = [
-        *_tool_not_granted(spans, granted, context),
+        *_tool_not_granted(agent, spans, granted, context),
         *_subagent_not_listed(agent, authors, unfenced, body),
         *_unknown_agent(spans, context),
         *_purpose(unfenced, body),
@@ -255,16 +260,22 @@ def _split_fences(body: str) -> tuple[str, list[tuple[int, str]]]:
 
 
 def _tool_not_granted(
-    spans: list[tuple[str, int]], granted: frozenset[str], context: LintContext
+    agent: SubAgent,
+    spans: list[tuple[str, int]],
+    granted: frozenset[str],
+    context: LintContext,
 ) -> list[LintFinding]:
     """L1: a backticked tool name the agent does not hold."""
+
+    def _message(tool: str) -> str:
+        if agent.name in context.restricted_tools.get(tool, frozenset({agent.name})):
+            return (
+                f"`{tool}` is a tool this agent is not granted — add it to tools: or stop naming it"
+            )
+        return f"`{tool}` is a tool reserved for another agent — stop naming it"
+
     return [
-        LintFinding(
-            RULE_TOOL_NOT_GRANTED,
-            SEVERITY_WARNING,
-            f"`{span}` is a tool this agent is not granted — add it to tools: or stop naming it",
-            line,
-        )
+        LintFinding(RULE_TOOL_NOT_GRANTED, SEVERITY_WARNING, _message(span), line)
         for span, line in spans
         if span in context.tool_names and span not in granted
     ]

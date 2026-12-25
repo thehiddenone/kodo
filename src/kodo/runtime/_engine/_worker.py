@@ -40,6 +40,8 @@ class WorkerMixin:
             except Exception as exc:
                 _log.exception("Failed to resume interrupted subsession: %s", exc)
                 self._replay_subsessions = None
+                if isinstance(exc, UnrecoverableError):
+                    await self._end_rejected_turn(exc)
                 self._session.agent = None
                 await self._emitters.emit_error(str(exc), recoverable=True)
                 await self._emitters.emit_state()
@@ -103,6 +105,7 @@ class WorkerMixin:
                 # nudge is never the "first prompt" worth titling from.
                 if nudge_detail is None:
                     self._current_prompt_text = text
+                    self._security_expert.prompt_started()
                     self._titler.maybe_generate_session_title(text)
 
                 # The top-level agent is chosen per prompt by resolving the
@@ -149,6 +152,7 @@ class WorkerMixin:
                     await self._sink.send(
                         Envelope.make_event(EVT_API_KEY_REVOKE, {"vendor": self._current_vendor})
                     )
+                await self._end_rejected_turn(exc)
                 await self._emitters.emit_error(str(exc), recoverable=False)
                 self._session.phase = "stopped"
                 self._session.agent = None
@@ -179,6 +183,19 @@ class WorkerMixin:
                 # may go now (doc/SESSION_LLM_BINDING.md §3).
                 self._release_llama_lease()
                 self._queue.task_done()
+
+    async def _end_rejected_turn(self: EngineHost, exc: UnrecoverableError) -> None:
+        """Leave a history that the next prompt can continue after *exc*.
+
+        The error can come out of a tool call: a sub-agent's request, or the
+        security expert's. The call then has no result, and the provider would
+        reject every later request of the session for it. An open subsession is
+        closed as well: its caller has its answer now, so nothing could resume
+        it.
+        """
+        await self._recover_crashed_subsession(exc)
+        if self._has_dangling_tool_use():
+            self._answer_open_tool_calls(self._last_top_agent(), reason="llm_error")
 
     async def _recover_crashed_subsession(
         self: EngineHost, exc: BaseException

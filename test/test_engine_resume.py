@@ -20,6 +20,7 @@ from kodo.runtime import WorkflowEngine
 from kodo.runtime._engine._prompt_context import PromptContext
 from kodo.runtime._engine._session_notes import SessionNotes
 from kodo.runtime._session import SessionState
+from kodo.state import ScreeningRecord
 from kodo.tools import SessionInfo
 
 _AGENTS_DIR = Path(__file__).resolve().parents[1] / "src" / "kodo" / "agents"
@@ -91,11 +92,13 @@ class _FakeTransientLines:
         lines: list[dict[str, object]],
         pending_security_alert: str | None = None,
         pending_edit_review: str | None = None,
+        screening_record: ScreeningRecord | None = None,
     ) -> None:
         self._lines = lines
         self.appended: list[tuple] = []
         self.pending_security_alert = pending_security_alert
         self.pending_edit_review = pending_edit_review
+        self.screening_record = screening_record
         self.update_calls: list[dict[str, object]] = []
 
     def read_session_lines(self) -> list[dict[str, object]]:
@@ -117,6 +120,8 @@ class _FakeTransientLines:
             self.pending_security_alert = kwargs["pending_security_alert"]
         if "pending_edit_review" in kwargs:
             self.pending_edit_review = kwargs["pending_edit_review"]
+        if "screening_record" in kwargs:
+            self.screening_record = kwargs["screening_record"]
 
 
 def _engine_with_lines(lines: list[dict[str, object]]) -> WorkflowEngine:
@@ -353,6 +358,7 @@ def _resumable_engine(
     tmp_path: Path,
     pending_security_alert: str | None = None,
     pending_edit_review: str | None = None,
+    screening_record: ScreeningRecord | None = None,
 ) -> tuple[WorkflowEngine, _FakeCompactor, _FakeSink, list[tuple]]:
     engine = object.__new__(WorkflowEngine)
     engine._main_messages = [
@@ -363,6 +369,7 @@ def _resumable_engine(
         session_lines,
         pending_security_alert=pending_security_alert,
         pending_edit_review=pending_edit_review,
+        screening_record=screening_record,
     )
     engine._registry = _FakeRegistry()
     engine._session = SessionState(session_id="s1")
@@ -743,3 +750,58 @@ async def test_resume_main_turn_pending_security_alert_and_pending_edit_review_i
     ]
     assert engine._transient.pending_security_alert is None
     assert engine._transient.pending_edit_review is None
+
+
+# ---------------------------------------------------------------------------
+# _resume_main_turn — a screened run_command (doc/COMMAND_SCREENING.md §11)
+# ---------------------------------------------------------------------------
+
+
+_RUN_COMMAND_USE = {"type": "tool_use", "id": "tu_1", "name": "run_command", "input": {}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alert", [None, "tu_1"])
+@pytest.mark.parametrize(
+    ("runs", "words"),
+    [
+        (0, ["did NOT run", "before the command was started. Send it again"]),
+        (1, ["NOT re-executed", "ran in the sandbox before the interruption"]),
+    ],
+)
+async def test_resume_never_dispatches_a_screened_call(
+    tmp_path: Path, alert: str | None, runs: int, words: list[str]
+) -> None:
+    """Also when the call was waiting at a prompt, before or after a run."""
+    engine, _compactor, _sink, dispatch_calls = _resumable_engine(
+        tool_uses=[_RUN_COMMAND_USE],
+        session_lines=[],
+        tmp_path=tmp_path,
+        pending_security_alert=alert,
+        screening_record=ScreeningRecord("tu_1", runs=runs),
+    )
+
+    await engine._resume_main_turn()
+
+    assert dispatch_calls == []
+    assert engine._transient.screening_record is None
+    assert engine._transient.pending_security_alert is None
+    results = [c for role, c, *_ in engine._transient.appended if role == "user"]
+    for sentence in words:
+        assert sentence in results[0][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_resume_drops_a_screening_record_of_another_call(tmp_path: Path) -> None:
+    """The record of a sub-agent's call names no call of the main turn."""
+    engine, _compactor, _sink, dispatch_calls = _resumable_engine(
+        tool_uses=[_RUN_COMMAND_USE],
+        session_lines=[],
+        tmp_path=tmp_path,
+        screening_record=ScreeningRecord("tu_of_a_sub_agent", runs=0),
+    )
+
+    await engine._resume_main_turn()
+
+    assert dispatch_calls == []
+    assert engine._transient.screening_record is None

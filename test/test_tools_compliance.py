@@ -33,6 +33,7 @@ from kodo.tools import (
     AgentReview,
     AgentWorkshopLike,
     RootPath,
+    SecurityReviewLike,
     SessionInfo,
     ToolDispatcher,
 )
@@ -166,6 +167,9 @@ class _FakeServices:
     def root_paths(self) -> tuple[RootPath, ...]:
         return self._root_paths
 
+    async def command_screening(self) -> None:
+        return None
+
     def session_info(self) -> SessionInfo:
         return self.info
 
@@ -236,6 +240,7 @@ def _make_dispatcher(
     findings_key: str = "",
     plan_dir: Path | None = None,
     services: _FakeServices | None = None,
+    security_review: SecurityReviewLike | None = None,
 ) -> ToolDispatcher:
     session = SessionState()
     session.autonomous = autonomous
@@ -256,6 +261,7 @@ def _make_dispatcher(
         findings_dir=findings_dir,
         findings_key=findings_key,
         plan_dir=plan_dir,
+        security_review=security_review,
     )
 
 
@@ -664,6 +670,61 @@ async def test_note_tools_compliance(tmp_path: Path, monkeypatch: pytest.MonkeyP
     )
     _assert_compliant("create_note", await _dispatch(d, "create_note", note))
     _assert_compliant("check_notes", await _dispatch(d, "check_notes", {"keywords": ["x"]}))
+
+
+class _FakeReview:
+    """A review in which every quote is found and no note was written yet."""
+
+    note_written = False
+
+    def find_sentence(self, source: str, quote: str) -> tuple[str, str]:
+        return quote, ""
+
+    def note_created(self, name: str, text: str) -> None:
+        self.note_written = True
+
+
+@pytest.mark.asyncio
+async def test_security_note_tools_compliance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    services = _FakeServices()
+    services.info = SessionInfo(
+        session_id="s", session_name="n", working_dir=str(tmp_path), notes_enabled=True
+    )
+    (holder,) = DISPATCHABLE_TOOLS_BY_NAME["create_security_note"].restricted_to
+    d = _make_dispatcher(
+        tmp_path, agent_name=holder, services=services, security_review=_FakeReview()
+    )
+    note: dict[str, object] = {
+        "name": "Docs need fonts",
+        "keywords": ["Docs"],
+        "text": "The build downloads fonts.",
+        "permission": {"source": "prompt", "quote": "Docker is fine here."},
+    }
+
+    created = _assert_compliant(
+        "create_security_note", await _dispatch(d, "create_security_note", note)
+    )
+    assert created["permission"] == "verified"
+    found = _assert_compliant(
+        "check_security_notes", await _dispatch(d, "check_security_notes", {"keywords": ["docs"]})
+    )
+    assert found["total"] == 1
+
+    # A second note, bad input, and no working directory.
+    _assert_compliant("create_security_note", await _dispatch(d, "create_security_note", note))
+    _assert_compliant("check_security_notes", await _dispatch(d, "check_security_notes", {}))
+    services.info = SessionInfo(
+        session_id="s", session_name="n", working_dir="", notes_enabled=True
+    )
+    _assert_compliant(
+        "check_security_notes", await _dispatch(d, "check_security_notes", {"keywords": ["docs"]})
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1676,6 +1737,8 @@ def test_all_dispatchable_tools_are_covered() -> None:
         "use_skill",
         "create_note",
         "check_notes",
+        "create_security_note",
+        "check_security_notes",
         "list_local_llms",
         "read_hf_model",
         "read_gguf_header",

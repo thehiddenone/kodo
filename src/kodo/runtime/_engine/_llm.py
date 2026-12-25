@@ -11,6 +11,7 @@ import shutil
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from pathlib import Path
 
 from kodo.agents import SubAgent
@@ -24,6 +25,7 @@ from kodo.llms import (
     LoggingLLMPlugin,
     Message,
     SamplingParams,
+    StreamEvent,
     ThinkingDelta,
     ThinkingSignature,
     TokenDelta,
@@ -56,7 +58,9 @@ from kodo.tools import ToolDispatcher
 
 from .._agenttools import agent_tool_specs
 from .._llm_selection import resolve_model_key
+from ._llm_time import LLMTimeLimit
 from ._proto import EngineHost
+from ._shared import DEFAULT_SILENT_LOOP_TEXTS, SilentLoopTexts
 
 # Dotted plugin module (kodo.llms.get_cloud_vendor_module's value) -> a
 # (api_key, settings, key_source, kodo_dir) constructor for that vendor's
@@ -543,9 +547,11 @@ class LLMPlumbingMixin:
         agent: SubAgent,
         messages: list[Message],
         dispatcher: ToolDispatcher,
-        deadline: float,
+        deadline: float | None = None,
         max_rounds: int = 60,
         on_round_text: Callable[[str], Awaitable[None]] | None = None,
+        texts: SilentLoopTexts = DEFAULT_SILENT_LOOP_TEXTS,
+        llm_seconds: float | None = None,
     ) -> dict[str, object] | None:
         """Drive a silent, multi-round tool-calling turn for an engine-driven agent.
 
@@ -554,27 +560,30 @@ class LLMPlumbingMixin:
         tool calls and loops until it returns a result. Unlike
         :meth:`_drive_subsession` (a real subsession: feed events, markers, a
         genuine subsession slot), nothing here reaches the feed and no
-        subsession is opened. ``web_search`` needs the former's tool loop and
-        the latter's invisibility: it is typically called *from* a sub-agent
-        (the investigator), and subsessions cannot nest.
+        subsession is opened. ``web_search`` and the security expert need the
+        former's tool loop and the latter's invisibility: both run inside a
+        tool call that a sub-agent can make, and subsessions cannot nest.
 
-        Bounded two ways: *deadline* (a wall-clock unix timestamp — once
-        reached, the agent gets one final forced turn to call
-        ``return_result`` with whatever it has) and *max_rounds* (a hard
-        safety valve independent of the clock, in case of a runaway loop).
+        Three limits, independent of each other. *deadline* and *max_rounds*
+        are looked at between rounds: once one is reached, the agent gets one
+        final forced turn to call ``return_result`` with whatever it has.
+        *llm_seconds* also holds inside a round: it cancels a request that is
+        too slow, and nothing follows. It counts only while the provider is
+        working on a request (:class:`~._llm_time.LLMTimeLimit`), not while the
+        request waits in the gateway.
+
         Cost is folded into the session total exactly like
         :meth:`_run_silent_return_turn`; no stream/thinking/tool-call events
         reach the feed, and tool dispatch skips the checkpoint/tool-call-card
         machinery :meth:`_dispatch_tool_calls` uses for a visible turn — the
-        caller's *dispatcher* still runs every call through the real security
-        gate and :class:`~kodo.tools.Tool` handler, just without the UI side
+        caller's *dispatcher* still runs every call through its own checks and
+        the :class:`~kodo.tools.Tool` handler, just without the UI side
         effects.
 
         Args:
-            dispatcher: Pre-built for the ``web_search`` agent, with
-                ``ToolContext.deadline`` already set to *deadline*.
-            deadline: Unix timestamp this run must wrap up by.
-            max_rounds: Hard cap on LLM round-trips, independent of *deadline*.
+            dispatcher: Pre-built for the agent.
+            deadline: Unix timestamp this run must wrap up by, or ``None``.
+            max_rounds: Hard cap on LLM round-trips before the forced turn.
             on_round_text: Called with a round's assistant text, whenever the
                 round produced any (whether or not it also made tool calls),
                 right before that round's tool calls (if any) are dispatched.
@@ -582,84 +591,76 @@ class LLMPlumbingMixin:
                 actions/decisions (doc/WEB_SEARCH.md §6) without this method
                 knowing anything about feed events or persistence — the
                 caller (``_run_web_search_agent``) owns both. ``None`` skips
-                narration entirely (this loop shape has no other consumer today).
+                narration entirely.
+            texts: What the agent is told after a round without a tool call,
+                and before the forced turn.
+            llm_seconds: LLM time for the whole run, or ``None`` for no limit.
 
         Returns:
             dict[str, object] | None: The sub-agent's ``return_result``
             payload (already validated/normalized against its output schema
             by the ``return_result`` tool), or ``None`` if it never produced
             one even after the final forced turn.
+
+        Raises:
+            TimeoutError: *llm_seconds* ran out.
         """
+        limit = LLMTimeLimit(llm_seconds) if llm_seconds is not None else None
+        if limit is not None:
+            plugin = limit.wrap(plugin)
+
+        async def _stream(
+            conversation: list[Message], cache_breakpoints: list[int]
+        ) -> _SilentRound:
+            reply = _SilentRound()
+            async with limit.round() if limit is not None else nullcontext():
+                async for event in self._gateway.stream_query(
+                    routing=routing,
+                    plugin=plugin,
+                    sink=self._sink,
+                    stream_id=uuid.uuid4().hex,
+                    model=model_id,
+                    system=agent.system_prompt,
+                    messages=conversation,
+                    tools=tools,
+                    cache_breakpoints=cache_breakpoints,
+                    **self._thinking_kwargs(routing),
+                    **self._sampling_kwargs(routing),
+                ):
+                    reply.add(event)
+            if reply.turn_end is not None:
+                self._emitters.add_cost(reply.turn_end.usage.usd_cost)
+                self._emitters.add_tokens_from_usage(reply.turn_end.usage)
+                await self._emitters.emit_usage_totals()
+            return reply
+
         tools = agent_tool_specs(self._registry, agent)
 
         for _round in range(max_rounds):
-            text_parts: list[str] = []
-            thinking_parts: list[str] = []
-            thinking_signature: str | None = None
-            tool_calls: list[ToolCallEvent] = []
-            turn_end: TurnEnd | None = None
-
-            async for event in self._gateway.stream_query(
-                routing=routing,
-                plugin=plugin,
-                sink=self._sink,
-                stream_id=uuid.uuid4().hex,
-                model=model_id,
-                system=agent.system_prompt,
-                messages=messages,
-                tools=tools,
-                cache_breakpoints=default_cache_breakpoints(messages),
-                **self._thinking_kwargs(routing),
-                **self._sampling_kwargs(routing),
-            ):
-                if isinstance(event, TokenDelta):
-                    text_parts.append(event.text)
-                elif isinstance(event, ThinkingDelta):
-                    thinking_parts.append(event.text)
-                elif isinstance(event, ThinkingSignature):
-                    thinking_signature = event.signature
-                elif isinstance(event, ToolCallEvent):
-                    tool_calls.append(event)
-                elif isinstance(event, TurnEnd):
-                    turn_end = event
-
-            if turn_end is not None:
-                self._emitters.add_cost(turn_end.usage.usd_cost)
-                self._emitters.add_tokens_from_usage(turn_end.usage)
-                await self._emitters.emit_usage_totals()
-
-            thinking_text = "".join(thinking_parts)
+            reply = await _stream(messages, default_cache_breakpoints(messages))
             assistant_content: list[dict[str, object]] = []
-            if thinking_text:
-                assistant_content.append(self._thinking_block(thinking_text, thinking_signature))
+            if reply.thinking:
+                assistant_content.append(
+                    self._thinking_block(reply.thinking, reply.thinking_signature)
+                )
 
-            if not tool_calls:
+            if not reply.tool_calls:
                 # No tool call this round — nudge the model rather than
                 # silently ending the loop on a stray text-only reply.
-                round_text = "".join(text_parts)
-                if on_round_text is not None and round_text:
-                    await on_round_text(round_text)
-                assistant_content.append({"type": "text", "text": round_text or "(no text)"})
+                if on_round_text is not None and reply.text:
+                    await on_round_text(reply.text)
+                assistant_content.append({"type": "text", "text": reply.text or "(no text)"})
                 messages = messages + [Message(role="assistant", content=assistant_content)]
-                messages = messages + [
-                    Message(
-                        role="user",
-                        content=(
-                            "Continue the search, or call return_result if you already "
-                            "have enough to produce the report."
-                        ),
-                    )
-                ]
-                if time.time() >= deadline:
+                messages = messages + [Message(role="user", content=texts.keep_going)]
+                if deadline is not None and time.time() >= deadline:
                     break
                 continue
 
-            if text_parts:
-                round_text = "".join(text_parts)
-                if on_round_text is not None and round_text:
-                    await on_round_text(round_text)
-                assistant_content.append({"type": "text", "text": round_text})
-            for tc in tool_calls:
+            if reply.text:
+                if on_round_text is not None:
+                    await on_round_text(reply.text)
+                assistant_content.append({"type": "text", "text": reply.text})
+            for tc in reply.tool_calls:
                 assistant_content.append(
                     {
                         "type": "tool_use",
@@ -671,7 +672,7 @@ class LLMPlumbingMixin:
             messages = messages + [Message(role="assistant", content=assistant_content)]
 
             tool_results: list[dict[str, object]] = []
-            for tc in tool_calls:
+            for tc in reply.tool_calls:
                 result_text = await dispatcher.dispatch(tc.tool_name, tc.tool_input, tc.tool_use_id)
                 tool_results.append(
                     {"type": "tool_result", "tool_use_id": tc.tool_use_id, "content": result_text}
@@ -680,7 +681,7 @@ class LLMPlumbingMixin:
 
             if dispatcher.stop_requested:
                 return dispatcher.returned_output
-            if time.time() >= deadline:
+            if deadline is not None and time.time() >= deadline:
                 break
 
         if dispatcher.stop_requested:
@@ -689,40 +690,53 @@ class LLMPlumbingMixin:
         # Time or rounds ran out without a result — one last forced turn:
         # tell the model plainly, and dispatch only a return_result call if
         # it makes one (this is the final word either way).
-        messages = messages + [
-            Message(
-                role="user",
-                content=(
-                    "Time is up. Call return_result immediately with your best report "
-                    "from what you have gathered so far — do not call any other tool."
-                ),
-            )
-        ]
-        final_calls: list[ToolCallEvent] = []
-        final_turn_end: TurnEnd | None = None
-        async for event in self._gateway.stream_query(
-            routing=routing,
-            plugin=plugin,
-            sink=self._sink,
-            stream_id=uuid.uuid4().hex,
-            model=model_id,
-            system=agent.system_prompt,
-            messages=messages,
-            tools=tools,
-            cache_breakpoints=[0],
-            **self._thinking_kwargs(routing),
-            **self._sampling_kwargs(routing),
-        ):
-            if isinstance(event, ToolCallEvent):
-                final_calls.append(event)
-            elif isinstance(event, TurnEnd):
-                final_turn_end = event
-        if final_turn_end is not None:
-            self._emitters.add_cost(final_turn_end.usage.usd_cost)
-            self._emitters.add_tokens_from_usage(final_turn_end.usage)
-            await self._emitters.emit_usage_totals()
-        for tc in final_calls:
+        messages = messages + [Message(role="user", content=texts.last_round)]
+        reply = await _stream(messages, [0])
+        for tc in reply.tool_calls:
             if tc.tool_name == "return_result":
                 await dispatcher.dispatch(tc.tool_name, tc.tool_input, tc.tool_use_id)
                 break
         return dispatcher.returned_output
+
+
+class _SilentRound:
+    """What one silent LLM round produced."""
+
+    def __init__(self) -> None:
+        self.__text: list[str] = []
+        self.__thinking: list[str] = []
+        self.__signature: str | None = None
+        self.__tool_calls: list[ToolCallEvent] = []
+        self.__turn_end: TurnEnd | None = None
+
+    def add(self, event: StreamEvent) -> None:
+        if isinstance(event, TokenDelta):
+            self.__text.append(event.text)
+        elif isinstance(event, ThinkingDelta):
+            self.__thinking.append(event.text)
+        elif isinstance(event, ThinkingSignature):
+            self.__signature = event.signature
+        elif isinstance(event, ToolCallEvent):
+            self.__tool_calls.append(event)
+        elif isinstance(event, TurnEnd):
+            self.__turn_end = event
+
+    @property
+    def text(self) -> str:
+        return "".join(self.__text)
+
+    @property
+    def thinking(self) -> str:
+        return "".join(self.__thinking)
+
+    @property
+    def thinking_signature(self) -> str | None:
+        return self.__signature
+
+    @property
+    def tool_calls(self) -> list[ToolCallEvent]:
+        return self.__tool_calls
+
+    @property
+    def turn_end(self) -> TurnEnd | None:
+        return self.__turn_end

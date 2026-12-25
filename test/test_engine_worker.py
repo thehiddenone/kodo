@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from kodo.agents import AgentRegistry
+from kodo.llms import Message
 from kodo.llms.anthropic import UnrecoverableError
 from kodo.runtime import WorkflowEngine
 from kodo.runtime._session import SessionState
@@ -69,6 +70,14 @@ class _FakeTitler:
         self.titled.append(text)
 
 
+class _FakeExpert:
+    def __init__(self) -> None:
+        self.prompts = 0
+
+    def prompt_started(self) -> None:
+        self.prompts += 1
+
+
 class _FakeSink:
     def __init__(self) -> None:
         self.sent: list[object] = []
@@ -88,6 +97,7 @@ def _make_engine(*, top_agent: str = "kodo_guide") -> WorkflowEngine:
     engine = object.__new__(WorkflowEngine)
     engine._resume_subsession_pending = False
     engine._replay_subsessions = None
+    engine._main_messages = []
     engine._queue = asyncio.Queue()
     engine._session = SessionState(session_id="s1")
     engine._session.top_agent = top_agent
@@ -97,6 +107,7 @@ def _make_engine(*, top_agent: str = "kodo_guide") -> WorkflowEngine:
     engine._emitters = _FakeEmitters()
     engine._compactor = _FakeCompactor()
     engine._titler = _FakeTitler()
+    engine._security_expert = _FakeExpert()
     engine._sink = _FakeSink()
     engine._current_vendor = None
     engine._transient = _FakeTransient()
@@ -470,6 +481,52 @@ async def test_unrecoverable_non_401_error_does_not_revoke_key() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resuming", [False, True])
+async def test_unrecoverable_error_out_of_a_tool_call_leaves_a_history_that_can_go_on(
+    resuming: bool,
+) -> None:
+    """The error came out of a call that is in the log already. Every
+    ``tool_use`` needs a result, or the provider rejects the next prompt too."""
+    engine = _make_engine()
+    store: list[tuple[str, object, str | None]] = []
+    engine._transient = _FakeTransient({"subsession_id": "sub-1", "agent": "kodo_developer"})
+    engine._transient.pending_security_alert = None
+    engine._transient.pending_edit_review = None
+    engine._transient.screening_record = None
+    engine._transient.append_message = lambda role, content, top_agent=None: store.append(
+        (role, content, top_agent)
+    )
+    engine._last_top_agent = lambda: "kodo_guide"
+
+    async def _fail(*_args: object, **_kwargs: object) -> None:
+        engine._main_messages = [
+            Message(
+                role="assistant",
+                content=[
+                    {"type": "tool_use", "id": "tu_1", "name": "run_subagent", "input": {}},
+                    {"type": "tool_use", "id": "tu_2", "name": "run_command", "input": {}},
+                ],
+            )
+        ]
+        raise UnrecoverableError("bad request", 400)
+
+    engine._run_top_agent = engine._resume_main_turn = _fail
+    if resuming:
+        engine._resume_subsession_pending = True
+    else:
+        engine._queue.put_nowait({"text": "hi"})
+
+    await _drive(engine)
+
+    results = engine._main_messages[-1]
+    assert results.role == "user"
+    assert [r["tool_use_id"] for r in results.content] == ["tu_1", "tu_2"]
+    assert "the model provider rejected a request" in results.content[0]["content"]
+    assert store == [("user", results.content, "kodo_guide")]
+    assert engine._transient.active_subsession is None
+
+
+@pytest.mark.asyncio
 async def test_generic_exception_resets_phase_to_awaiting_user() -> None:
     engine = _make_engine()
 
@@ -653,6 +710,20 @@ async def test_config_changed_cancelled_error_propagates_uncaught() -> None:
 
     with pytest.raises(asyncio.CancelledError):
         await engine._run_worker()
+
+
+@pytest.mark.asyncio
+async def test_only_a_prompt_of_the_user_restarts_the_count_of_denials() -> None:
+    engine = _make_engine()
+    engine._queue.put_nowait({"text": "Go on.", "nudge_detail": {"source": "stall"}})
+    engine._queue.put_nowait({"text": "Now the docs"})
+    task = asyncio.create_task(engine._run_worker())
+    await engine._queue.join()
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert [text for _, text, _ in engine.calls] == ["Go on.", "Now the docs"]
+    assert engine._security_expert.prompts == 1
 
 
 @pytest.mark.asyncio

@@ -35,6 +35,7 @@ from ._builtin import (
     DEPSMGR_AGENT,
     ENGINE_DRIVEN_AGENTS,
     PACKAGED_AGENTS_DIR,
+    SECURITY_EXPERT_AGENT,
     WEB_SEARCH_AGENT,
 )
 from ._copy import (
@@ -165,6 +166,7 @@ __all__: list[str] = [
     "SEVERITY_WARNING",
     "SOURCE_BUILTIN",
     "SOURCE_USER",
+    "SECURITY_EXPERT_AGENT",
     "WEB_SEARCH_AGENT",
     "agent_name_error",
     "copy_agent",

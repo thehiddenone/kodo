@@ -94,6 +94,7 @@ class AgentValidator:
             tool_names=frozenset(tool.name for tool in ALL_TOOLS),
             agent_names=registry.agent_names(),
             broken_names=frozenset(self.__broken),
+            restricted_tools={t.name: t.restricted_to for t in ALL_TOOLS if t.restricted_to},
         )
 
     @property

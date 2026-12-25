@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 from kodo.common import Envelope, MessageSink
 from kodo.llms import (
@@ -45,7 +46,9 @@ from kodo.transport import (
     EVT_PLAN_CONFLICT_CRITICAL,
     EVT_PLAN_STATE,
     EVT_REVIEW_FINDINGS,
+    EVT_SECURITY_REVIEW,
     EVT_SECURITY_RULE_ADDED,
+    EVT_SECURITY_SCREENING,
     EVT_SESSION_GREETING,
     EVT_SESSION_NAMING,
     EVT_SESSION_PARAMS,
@@ -239,6 +242,17 @@ class EngineEmitters:
             Envelope.make_event(EVT_AGENT_TOOL_CALL_IN_PROGRESS, {"tool_call_id": tool_call_id})
         )
 
+    async def emit_security_screening(self, tool_call_id: str, stage: str) -> None:
+        """Tell the client where a screened call is, and keep it in the state.
+
+        Args:
+            tool_call_id: The ``run_command`` call.
+            stage: ``review``, ``confined_run``, ``rerun`` or ``done``.
+        """
+        payload: dict[str, object] = {"tool_call_id": tool_call_id, "stage": stage}
+        self._session.screening_active = None if stage == "done" else payload
+        await self._sink.send(Envelope.make_event(EVT_SECURITY_SCREENING, payload))
+
     async def emit_usage_totals(self) -> None:
         """Push the session's current running totals (cost + tokens) with no
         per-call token entry.
@@ -401,6 +415,20 @@ class EngineEmitters:
                 {"scope": scope, "executable": executable, "subcommand": subcommand},
             )
         )
+
+    async def emit_security_review(self, payload: dict[str, object]) -> None:
+        """Push one decision of the security expert, and persist it as a marker.
+
+        The marker (``type: "security_review"``) replays as the same feed entry
+        on reload, and holds the rules that ``security.add_rule`` can add
+        later (doc/COMMAND_SCREENING.md §9).
+
+        Args:
+            payload: The fields of ``security.review`` without ``ts``.
+        """
+        entry = {**payload, "ts": datetime.now(tz=UTC).isoformat()}
+        self._append_marker({"type": "security_review", **entry})
+        await self._sink.send(Envelope.make_event(EVT_SECURITY_REVIEW, entry))
 
     async def emit_nudge(self, ui_text: str, reasons: list[str], mode: str, source: str) -> None:
         """Push the client-only rendering for a just-persisted :class:`~._shared.Nudge`.

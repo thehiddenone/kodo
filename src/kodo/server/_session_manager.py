@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kodo.agents import AgentRegistry
+from kodo.confine import CommandConfinement
 from kodo.llms import LLMGateway
 from kodo.project import SessionWorkspace, WorkspaceLayout
 from kodo.runtime import GateOrchestrator, WorkflowEngine
@@ -50,6 +51,9 @@ class SessionManager:
         default_settings: Returns the shipped settings defaults, which each
             engine's change element measures cloud tier models against
             (doc/SESSION_LLM_BINDING.md §4). ``None`` means no defaults.
+        confinement: The server's one sandbox for commands, shared by every
+            session's engine (doc/COMMAND_SCREENING.md §10). ``None`` means no
+            command is screened.
     """
 
     def __init__(
@@ -62,10 +66,12 @@ class SessionManager:
         grace_seconds: float = _DEFAULT_GRACE_SECONDS,
         sandbox_root: Path | None = None,
         default_settings: Callable[[], dict[str, object]] | None = None,
+        confinement: CommandConfinement | None = None,
     ) -> None:
         self.__registry = registry
         self.__default_settings = default_settings
         self.__sandbox_root = sandbox_root
+        self.__confinement = confinement
         self.__gateway = gateway
         self.__get_settings = get_settings
         self.__layout = layout
@@ -102,6 +108,19 @@ class SessionManager:
         ``WorkflowEngine.handle_config_changed``).
         """
         return list(self.__sessions.values())
+
+    async def refresh_screening(self) -> None:
+        """Have every live session tell its client whether commands are screened.
+
+        Called when the server has tested the sandbox, and after a change of
+        the ``command_screening`` setting. One session that fails must not keep
+        the news from the others.
+        """
+        for session in self.live_sessions():
+            try:
+                await session.engine.refresh_screening()
+            except Exception:
+                _log.exception("Could not refresh the screening state of session %s", session.id)
 
     def session_for_connection(self, conn_id: str) -> Session | None:
         """Return the session a connection is bound to, if any."""
@@ -422,6 +441,7 @@ class SessionManager:
             session_workspace=session_workspace,
             sandbox_root=self.__sandbox_root,
             default_settings=self.__default_settings,
+            confinement=self.__confinement,
         )
         await engine.start(session_id, resumed, greet=greet)
         session = Session(

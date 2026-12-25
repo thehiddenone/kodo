@@ -31,12 +31,18 @@ class ReadFileTool(Tool):
             target = ctx.resolver.resolve(path)
         except PermissionError as exc:
             return json.dumps({"error": str(exc)})
+        policy = ctx.read_policy
+        if policy is not None and (refusal := policy.refusal(target)):
+            return json.dumps({"error": refusal})
         if not target.exists():
             return json.dumps({"error": f"File not found: {path!r}"})
-        if target.is_dir():
+        # Also refuses a device or a named pipe, which can be read without end.
+        if not target.is_file():
             return json.dumps({"error": f"Not a file: {path!r}"})
 
         try:
+            if policy is not None and target.stat().st_size > policy.max_file_bytes:
+                return json.dumps({"error": f"{path!r} is too large to be read in this run."})
             text = target.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             _log.info("read_file from %s failed: %s", ctx.agent_name, exc)
@@ -48,7 +54,10 @@ class ReadFileTool(Tool):
         if isinstance(pattern, str) and pattern:
             return await self.__search(tool_input, pattern, target, path, total_lines)
 
-        return json.dumps(self.__read_sections(tool_input, lines, path, total_lines))
+        result = self.__read_sections(tool_input, lines, path, total_lines)
+        if policy is not None:
+            _cut_sections(result, policy.max_bytes)
+        return json.dumps(result)
 
     @staticmethod
     def __read_sections(
@@ -103,6 +112,10 @@ class ReadFileTool(Tool):
             return json.dumps({"error": msg})
 
         matches, truncated = self.__parse(stdout, max_matches, context_before, context_after)
+        if ctx.read_policy is not None:
+            fitting = _fitting(matches, ctx.read_policy.max_bytes)
+            truncated = truncated or len(fitting) < len(matches)
+            matches = fitting
         return json.dumps(
             {"path": path, "total_lines": total_lines, "matches": matches, "truncated": truncated}
         )
@@ -162,3 +175,34 @@ class ReadFileTool(Tool):
             assert isinstance(after, list)
             m["context_after"] = after[:context_after]
         return matches, truncated
+
+
+def _cut_sections(result: dict[str, object], max_bytes: int) -> None:
+    """Shorten the sections of *result* in place to *max_bytes* of content."""
+    sections = result["sections"]
+    assert isinstance(sections, list)
+    kept: list[dict[str, object]] = []
+    left = max_bytes
+    for section in sections:
+        content = str(section["content"])
+        data = content.encode()
+        if len(data) > left:
+            result["truncated"] = True
+            content = data[:left].decode(errors="ignore")
+            if content:
+                last_line = int(section["start_line"]) + content.count("\n")
+                kept.append({**section, "end_line": last_line, "content": content})
+            break
+        left -= len(data)
+        kept.append(section)
+    result["sections"] = kept
+
+
+def _fitting(matches: list[dict[str, object]], max_bytes: int) -> list[dict[str, object]]:
+    """The first matches that together stay within *max_bytes*."""
+    left = max_bytes
+    for index, match in enumerate(matches):
+        left -= len(json.dumps(match, ensure_ascii=False).encode())
+        if left < 0:
+            return matches[:index]
+    return matches

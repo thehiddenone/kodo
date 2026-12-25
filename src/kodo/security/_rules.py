@@ -63,6 +63,10 @@ does **not** collapse to one undifferentiated ask: every segment is judged
 independently, and every one that still needs the user's attention —
 deduplicated by shape — becomes one :class:`AskPart` in ``RuleDecision.parts``
 (doc/SECURITY_RULES_PLAN.md §2.6), each with its own offer eligibility.
+
+The decision also says what screening needs (doc/COMMAND_SCREENING.md §4):
+``categories``, ``screening`` and ``named_paths`` cover the whole command line,
+including commands the parts leave out. They never change the verdict.
 """
 
 from __future__ import annotations
@@ -72,13 +76,22 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+from kodo.common import ScreeningClass
+
 from ._analysis import (
     _READONLY_CMDLETS,
     _READONLY_EXECUTABLES,
     _within_any_root,
     analyze_command,
 )
-from ._classify import CD_EXECUTABLES, SHELL_EXECUTABLES, NormalizedSegment
+from ._classify import (
+    CD_EXECUTABLES,
+    GIT_VALUE_OPTIONS,
+    SHELL_EXECUTABLES,
+    SUB_MARK,
+    NormalizedSegment,
+    is_dispatcher,
+)
 
 __all__ = [
     "AskPart",
@@ -189,8 +202,8 @@ class CommandRule:
             ``-rf``; ``--long`` also matches ``--long=value``).
         verdict: ``"allow"`` or ``"ask"``.
         category: Danger taxonomy for ask-rules (``deployment`` /
-            ``destructive`` / ``system`` / ``network`` / ``privilege`` /
-            ``obfuscation`` / ``unknown``), or ``benign-dev`` for allow-rules.
+            ``destructive`` / ``vcs`` / ``system`` / ``network`` /
+            ``privilege`` / ``obfuscation`` / ``unknown``), or ``benign-dev`` for allow-rules.
         reason: One user-facing sentence (ask-rules; shown in the prompt).
         rule_eligible: Whether a Phase 2 user rule may generalize/override
             this finding ("always allow `git push`"). Never set on
@@ -241,11 +254,19 @@ class AskPart:
             escape ask for an eligible read-only/``cd`` command, granted via
             ``add_security_path_rule`` — doc/SECURITY_RULES_PLAN.md §2.7).
             Never sent over the wire; purely routes the grant call.
+        category: The danger category of this part (see ``CommandRule``), or
+            ``"workspace"`` for a ``kind="path"`` part. A path part whose
+            command also matches a danger rule keeps ``"workspace"`` here; the
+            category of that rule is in :attr:`RuleDecision.categories`.
+        path: For a ``kind="path"`` part, the resolved absolute path in its
+            original spelling; ``""`` otherwise.
     """
 
     reason: str
     rule_offer: tuple[str, str] | None = None
     kind: str = "command"
+    category: str = "unknown"
+    path: str = ""
 
 
 @dataclass(frozen=True)
@@ -293,6 +314,18 @@ class RuleDecision:
             the permission prompt's checkboxes (§2.6); the singular fields
             above exist only so a zero-or-one-part decision (the overwhelming
             majority of commands) reads exactly as it always has.
+        categories: Every danger category in the command (doc/SECURITY.md
+            §3.2d): of each asking command, including a repeated one that
+            ``parts`` lists only once, of the danger rule that a command
+            asking for an outside path also matches, and of everything inside
+            nested shells and substitutions. Empty when the action is
+            ``"allow"``.
+        screening: The path the command takes when it is screened, the
+            strictest one over the same commands.
+        named_paths: Every path outside the workspace that is written in the
+            command, resolved, in order of first occurrence. Includes paths an
+            existing rule allows. With no workspace loaded every word counts
+            as a path (doc/SECURITY.md §3.1a), so some entries name no file.
     """
 
     action: str
@@ -304,6 +337,26 @@ class RuleDecision:
     rule_offer: tuple[str, str] | None = None
     known_command: bool = False
     parts: tuple[AskPart, ...] = ()
+    categories: frozenset[str] = frozenset()
+    screening: ScreeningClass = ScreeningClass.NONE
+    named_paths: tuple[str, ...] = ()
+
+
+def _screening_class(category: str, rule_eligible: bool) -> ScreeningClass:
+    """The screening path for one danger category (doc/COMMAND_SCREENING.md §3.1).
+
+    Args:
+        category: The danger category.
+        rule_eligible: Whether a stored rule may ever allow this kind of command.
+
+    Returns:
+        ScreeningClass: The path; never ``NONE``.
+    """
+    if category == "privilege" or (category == "system" and not rule_eligible):
+        return ScreeningClass.REVIEW_FIRST_USER_ONLY
+    if category in ("destructive", "vcs", "system"):
+        return ScreeningClass.REVIEW_FIRST
+    return ScreeningClass.CONFINE
 
 
 def _ask(
@@ -315,7 +368,11 @@ def _ask(
     known: bool = False,
     rule_offer: tuple[str, str] | None = None,
     kind: str = "command",
+    path: str = "",
+    inner: RuleDecision | None = None,
 ) -> RuleDecision:
+    """One asking part. *inner* is the verdict on a nested command line, whose
+    categories, screening path and named paths the part takes over whole."""
     return RuleDecision(
         action="ask",
         reason=reason,
@@ -325,7 +382,24 @@ def _ask(
         rule_eligible=eligible,
         rule_offer=rule_offer,
         known_command=known,
-        parts=(AskPart(reason=reason, rule_offer=rule_offer, kind=kind),),
+        parts=(
+            AskPart(reason=reason, rule_offer=rule_offer, kind=kind, category=category, path=path),
+        ),
+        categories=inner.categories if inner else frozenset({category}),
+        screening=inner.screening if inner else _screening_class(category, eligible),
+        named_paths=inner.named_paths if inner else (),
+    )
+
+
+def _with_findings(
+    decision: RuleDecision, findings: list[RuleDecision], named_paths: list[str]
+) -> RuleDecision:
+    """*decision* carrying what was found in the whole command line."""
+    return replace(
+        decision,
+        categories=frozenset().union(*(f.categories for f in findings)),
+        screening=ScreeningClass.strictest(*(f.screening for f in findings)),
+        named_paths=tuple(dict.fromkeys(named_paths)),
     )
 
 
@@ -368,8 +442,9 @@ def evaluate_command(
             every recursive call the same way ``known_rules`` is.
 
     Returns:
-        RuleDecision: allow or ask, with reason, category, and the Phase 2
-        shape/eligibility/offer facts.
+        RuleDecision: allow or ask, with reason, category, the Phase 2
+        shape/eligibility/offer facts, and what screening needs (every
+        category, the screening path, the named outside paths).
     """
     win = os.name == "nt" if windows is None else windows
     if rules is None:
@@ -382,15 +457,26 @@ def evaluate_command(
 
     analysis = analyze_command(command, cwd=cwd, roots=roots, windows=win)
 
+    # What `categories`, `screening` and `named_paths` are computed from.
+    # Kept apart from `asks`, which drops repeated shapes and paths and is what
+    # the user is shown: the second half of `git push && git push --force`
+    # adds no part, but it does add a category.
+    findings: list[RuleDecision] = []
+    named_paths: list[str] = []
+
     # `$(...)` / backticks execute their content: judge each nested command.
-    # This still short-circuits the WHOLE evaluation on a bad nested
-    # command — a failing substitution means the whole line is suspect, not
-    # just one part of it — unlike the per-segment workspace-escape handling
-    # below (§2.7).
+    # A bad nested command still decides the WHOLE verdict — a failing
+    # substitution means the whole line is suspect, not just one part of it —
+    # unlike the per-segment workspace-escape handling below (§2.7). The rest
+    # of the line is judged after it for its findings only.
+    substitution_ask: RuleDecision | None = None
     for snippet in analysis.command_subs:
         inner = _strip_command_sub(snippet)
         if not inner:
-            return _ask(f"Unparseable command substitution: {snippet}", "obfuscation")
+            failed = _ask(f"Unparseable command substitution: {snippet}", "obfuscation")
+            findings.append(failed)
+            substitution_ask = substitution_ask or failed
+            continue
         verdict = evaluate_command(
             inner,
             cwd=cwd,
@@ -401,11 +487,15 @@ def evaluate_command(
             known_path_rules=known_path_rules,
             _depth=_depth + 1,
         )
+        named_paths.extend(verdict.named_paths)
         if verdict.action != "allow":
-            return _ask(
+            failed = _ask(
                 f"Embedded command substitution `{snippet}`: {verdict.reason}",
                 verdict.category,
+                inner=verdict,
             )
+            findings.append(failed)
+            substitution_ask = substitution_ask or failed
 
     # The read-only fast path must ALSO require no segment has an outside-
     # workspace finding — `_is_read_only` only knows about executables/
@@ -414,12 +504,13 @@ def evaluate_command(
     # ANDed in. `cat file.txt` (a plain in-workspace relative) is unaffected:
     # `_resolve` never even resolves it, so `segment_outside_paths` is empty
     # tuples all the way down and `any(...)` is `False`.
-    if analysis.read_only and not any(analysis.segment_outside_paths):
+    if substitution_ask is None and analysis.read_only and not any(analysis.segment_outside_paths):
         return RuleDecision(
             action="allow",
             reason="Read-only command with all targets inside the workspace.",
             category="benign-dev",
             source="static",
+            named_paths=tuple(dict.fromkeys(named_paths)),
         )
 
     asks: list[RuleDecision] = []
@@ -434,6 +525,7 @@ def evaluate_command(
             # to prevent. Judge it on its reason alone, and never offer a
             # rule for it: there is no shape to generalize.
             asks.append(_ask(segment.opaque_reason, "obfuscation"))
+            findings.append(asks[-1])
             continue
         if not segment.executable:
             continue
@@ -461,6 +553,8 @@ def evaluate_command(
             # state, and the reason text doesn't claim the path is merely
             # "outside the workspace" (there isn't one to be outside of).
             eligible = _is_path_offer_eligible(segment) and bool(roots)
+            named_paths.extend(outside_here)
+            ungranted = False
             for path in dict.fromkeys(outside_here):  # already deduped per-segment; defensive
                 # `match_path` (case/slash-folded on Windows) is what gets
                 # offered, deduped, and checked against `known_path_rules` —
@@ -469,7 +563,10 @@ def evaluate_command(
                 # silences a differently-cased future call.
                 match_path = _normalize_path_key(path, windows=win)
                 key = (segment.executable, match_path)
-                if key in known_path_rules or key in seen_paths:
+                if key in known_path_rules and not segment.misread:
+                    continue
+                ungranted = True
+                if key in seen_paths:
                     continue
                 seen_paths.add(key)
                 offer = _path_rule_offer(
@@ -491,8 +588,22 @@ def evaluate_command(
                         source="workspace",
                         rule_offer=offer,
                         kind="path",
+                        path=path,
                     )
                 )
+            if ungranted:
+                # The verdict comes from the path alone, but `sudo rm -rf
+                # /etc/foo` is still `privilege`: judge the command as well,
+                # and keep only its findings. Stored rules are left out,
+                # because they did not let this segment pass. An "unknown"
+                # here means that no danger rule matched, which adds nothing
+                # to "workspace".
+                judged = _judge_segment(
+                    segment, rules=rules, cwd=cwd, roots=roots, windows=win, depth=_depth
+                )
+                named_paths.extend(judged.named_paths)
+                findings.append(_ask("", "workspace"))
+                findings.append(replace(judged, categories=judged.categories - {"unknown"}))
             continue
 
         if analysis.segment_toolchain_script[i]:
@@ -508,11 +619,13 @@ def evaluate_command(
             known_rules=known_rules,
             known_path_rules=known_path_rules,
         )
+        named_paths.extend(verdict.named_paths)
         if verdict.action == "allow":
             continue
         shape = verdict.shape
         if verdict.rule_eligible and shape is not None and shape in known_rules:
             continue  # Silenced by an existing session/global rule.
+        findings.append(verdict)
         if shape is not None:
             if shape in seen_shapes:
                 continue  # Same elementary command already represented.
@@ -531,21 +644,25 @@ def evaluate_command(
                 )
         asks.append(verdict)
 
+    if substitution_ask is not None:
+        return _with_findings(substitution_ask, findings, named_paths)
+
     if not asks:
         return RuleDecision(
             action="allow",
             reason="Every command in the pipeline is a known-safe development operation.",
             category="benign-dev",
             source="rules",
+            named_paths=tuple(dict.fromkeys(named_paths)),
         )
 
     if len(asks) > _MAX_ASK_PARTS:
-        return _collapsed_ask(asks)
+        return _with_findings(_collapsed_ask(asks), findings, named_paths)
 
     primary = asks[0]
     reason = primary.reason if len(asks) == 1 else "; ".join(a.reason for a in asks)
     parts = tuple(a.parts[0] for a in asks)
-    return replace(primary, reason=reason, parts=parts)
+    return _with_findings(replace(primary, reason=reason, parts=parts), findings, named_paths)
 
 
 def _collapsed_ask(asks: list[RuleDecision]) -> RuleDecision:
@@ -567,7 +684,7 @@ def _collapsed_ask(asks: list[RuleDecision]) -> RuleDecision:
         reason=reason,
         category=asks[0].category,
         source=asks[0].source,
-        parts=(AskPart(reason=reason),),
+        parts=(AskPart(reason=reason, category=asks[0].category),),
     )
 
 
@@ -657,9 +774,21 @@ def find_enforced_asks(
         if shape in known_rules or shape in seen_shapes:
             continue
         seen_shapes.add(shape)
-        parts.append(AskPart(reason=rule.reason, rule_offer=shape if rule.rule_eligible else None))
+        parts.append(
+            AskPart(
+                reason=rule.reason,
+                rule_offer=shape if rule.rule_eligible else None,
+                category=rule.category,
+            )
+        )
 
     return tuple(parts)
+
+
+# Global git options that change the configuration or where git finds its own
+# programs. Either can make a harmless subcommand start another program
+# (`core.fsmonitor`, an alias).
+_GIT_CONFIG_OPTIONS = frozenset({"-c", "--config-env", "--exec-path"})
 
 
 def _judge_segment(
@@ -673,11 +802,111 @@ def _judge_segment(
     known_rules: frozenset[tuple[str, str]] = frozenset(),
     known_path_rules: frozenset[tuple[str, str]] = frozenset(),
 ) -> RuleDecision:
+    """:func:`_segment_verdict`, adjusted for ``git`` and for dispatchers.
+
+    ``git`` is judged by its real subcommand: ``git -C status commit`` is a
+    commit. A program that runs another command (``xargs rm -rf``) keeps its own
+    verdict and reason. The danger categories and the screening path of the
+    command it runs are added to it.
+    """
+    if segment.git_option_values:
+        args = segment.args[segment.git_option_values :]
+        subcommand = args[0].lower() if args and SUB_MARK not in args[0] else ""
+        segment = replace(segment, args=args, subcommand=subcommand)
+    verdict = _segment_verdict(
+        segment,
+        rules=rules,
+        cwd=cwd,
+        roots=roots,
+        windows=windows,
+        depth=depth,
+        known_rules=known_rules,
+        known_path_rules=known_path_rules,
+    )
+    if segment.executable == "git":
+        verdict = _judge_git(segment, verdict)
+    if verdict.action != "allow" and (segment.misread or is_dispatcher(segment)):
+        # The shape names the wrapper or the value of one of its options, not
+        # the command it runs, so a rule for it would cover any command.
+        verdict = replace(verdict, rule_eligible=False)
+    if segment.dispatched is None:
+        return verdict
+    child = _judge_segment(
+        segment.dispatched, rules=rules, cwd=cwd, roots=roots, windows=windows, depth=depth
+    )
+    if child.action != "allow" and (segment.misread or verdict.action == "allow"):
+        # The real command decides: `env -u rm git commit`, `xargs -I ls rm`,
+        # `command rm -rfv x`. A stored rule for it does not count, because it
+        # would allow a command that asked before the options were understood.
+        return replace(child, rule_eligible=False)
+    if verdict.action == "allow":
+        return replace(verdict, named_paths=(*verdict.named_paths, *child.named_paths))
+    categories = (verdict.categories | child.categories) - {"unknown"}
+    category = verdict.category
+    if category == "unknown" and child.action != "allow":
+        category = child.category
+    return replace(
+        verdict,
+        category=category,
+        parts=(replace(verdict.parts[0], category=category),),
+        categories=categories or verdict.categories,
+        screening=ScreeningClass.strictest(verdict.screening, child.screening),
+        named_paths=(*verdict.named_paths, *child.named_paths),
+    )
+
+
+def _judge_git(segment: NormalizedSegment, verdict: RuleDecision) -> RuleDecision:
+    """The verdict on a ``git`` segment, with its global options considered.
+
+    *verdict* was reached from the real subcommand. An option that takes a
+    separate value or changes the configuration turns an allow into an ask. No
+    stored rule covers a command with a global option, because the stored
+    shape could not show it. A ``git`` part that is still ``unknown`` is
+    reviewed first, because it can change ``.git``, which no checkpoint covers
+    (doc/COMMAND_SCREENING.md §3.1); an allowed subcommand that only runs in
+    another place is not.
+    """
+    if verdict.action == "allow":
+        display = f"git {segment.subcommand}".strip()
+        if any(option.split("=", 1)[0] in _GIT_CONFIG_OPTIONS for option in segment.git_options):
+            asked = _ask(
+                f"'{display}' runs with an option that changes git's configuration, which can "
+                "start another program.",
+                "unknown",
+                shape=("git", segment.subcommand),
+            )
+            return replace(asked, screening=ScreeningClass.REVIEW_FIRST)
+        if any(option in GIT_VALUE_OPTIONS for option in segment.git_options):
+            return _ask(
+                f"'{display}' runs with an option that points git at another place.",
+                "unknown",
+                shape=("git", segment.subcommand),
+            )
+        return verdict
+    if segment.git_options:
+        verdict = replace(verdict, rule_eligible=False)
+    if verdict.category == "unknown":
+        verdict = replace(verdict, screening=ScreeningClass.REVIEW_FIRST)
+    return verdict
+
+
+def _segment_verdict(
+    segment: NormalizedSegment,
+    *,
+    rules: tuple[CommandRule, ...],
+    cwd: str,
+    roots: tuple[str, ...],
+    windows: bool,
+    depth: int,
+    known_rules: frozenset[tuple[str, str]] = frozenset(),
+    known_path_rules: frozenset[tuple[str, str]] = frozenset(),
+) -> RuleDecision:
     """One pipeline segment through red flags, the rule table, the default.
 
-    Only ever reached for a segment with no outside-workspace finding of its
-    own — the caller (``evaluate_command``) judges/offers those directly and
-    never calls in here for them (doc/SECURITY_RULES_PLAN.md §2.7). The one
+    The verdict only ever counts for a segment with no outside-workspace
+    finding of its own: the caller (``evaluate_command``) judges/offers those
+    directly, and calls in here for them only to collect their danger
+    categories (doc/SECURITY_RULES_PLAN.md §2.7). The one
     place this function still needs ``known_path_rules`` is its own recursive
     ``evaluate_command`` call for a nested shell (``sh -c "…"``), so a path
     rule silences a wrapped occurrence exactly like a bare one.
@@ -706,8 +935,10 @@ def _judge_segment(
                 _depth=depth + 1,
             )
             if verdict.action != "allow":
-                return _ask(f"Nested shell command: {verdict.reason}", verdict.category)
-            return ok
+                return _ask(
+                    f"Nested shell command: {verdict.reason}", verdict.category, inner=verdict
+                )
+            return replace(ok, named_paths=verdict.named_paths)
         if segment.piped_input:
             return _ask(
                 "The command pipes data into a shell for execution.",
@@ -1026,7 +1257,7 @@ def _is_path_offer_eligible(segment: NormalizedSegment) -> bool:
     deliberate, conservative simplification, not an oversight.
     """
     eligible = _READONLY_EXECUTABLES | _READONLY_CMDLETS | CD_EXECUTABLES
-    return segment.executable in eligible and not segment.writes_file
+    return segment.executable in eligible and not segment.writes_file and not segment.misread
 
 
 def _path_rule_offer(

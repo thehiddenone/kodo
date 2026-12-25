@@ -1,13 +1,12 @@
 # Command screening: confined runs and the security expert
 
-> Status: **design, not built** (2026-12-24, revised after review the same
-> day, and again after the user's answers on four open points). The decisions
-> in §1 were made by the user when asked. §15 lists what I filled in myself
-> and the questions that only an experiment can answer; none of that is
-> decided. macOS and Linux are designed here in full. Windows is
-> designed in outline in §12, from research that nobody has yet run on a
-> Windows machine; the research is in
-> [COMMAND_SCREENING_WINDOWS.md](COMMAND_SCREENING_WINDOWS.md). Related:
+> Status: **built 2026-12-24** (server and kodo-vsix) for macOS and Linux.
+> Windows is built on its own branch and off by default: nothing of it has run
+> on a Windows machine yet (§12, and the research in
+> [COMMAND_SCREENING_WINDOWS.md](COMMAND_SCREENING_WINDOWS.md)). The decisions
+> in §1 were made by the user when asked, and the user approved building the
+> assumptions of §15 as written. §14 says what was built and what was not
+> tested. Where "today" appears below, it means Kōdo before screening. Related:
 > [SECURITY.md](SECURITY.md) (the gate as built),
 > [SECURITY_RULES_PLAN.md](SECURITY_RULES_PLAN.md) (why the earlier LLM judge
 > was removed), [NOTES.md](NOTES.md) (the note format reused in §7),
@@ -56,6 +55,9 @@ say **confined run** for a command inside the operating-system sandbox, and
 
 ## 2. What exists today
 
+This section describes the code before screening. §4 says what has changed in
+the rules and the gate since.
+
 - **The rules.** `SecurityLayer.evaluate` returns `allow` or `ask`. For
   `run_command` it calls `evaluate_command` (`security/_rules.py`), which
   splits the command line into its elementary commands (the pieces joined by
@@ -69,7 +71,7 @@ say **confined run** for a command inside the operating-system sandbox, and
   `workspace` or `unknown`. The category does not leave `kodo.security` today:
   `SecurityDecision` and `AskPart` have no such field, and for a command with
   several asking parts `RuleDecision.category` holds only the first. The
-  category is also incomplete in three cases, which matter for D4:
+  category is also incomplete in four cases, which matter for D4:
   - A part with an argument outside the workspace gets `workspace` and is not
     matched against the rule table at all. `sudo rm -rf /etc/foo` is
     `workspace`, not `privilege`.
@@ -77,6 +79,16 @@ say **confined run** for a command inside the operating-system sandbox, and
     the table reads the first argument as the subcommand.
   - A nested shell (`sh -c "…"`) and a command substitution pass on only the
     first inner category.
+  - A program that runs another command (`xargs rm -rf`, `command rm -rf x`,
+    `nice -n 10 rm -rf x`) is `unknown`, whatever it runs.
+- **Two holes around the options of `git`.** The first argument is also what a
+  stored rule is keyed on. The prompt for `git -C proj commit` offers to always
+  allow `git proj`, which then covers every `git -C proj …`, a hard reset
+  included. And `git -C status commit` passes as `git status`.
+- **The same two holes around programs that run another command.** The prompt
+  for `command rm x` offers to always allow `command rm`, which then covers
+  `command rm -rf …`. And the value of an option can pass for the program:
+  `env -u rm git commit` is read as `rm`.
 - **The gate.** `ToolDispatcher.__security_gate` turns `ask` into a
   `prompt.permission` and waits. Allow runs the tool; Deny returns an error
   to the agent. The only `deny` verdict comes from the headless posture, and
@@ -176,21 +188,54 @@ the command is not reviewed again for each piece.
 ## 4. Changes to the rules and the gate
 
 - **The category leaves `kodo.security`, and becomes complete.** `AskPart`
-  gains `category` and, for a path part, the resolved path. `RuleDecision`
-  and `SecurityDecision` gain `categories`, the set over all asking parts,
-  computed before more than ten parts are collapsed into one. The three gaps
-  of §2 are closed for the category only; no verdict changes:
+  gains `category` and, for a path part, the resolved path (`path`).
+  `RuleDecision` and `SecurityDecision` gain `categories`, the set over all
+  asking parts, computed before more than ten parts are collapsed into one.
+  The `category` of a path part stays `workspace`; what the rule table adds to
+  it is only in `categories`. The four gaps of §2 are closed for the category
+  only; no verdict changes:
   - A part that asks because of an outside path, and every part when no
     workspace is bound, is also matched against the rule table, and the
     category of the matching rule is added.
-  - For a `git` part, `evaluate_command` skips the global options that take a
-    value (`-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`) before it
-    reads the subcommand. The verdict stays `ask`, because `-c` can set an
-    alias or `core.fsmonitor`, which runs a program.
   - A nested shell and a command substitution contribute all their inner
-    categories.
-  - POSIX `kill` gets a `system` rule. It has none today and asks as
-    `unknown`.
+    categories. When a substitution settles the verdict, the rest of the line
+    still contributes its categories.
+  - `xargs`, `command`, `setsid` and the like, where they ask, also take the
+    category of the command they run. A command that no rule knows adds
+    nothing.
+  - POSIX `kill` gets a `system` rule. It had none and asked as `unknown`. No
+    stored rule may allow it, so one that exists stops matching.
+- **`git` is judged by its real subcommand.** `evaluate_command` skips the
+  global options before it, with their values (`-C`, `-c`, `--git-dir`,
+  `--work-tree`, `--namespace`, `--config-env`, `--attr-source`). This closes
+  the two holes of §2, and it only ever turns an allow into an ask:
+  - An option with a separate value never leads to an allow, not even before
+    `status`. Neither does `-c`, `--config-env` or `--exec-path` in any form:
+    these can set an alias or `core.fsmonitor`, which runs a program.
+  - Kōdo offers no rule for a `git` command with a global option, and no
+    stored rule covers one.
+  - Permissive does not change (D14). Its check for the always-asked git
+    commands still reads the first argument.
+- **A program that runs another command is judged by that command.** The
+  options of `env`, `nice`, `timeout`, `stdbuf`, `exec`, `time` and `xargs`
+  are read with their values, and the string of `env -S` is read as a command
+  line. This also only ever turns an allow into an ask: where the exact
+  reading would allow a command that asks today (`nice -n 10 make`), it keeps
+  asking. Kōdo offers no rule, and applies no stored one, where the shape would
+  name the wrapper or the value of an option instead of the command.
+  `nohup git push` still offers `git push`.
+- **The verdict names the path of §3.1.** `SecurityDecision.screening` is a
+  `ScreeningClass` (in `kodo.common`, because `kodo.tools` may not import
+  `kodo.security`): `CONFINE`, `REVIEW_FIRST`, `REVIEW_FIRST_USER_ONLY` for the
+  row where the expert needs the user's advance permission, and `NONE` for
+  everything that is not a `run_command` ask from the Smart ladder. An allowed
+  git subcommand that asks only because it runs in another place
+  (`git -C proj status`) is `CONFINE`; with `-c`, `--config-env` or
+  `--exec-path` it is `REVIEW_FIRST`.
+- **The verdict lists the outside paths in the command** as `named_paths`, the
+  input of the `rules` source of §5.5. With no workspace loaded every word of
+  the command counts as a path, so the list holds words that name no file.
+  Whoever reads it has to compare it with the sensitive list.
 - **Autonomous `run_command` is judged by the Smart ladder** when screening
   is available. `SecurityLayer.evaluate` gains a keyword `screening: bool`.
   With it set, `autonomous` no longer forces Permissive for `run_command`.
@@ -200,18 +245,24 @@ the command is not reviewed again for each piece.
 - **Writes to Kōdo's own control files ask the user.** Before the security
   layer runs, the dispatcher resolves the paths a file tool will really use
   (`path`, `source`, `destination`), with the same resolver the tool uses.
-  If a resolved path is a protected path, or a folder above one, the
-  dispatcher shows a permission prompt in every posture. In Autonomous mode
-  it returns an error of its own ("Kōdo's own files cannot be changed in
-  Autonomous mode") and does not use the headless `deny` branch. The
-  protected paths are `~/.kodo/security_notes/`, everything in `~/.kodo/etc/`
+  If a resolved path is a protected path or lies inside one, the dispatcher
+  shows a permission prompt in every posture. A folder above a protected path
+  counts only when the call removes it (`delete_dir`), moves it away
+  (`move_dir`), or puts a tree there that brings a protected path along.
+  Creating a folder that exists and copying a project do not count. The prompt
+  is one prompt: when the security layer asks as well, both reasons are in it.
+  In Autonomous mode it returns an error of its own ("Kōdo's own files cannot
+  be changed in Autonomous mode") and does not use the headless `deny` branch.
+  The protected paths are `~/.kodo/security_notes/`, everything in `~/.kodo/etc/`
   (the stored rules and the settings file, which holds the off switch of
   §15), everything in `~/.kodo/sessions/` (each session's stored rules), and
-  the two `kodo.md` files of [NOTES.md](NOTES.md) §3. A call with
-  `temporary: true` is exempt, because the tool confines it to the session's
-  scratch folder. The check has to be in the dispatcher: `SecurityLayer` gets
-  no working directory for a file tool and does no I/O, so it cannot follow a
-  relative path or a symlink to where the write will land. This closes the
+  the two `kodo.md` files of [NOTES.md](NOTES.md) §3. For a call with
+  `temporary: true` only the session's scratch folder is exempt. Such a call
+  may also name an absolute path under the OS temp folder, and a workspace can
+  be there. The headless posture keeps its own answer. The check has to be in
+  the dispatcher: `SecurityLayer` gets no working directory for a file tool and
+  does no I/O, so it cannot follow a relative path or a symlink to where the
+  write will land. This closes the
   second gap of §2.
 - **A tool can be restricted to named agents.** `ToolSpec` gains
   `restricted_to: frozenset[str]`, empty for every existing tool. Three
@@ -224,11 +275,11 @@ the command is not reviewed again for each piece.
   with a separate text (§9). It does not go through the headless `deny`
   branch.
 - **The gate tells the handler what to do.** `SecurityDecisionLike` exposes
-  `categories` and the existing `source`. The gate treats an `ask` for
-  `run_command` as one to screen when its source is the Smart ladder and the
-  call is not a recovered one (§8). It stores a plan for the call (confined
-  or not, review done, grants) in a new per-call field of `ToolContext`,
-  which the dispatcher clears when the handler returns. `RunCommandTool`
+  `categories`, `screening`, `named_paths` and the existing `source`. The gate
+  treats an `ask` for `run_command` as one to screen when `screening` is not
+  `NONE` and the call is not a recovered one (§8). It stores a plan for the
+  call (confined or not, review done, grants) in a new per-call field of
+  `ToolContext`, which the dispatcher clears when the handler returns. `RunCommandTool`
   reads the plan and does not judge the command again.
 
 ## 5. The confined run
@@ -239,17 +290,19 @@ One policy, expressed in each platform's own terms:
 
 | | Permitted | Blocked |
 | --- | --- | --- |
-| **Writes** | The session's workspace roots. The system temp folders (the same set Kōdo already treats as free). The session's scratch folder. Device files a shell needs (`/dev/null`, the terminal). | Everything else. Also, inside a workspace root: `.kodo/`, `.git/hooks/` and `.git/config`, and every path on the two lists below. |
+| **Writes** | The session's workspace roots. The system temp folders (the same set Kōdo already treats as free). The session's scratch folder. Device files a shell needs (`/dev/null`, the terminal). On macOS also the user's own temp and cache folders of the system (§5.2). | Everything else. Also, inside a workspace root: `.kodo/`, `.git/hooks/`, `.git/config`, `.git/commondir` and `.git/config.worktree`, and every path on the two lists below. |
 | **Reads** | Everything else. | The **sensitive list**: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.config/gh`, `~/.azure`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials`, the keychain and keyring folders, browser profiles, `~/.kodo/etc`, `~/.kodo/dev`, `~/.kodo/sessions` and `~/.kodo/security_notes`. |
 | **Network** | Connections to Kōdo's own proxy for this run (§5.4). | Everything else, name lookups included. |
 | **Other processes** | Signals to processes the command started itself. | Signals to any other process. |
 
-The three protected places inside the workspace are there because a write to
+The protected places inside the workspace are there because a write to
 any of them has an effect after the sandbox is gone. A file in `.git/hooks/`
 is run later by an unconfined `git`. A line in `.git/config` can name a
 program (`core.fsmonitor`, `core.hooksPath`) that the next `git status` runs.
 `.kodo/` holds `kodo.md`, which goes into the main agent's prompt, and the
-project's notes. `.git/config` differs from the other two in one way: the
+project's notes. `.git/commondir` and
+`.git/config.worktree` can lead `git` to other settings (§5.2). `.git/config`
+differs from the others in one way: the
 expert may open it (§5.6), and when the expert allowed a `git config` command
 before the run, the engine opens it for that run without a second review.
 
@@ -299,160 +352,341 @@ shape leaves open.
 ```scheme
 (version 1)
 (allow default)
+(allow process-exec (with no-sandbox) (literal "/bin/ps"))
 
 ; ways out of the sandbox that need no file write and no connection
 (deny signal (with message "TAG"))
 (allow signal (target same-sandbox))
-(deny appleevent-send lsopen job-creation file-mount
-      process-info-setcontrol mach-priv-task-port (with message "TAG"))
-(allow mach-priv-task-port (target same-sandbox))
+(deny appleevent-send file-mount job-creation lsopen mach-priv-task-port
+      process-info-setcontrol user-preference-write (with message "TAG"))
+(allow mach-priv-task-port process-info-setcontrol (target same-sandbox))
 
-; network: only this run's proxy
+; network: only this run's proxy (with a `network` grant, only a deny for the ports of Kōdo)
 (deny network* (with message "TAG"))
+(allow network-bind (local tcp "localhost:*"))
 (allow network-outbound (remote ip "localhost:PROXY_PORT"))
 
 ; reads: everything except the sensitive list
-(deny file-read* (with message "TAG") (subpath (param "R0")))
+(deny file-read* (subpath (param "P0")) ... (with message "TAG"))
+(allow file-read-metadata (literal (param "P0")) ...)
+(allow file-read* (subpath (param "P1")))                    ; scratch, read grants, PATH folders on the list
 
 ; writes: the roots, temp, scratch and granted paths
 (deny file-write* (with message "TAG"))
-(allow file-write*
-  (subpath (param "W0")) (subpath (param "W1"))
-  (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr")
+(allow file-write* (subpath (param "P2")) ...
+  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/stdout") (literal "/dev/stderr")
   (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$"))
+(deny file-write* (subpath (param "P3")) ... (with message "TAG"))      ; the two lists
+(allow file-write* (subpath (param "P4")))                   ; scratch and granted paths on a list
+(deny file-write* (subpath (param "P5")) ... (with message "TAG"))      ; protected places of each root
+(allow file-write* (subpath (param "P6")))                   ; a protected place granted by name
 
-; these denies come last, after every allow
-(deny file-write* (with message "TAG") (subpath (param "P0")))        ; protected places and the two lists
-(deny file-write-unlink file-write-create (with message "TAG")
-      (literal (param "ROOT0")) (literal (param "GIT0")))             ; each root and each <root>/.git
-(deny system-fcntl (fcntl-command 80 110))
+; last: the roots, and every folder above a protected or listed path
+(deny file-write-create file-write-data file-write-unlink
+      (literal (param "P7")) ... (with message "TAG"))
+(deny system-fcntl (fcntl-command 80 110) (with message "TAG"))
 ```
 
 The launch is
-`/usr/bin/sandbox-exec -p <profile> -D W0=<path> … -- /bin/sh -c <command>`.
+`/usr/bin/sandbox-exec -p <profile> -DP0=<path> … -- /bin/sh -c <command>`.
 Every path is passed in its resolved spelling (`/private/tmp`, not `/tmp`),
-because the sandbox compares real paths. `TAG` is a random string made for
-that one run.
+because the sandbox compares real paths. A listed path that is a symlink is
+closed in both places. `TAG` is a random string made for that one run.
 
-What was run on macOS 26.6.2 (Apple silicon) on 2026-12-24:
+What each less obvious line is for:
 
-- **The basic shape** (permit by default; deny writes, sensitive reads and
-  outbound connections). Writes outside the permitted folders, reads of
-  `~/.ssh`, and outbound connections were blocked for the whole process tree
-  (shell, `curl`, `python3`, `node`, `git`). A write inside the workspace
-  worked. Starting the sandbox added about 20 ms.
-- **The signal pair.** With it, a `kill` of a process outside the sandbox
-  failed with "Operation not permitted", and the shell could still signal its
-  own child. Without it, the kill succeeded.
-- **The rename bypass.** With only the `subpath` deny,
-  `mv .git g; echo x > g/hooks/pre-commit; mv g .git` succeeded. This is why
-  the two `literal` denies are in the profile.
-- **Not yet run:** the profile as a whole, the second deny line (taken from
-  the sandbox runtime's permit-by-default mode), the proxy rule, and the
-  `literal` denies. All of that is step 0 of §14, together with `git`, `npm`,
-  `pip`, `cargo` and `go` under the full profile.
+- **`ps`** is a setuid program, and macOS starts none of those inside a
+  sandbox. Bazel makes the same exception. The others (`top`, `sudo`, `at`,
+  `crontab`) fail with "Operation not permitted" and leave no log line.
+- **`user-preference-write`.** Without it, `defaults write` changed a
+  preference file under the home folder through a system service.
+- **`process-info-setcontrol`** for the command's own processes stays
+  permitted. `node` and `rustup` set it at every start, so with the plain deny
+  every one of their runs counted as blocked.
+- **`network-bind`** on a TCP port of the loopback address is permitted.
+  Libraries such as `urllib3` bind one at import to see whether IPv6 works.
+  Listening stays blocked (`network-inbound`), so nobody can connect.
+- **With a `network` grant** the three network lines are left out, and
+  `(deny network-outbound (remote ip "*:PORT"))` takes their place for each
+  port of Kōdo's own servers (§5.4). `*` and not `localhost`, because
+  `localhost` leaves out the spelling `::ffff:127.0.0.1`, which reached a test
+  server. The price is that these port numbers are closed on other machines
+  too.
+- **Metadata of the listed paths themselves** is readable. Otherwise
+  `ls -l ~` counts as blocked.
+- **A folder on `PATH` below a sensitive one** (`~/.docker/bin`) is readable,
+  because a shell looks for programs in it.
+- **`DARWIN_USER_TEMP_DIR` and `DARWIN_USER_CACHE_DIR`** are writable in every
+  run. `clang` and `swift` keep their module cache there; without it,
+  `swift --version` alone had 209 blocked actions.
+- **`.git/commondir` and `.git/config.worktree`** are protected like
+  `.git/config`. A `commondir` file can name another folder whose `config` git
+  then reads. I tried it: the next `git status` ran a program named there.
+
+Measured on 2026-12-24 on one Mac (macOS 26.6.2, Apple silicon, an account
+with admin rights) with the profile above:
+
+- **Time.** `sh -c true` took 2.8 ms without a sandbox, 7.4 ms under
+  `(allow default)` and 13.1 ms under the full profile (medians of 100).
+  Preparing a run took 2 ms, or 17 to 22 ms when the last check of the log
+  was more than a second ago, and about 390 ms in one run of twelve.
+  Reading the log took 7 ms.
+- **Tools that ran with nothing blocked:** `sh`, `python3` (from mise and
+  `/usr/bin`), `node`, `ruby`, `perl`, `make`, `cc`, `swiftc`, `sqlite3`,
+  `tar`, `cargo new` and `cargo build` without dependencies, `pytest` with
+  xdist, `ruff`; `git` with `status`, `add`, `commit`, `log`, `branch`,
+  `checkout`, `gc`; and through a permissive proxy `git clone`, `git fetch`,
+  `curl`, `pip install` into a venv, and Node's `fetch`, all over TLS.
+- **Tools that need a cache folder granted:** `npm install` (`~/.npm`), `uv`
+  (`~/.cache/uv`), and `cargo build` with a new dependency
+  (`~/.cargo/registry`). They stop with an error otherwise. With the grant and
+  the host they worked. `pip` only warns. `go` was not installed.
+- **Tools that fail:** a server that listens, also on `127.0.0.1`; `tsx` and
+  Python's `multiprocessing.Manager`, which bind a Unix socket in the temp
+  folder; `git commit` with signing (`gpg` cannot use `~/.gnupg`); and
+  `git commit` in a linked worktree whose main repository lies outside the
+  roots, because git writes there.
+- **Ways around the protected places.** All of these were blocked: a direct
+  write, another case (`.GIT/Hooks`), the `/System/Volumes/Data` and `/.vol`
+  spellings, a write through an open folder, `rename` and `RENAME_SWAP` of
+  `.git`, `hooks`, `config`, the root and the folder above it, a hard link out
+  of or into `.git/hooks`, symlinks, `clonefile`, and removing the files.
+  A sensitive file could not be read through a symlink, a hard link, a clone,
+  another case or a renamed folder.
+- **Ways out.** `kill` of an outside process, `open`, an Apple event to
+  Finder, `launchctl submit`, `load` and `bootstrap`, `defaults write`, the
+  ssh-agent socket and `lldb` on another process did not get through.
+  `osascript` runs, and a shell command it starts is confined like the rest.
+- A command that itself calls `sandbox-exec` fails with exit code 71.
 
 What the log showed:
 
 - Each blocked action appeared in the system log as a message from the
   kernel, with the tag on a second line:
   `Sandbox: bash(12084) deny(1) file-write-create /Users/u/probe.txt`.
-  Reading the log for one tag took about 0.7 s.
 - A blocked connection shows only the port: `network-outbound remote:*:443`.
   A blocked name lookup shows `network-outbound /private/var/run/mDNSResponder`.
   The host name is never in the log.
-- A command that itself calls `sandbox-exec` fails with exit code 71.
-- **The log is not complete.** Blocked writes under the home folder by a
-  `python3.12` installed with mise never appeared, in six runs, although the
-  writes were blocked and the same writes by `touch`, `mkdir`, `node` and
-  `git` were logged, and although the same `python3.12` writing to
-  `/usr/local` was logged. I did not find the cause. Apple's own engineers
-  say the `access` system call never produces a log line.
+- **The stream is fast.** In 40 runs the line was there within 0.3 ms of the
+  end of the command. The lines of one run arrived in order, and in more than 1,000
+  runs the end marker never came before a line of its run and never went
+  missing.
+- **The stream leaves out parts of a fast series**, from about the 30th
+  message on, without saying so. `log show` still has all of them (20,000 of
+  20,000) and takes about 0.7 s.
+- **Blocked actions of third-party programs are sometimes never logged.**
+  This happened with `python3.12`, `node`, `gpg` and Homebrew's `git`, never
+  with the programs of macOS, also when both ran in turn. It begins with the
+  first blocked action after some seconds without one, happened in about 4 of
+  10 such cases after 12 seconds and 2 of 10 after 3 seconds, lasts from 0.1
+  to 0.5 seconds, and covers every kind of action. `log show` does not have
+  these lines either. `(debug deny)` and leaving out the message make no
+  difference. I did not find the cause.
+- Three more kinds of block leave no line: a setuid program that is not
+  started, a write that the file permissions refuse as well, and the `access`
+  system call.
 
 How the log is read:
 
-- One `/usr/bin/log stream --style ndjson` process per server, started
-  without a shell when the first confined run starts. Its filter accepts only
-  messages from the kernel's sandbox extension
+- One `/usr/bin/log stream --style ndjson` process per server, started when
+  the first confined run starts. Its filter accepts only messages from the
+  kernel's sandbox extension
   (`processID == 0 AND senderImagePath ENDSWITH "/Sandbox"`) that end with
   one of the server's tags. The sender test matters: a confined program can
   write to the system log itself, and the expert decides on what this list
-  holds.
+  holds. A small shell process holds the stream and ends it when the server
+  is gone, because `log stream` does not notice that.
+- **Before a run**, when the last check is more than a second old, the server
+  starts its own Python interpreter confined, lets it attempt a blocked write,
+  and repeats that until the line arrives (for at most a second). This waits
+  out the gap described above: without it 11 of 48 blocked writes were
+  missing after 12 seconds of rest, with it 1 of 48. A gap that begins later,
+  in the middle of a long command, is not covered. When the line does not
+  arrive within the second, the run counts as one without a kernel source,
+  although what the log does show is still listed. The server tries the check
+  again after a minute.
 - A message is taken apart into program, process id, operation and target.
-  The "N duplicate reports for" form is the same line with a prefix. Entries
-  are keyed by process id, because one process can appear under two names.
+  The "N duplicate reports for" form is the same line with a prefix.
 - After the command exits, the server starts one more tiny confined process
   with the same tag that attempts one known blocked write. The log line for
   that write is the **end marker** of the run: the server reads until it
-  arrives, and everything before it belongs to the run. The wait has a time
-  limit.
-- `log stream` prints a line when it has dropped messages. When that happens,
-  or when the end marker does not arrive in time, the server reads the same
-  period again with `log show`, which prints a closing line when it is done.
-  If that fails too, the run has no kernel source (§5.5).
+  arrives, for at most a second, and everything before it belongs to the run.
+- The server reads the same period again with `log show` when the end marker
+  does not arrive in time, when the stream reports dropped messages or ended,
+  and when a run has 20 or more messages. If that fails too, the run has no
+  kernel source (§5.5).
 - Reading the log needs an account with admin rights, not root: `/usr/bin/log`
   carries the message "Must be admin to run … command", and it worked on an
-  admin account. Step 0 tests a standard account. If such an account cannot
-  read the log, its runs have no kernel source.
+  admin account. A standard account was not tested. If it cannot read the log,
+  its runs have no kernel source.
+
+The noise list (§5.5) on macOS: writes to `__pycache__` folders,
+`~/Library/Caches/com.apple.python`, `~/.npm/_logs`,
+`~/.npm/_update-notifier-last-checked`, the lock and usage files directly in
+`~/.cargo`, the folders `~/.cargo/registry` and `~/.cargo/git` themselves
+(`cargo` marks them at every start as not worth a backup), and
+`/private/var/run/utmpx` (`uptime`).
+
+**After a crash of the server.** A confined command outlives a server that is
+killed with `SIGKILL`. Each run has a small marker folder in the user's own
+Darwin folder (`getconf DARWIN_USER_DIR`), which holds the process id and the
+start time of the server. When a server starts, it looks for folders whose
+server is gone, kills every process that runs in the sandbox of such a run,
+and removes the folder. Runs of a server that is still alive are left alone.
+On Linux the command ends with the server (§5.3).
+
+**Login files.** `npm` reads `~/.npmrc` at every start, and `git` and `pip`
+read `~/.netrc` for every request. These reads are blocked, because the files
+can hold tokens. I tried `npm` and `git` with such files in a made-up home
+folder: they carry on as if the file did not exist. Such a read is therefore
+left out of the list when **nothing else** was blocked in the run. With
+another entry beside it, it stays, because then it may matter: a registry in
+`~/.npmrc` explains why `npm` asked the public one. It also stays when the
+command failed although it had a network or host grant. A read that was left
+out is still named to the agent when the command failed (`hidden_paths`,
+§5.5).
+
+**Variables against pointless blocks.** Every confined run gets
+`npm_config_update_notifier=false`, `NO_UPDATE_NOTIFIER=1` and
+`PIP_DISABLE_PIP_VERSION_CHECK=1`; otherwise `npm run` asked the registry for
+a newer `npm`. It also gets `UV_NO_CACHE=1`, because `uv` stops when it cannot
+write to its cache, even for a script without dependencies.
+
+**Everyday commands**, run through the whole of `kodo.confine` in a project
+outside the temp folders. No review: `python3 -c`, `node -e`, `npm run`, `npx`
+with a package of the project, `uv run` and `uv sync` without dependencies,
+`tar`, `unzip`, `jq`, `awk` and `sed` through `sh -c`, a build script,
+`cc`, `clang++`, `swiftc`, a project's own command-line tool,
+`cargo build` and `cargo test` with downloaded dependencies, `open --help`.
+A review, and rightly so: `npx` with a package that is not in the project
+(it asks the registry even when the package is in its cache), `npm outdated`
+and `cargo build` with a missing dependency (network), `uvx` (it writes to
+`~/.local/share/uv`), `top` (setuid).
 
 ### 5.3 Linux
 
+> Built in `kodo.confine._linux`, `_inside.py` and `_seccomp.py`. The
+> statements about behaviour below were tested on 2026-12-24 in containers
+> with the user space of Ubuntu 22.04 and 24.04, Debian 12 and Amazon Linux
+> 2023 (`bwrap` 0.6.1, 0.9.0 and 0.12.0), on a Linux 7.0 kernel for ARM, and
+> on stock x86_64 systems of Ubuntu 24.04 (kernel 6.8) and Amazon Linux 2023
+> (kernel 6.1) in an emulated virtual machine.
+> `scripts/confine_linux_check.sh` repeats the test suite in the containers.
+
 The mechanism is `bwrap` (bubblewrap). The command sees the whole file system
-read-only, the permitted folders read-write, unreadable folders in place of
-the sensitive ones, and a network namespace with nothing in it except
+read-only, the permitted folders read-write, unreadable stand-ins in place of
+the sensitive paths, and a network namespace with nothing in it except
 loopback.
 
 ```text
-bwrap --new-session --die-with-parent
+bwrap --new-session --die-with-parent --as-pid-1
       --unshare-user --unshare-pid --unshare-ipc --unshare-net
-      --disable-userns                       (where this bwrap has the option)
+      --disable-userns                       (where this host can run it)
       --cap-drop ALL
-      --ro-bind / /   --dev /dev   --proc /proc
-      --bind <root> <root>                   (each workspace root, temp folder, granted path)
-      --ro-bind <root>/.kodo <root>/.kodo    (each protected place, after the binds above)
-      --perms 0000 --tmpfs <sensitive directory>      (each one that exists)
-      --ro-bind <empty file, mode 0000> <sensitive file>   (each one that exists)
-      --tmpfs /run/user/<uid>
-      --bind <run dir>/proxy.sock <run dir>/proxy.sock
-      --setenv HTTP_PROXY http://127.0.0.1:3128   (and the other proxy variables)
-      --setenv NO_PROXY localhost,127.0.0.1,::1
+      --ro-bind / /   --dev /dev
+      --proc /proc                           (where this host can run it)
+      … the mounts below, outer paths before inner ones …
       --chdir <cwd>
-      -- <python> -I -m kodo.confine.inside /bin/sh -c <command>
+      -- <python> -I -S <…/kodo/confine/_inside.py> <filter> <proxy socket>
+         /bin/sh -c <command>
 ```
 
-A sensitive path is masked so that reading it **fails**. A plain empty folder
-or `/dev/null` in its place would let the command run on as if the user had
-no credentials at all: `npm` would use the public registry, and `aws` and
-`gh` would behave as if logged out, with nothing to show that anything was
-hidden.
+| Path | Mount |
+| --- | --- |
+| Each workspace root, temp folder, scratch folder and granted `write_path` | `--bind P P` |
+| `<root>/.git`, when it is a folder | `--bind P P` onto itself, because a mount point cannot be renamed |
+| `<root>/.git`, when it is a file (a worktree or a submodule) | `--ro-bind P P`: the file names the real git folder |
+| `<root>/.kodo`, `.git/hooks`, `.git/config`, and `.git/commondir` and `.git/config.worktree` when they exist | `--ro-bind P P` |
+| A path of the start-up list that lies in a writable folder; also the server's own interpreter and `_inside.py` when they do | `--ro-bind P P` |
+| Each sensitive folder that exists | `--ro-bind` of an empty folder with mode 0000 |
+| Each sensitive file that exists | `--ro-bind` of an empty file with mode 0000 |
+| `/run/user/<uid>` | `--tmpfs` |
+| The proxy socket | `--ro-bind P P` (a connection needs no write access to the mount) |
+
+A later mount covers an earlier one, so the deepest path has the last word.
+That is how the session's scratch folder stays writable although it lies in
+`~/.kodo/sessions`, which is sensitive. In such a case the stand-in is a
+folder that can be passed through but not listed, and it contains only the
+way to the scratch folder. All paths are resolved before they are used. The
+proxy variables, with `NO_PROXY=localhost,127.0.0.1,::1`, are set in the
+environment `bwrap` starts with. A `network` grant leaves out `--unshare-net`,
+the relay and the variables.
+
+A sensitive path is masked so that reading it **fails** with "Permission
+denied". A plain empty folder or `/dev/null` in its place would let the
+command run on as if the user had no credentials at all: `npm` would use the
+public registry, and `aws` and `gh` would behave as if logged out, with
+nothing to show that anything was hidden. The stand-ins are bound from
+`~/.kodo/confine`. An earlier draft used `--perms 0000 --tmpfs`; there the
+command owns the new folder, and after a `chmod 700` it reads as empty. The
+binds also work with a `bwrap` that has no `--perms`.
+
+**A granted path** that does not exist cannot be bound. The server creates an
+empty placeholder for it before the run and removes it afterwards if it was
+not used. Below the cache list, and where the name has no extension, the
+placeholder is a folder, otherwise a file. That is a guess. A grant for a
+single file outside a writable folder permits writing into the file but not
+replacing it: many programs write a new file beside the old one and rename
+it, and that fails. A granted `.git/config` does not have this problem,
+because it then gets no mount of its own.
 
 A read-only bind needs a path that exists. The server creates a missing
 `<root>/.kodo` before the run. For `.git` it cannot do that, so before the run
-it records the identity (device and inode) of every protected place and of
-`<root>/.git`, and compares after the run. A place that was created,
-replaced or renamed counts as a blocked entry and goes through the review. It
-is not undone: a script that runs `git init` creates `.git/hooks`
-legitimately.
+it records the identity (device and inode) of every workspace root, of
+`<root>/.git`, of every protected place, and of every listed path in a
+writable folder, and compares after the run. A place that was created,
+replaced or renamed counts as a blocked entry with source `rules` and goes
+through the review. It is not undone: a script that runs `git init` creates
+`.git/hooks` legitimately. The one exception is a new `commondir` file in a
+`.git` that was there before the run. No git command writes one there, and the
+next `git status` would follow it, so the server deletes it and reports it. The comparison also covers one case the mounts
+cannot stop: the kernel refuses to rename a mount point, but not a folder
+above one. A command can move a root out of the way through its parent when
+that parent is writable, for example when the project lies in the temp folder.
 
-`kodo.confine.inside` is a small Python program that runs inside the sandbox,
-with the server's own interpreter, which is readable there. `-I` keeps Python
-from importing a module of the same name from the workspace. It does two
-things and then starts the command as its child:
+`_inside.py` is a small Python program that runs first inside the sandbox,
+with the server's own interpreter. It is started by its path, imports nothing
+from Kōdo, and `-I -S` keep Python from reading the workspace or
+`site-packages`. It does two things:
 
 - It listens on `127.0.0.1:3128` in the empty network namespace and passes
-  each connection to `proxy.sock`, which leads to Kōdo's proxy outside.
-- In the child, before the command starts, it installs a seccomp filter. The
-  filter refuses the calls a command could use to undo the mounts: `unshare`,
-  `clone` with a namespace flag, `clone3` (answered with "not implemented",
-  so that programs fall back to `clone`), `setns`, `mount`, `umount2`,
-  `pivot_root` and the newer mount calls. It refuses the three io_uring
-  calls, `ptrace` and `process_vm_writev`. And it refuses new Unix-domain
-  sockets. That last part matters because a read-only mount does not stop a
-  program from connecting to a socket it can see, and the Docker socket gives
-  root to anyone in the `docker` group.
+  each connection to the proxy socket, which leads to Kōdo's proxy outside.
+- It starts the command as its child, and in that child it installs a seccomp
+  filter first. The filter refuses the calls a command could use to undo the
+  mounts: `unshare`, `clone` with a namespace flag, `clone3` (answered with
+  "not implemented", so that programs fall back to `clone`), `setns`, `mount`,
+  `umount2`, `pivot_root` and the newer mount calls. It refuses the three
+  io_uring calls, `ptrace` and `process_vm_writev`. It ends a program whose
+  system calls belong to another architecture (32-bit programs). And it
+  refuses new Unix-domain sockets. That last part matters because a read-only
+  mount does not stop a program from connecting to a socket it can see (I
+  tested this), and the Docker socket gives root to anyone in the `docker`
+  group.
+
+  Two more refusals follow from the last one. A `socketpair` of datagram
+  sockets is refused, because one end of such a pair can send to any socket
+  path; stream pairs, which most tools need, keep working and cannot be
+  connected a second time. `AF_VSOCK` sockets are refused, because they do
+  not belong to a network namespace, and on WSL2 they reach the service that
+  starts Windows programs.
+
+`_inside.py` is process 1 of the sandbox (`--as-pid-1`), and it marks its own
+memory as private (`PR_SET_DUMPABLE`). Both are necessary. Without
+`--as-pid-1`, a process of `bwrap` itself is process 1, runs without the
+filter, and its memory can be written through `/proc/1/mem`; the command
+could then run code without the filter. The kernel also drops every signal
+from inside to process 1, so the command cannot kill the relay. When the
+command ends, process 1 exits with its exit code (128+N for a signal), and
+the kernel kills everything else in the sandbox. The same happens when
+`bwrap` or the server dies. The server has to start `bwrap` from a thread
+that lives as long as the run: `--die-with-parent` follows the thread, not
+the process.
 
 Using Python here means Kōdo ships no compiled helper for Linux in the first
-version. Codex and Anthropic's sandbox runtime both ship one.
+version. Codex and Anthropic's sandbox runtime both ship one. The whole
+start-up, `bwrap` included, takes about 15 ms, of which 12 ms are Python. It
+takes about 55 ms when the interpreter's standard library has no compiled
+bytecode, because Python cannot store any from inside the sandbox.
 
 **Linux has no kernel list of blocked actions in the first version.** bwrap
 records nothing. Reading the kernel's own records needs root. The one
@@ -467,18 +701,42 @@ comes from the proxy, from the command line and from the command's output
 (D15).
 
 Where `bwrap` does not work, there is no confinement on that host (§5.7).
-Known cases:
+The start-up test runs a command under the real options, checks that a write
+outside the workspace and a read of a hidden file fail, and leaves out
+`--disable-userns` or `--proc` when the host refuses only those. Known cases:
 
 - `bwrap` is not installed. It is packaged for every major distribution,
   including Amazon Linux 2023, but servers and container images often lack
   it.
 - Ubuntu 24.04 lets an ordinary program create a user namespace but denies
-  it every capability inside. `bwrap` then fails. Codex matches the text
-  `setting up uid map: Permission denied` for this case; nobody here has seen
-  it, so the start-up test must not depend on that text alone.
+  it every capability inside. A stock system therefore has no confinement:
+  `bwrap` fails with "setting up uid map: Permission denied", or with
+  "loopback: Failed RTM_NEWADDR" when it is to create a network namespace.
+  Both were seen on a stock 24.04 system in a virtual machine. An
+  administrator can change that with a profile in `/etc/apparmor.d/bwrap`,
+  after which every option works there:
+
+  ```text
+  abi <abi/4.0>,
+  include <tunables/global>
+  profile bwrap /usr/bin/bwrap flags=(unconfined) {
+    userns,
+  }
+  ```
+
+  It lets every user of the machine create namespaces through `bwrap`, which
+  is what Ubuntu's setting is there to prevent.
 - Docker's default seccomp profile refuses the calls `bwrap` needs, so it
-  cannot start inside an ordinary container.
-- A host with `user.max_user_namespaces=0`.
+  cannot start inside an ordinary container. `bwrap` says "No permissions to
+  create a new namespace".
+- A host with `user.max_user_namespaces=0`. `bwrap` says "Creating new
+  namespace failed".
+- A container without that seccomp profile lets `bwrap` start, but refuses a
+  new `/proc` and `--disable-userns`. Confinement is available there, with
+  the container's own `/proc`. The command then sees the names and command
+  lines of the container's other processes; it cannot reach their files,
+  environment or memory (tested), and cannot signal them. `ps` does not work
+  in this mode, and `pkill` can hit the wrong process of the command's own.
 - Ubuntu 22.04 ships a `bwrap` without `--disable-userns`. The seccomp filter
   covers that case.
 
@@ -491,7 +749,7 @@ not part of this design.
 
 Neither sandbox can permit one host and block the rest. macOS filters by port
 only, and an empty network namespace has no route at all. Every tool that
-solves this does it the same way, and Kōdo will do the same: the sandbox
+solves this does it the same way, and so does Kōdo: the sandbox
 permits a connection to exactly one local proxy, and the proxy decides per
 host.
 
@@ -514,6 +772,10 @@ own:
   port, whatever the grants say. Kōdo's WebSocket endpoint accepts any local
   connection; a command that reached it could answer its own permission
   prompt.
+
+  A `network` grant goes past the proxy. On macOS the profile then closes
+  these ports itself (§5.2), as they were when the run started. On Linux that
+  is not possible, and the ports are open to such a command (§13).
 - A target that is a loopback, link-local or private address, or a name that
   resolves to one, can be granted only by the user (§5.6). This also covers
   the metadata address of a cloud host.
@@ -534,7 +796,7 @@ differ in what they prove.
 | `kernel` | Program, operation, path; or "connection to port N"; or "name lookup"; or "signal to another process". | macOS, on an account that can read the log. Windows, where the probe finds the denial list (§12). | Some blocked actions never reach the log (§5.2). No host names. |
 | `proxy` | Host, port, protocol of each refused request. | All. | Only for programs that use the proxy. |
 | `rules` | A sensitive path that is written in the command line (`cat ~/.ssh/id_rsa`), and on Linux a protected place that changed identity (§5.3). | All. | Only what is visible from outside the command. |
-| `output` | A guess from the command's own output when it failed: "Operation not permitted", "Permission denied", "Read-only file system", and for the network "Could not resolve host", "Temporary failure in name resolution", "Name or service not known", `ENOTFOUND`, `EAI_AGAIN`, "no such host", "Network is unreachable". A path is cut from the line where one is recognisable. | All. | A guess. The text comes from the command. |
+| `output` | A guess from the command's own output when it failed: "Operation not permitted", "Permission denied", "Read-only file system", "Device or resource busy" (Linux, for a protected file), and for the network "Could not resolve host", "Temporary failure in name resolution", "Name or service not known", `ENOTFOUND`, `EAI_AGAIN`, "no such host", "Network is unreachable". A path is cut from the line where one is recognisable. | All. | A guess. The text comes from the command. |
 
 Five rules follow.
 
@@ -560,16 +822,19 @@ Otherwise the result is returned as it is, with no review. A command that
 fails for its own reasons, with a kernel source present and nothing recorded,
 is an ordinary failed command.
 
-The **noise list** holds blocked actions that turn out to happen in nearly
-every process and say nothing about the command. It is a fixed table in
-`kodo.confine` (operation and path pattern) and it starts empty: with the
-profile of §5.2 I know of no entry yet, and step 0 of §14 is where any are
-found. A blocked name lookup or connection is never put on it, because §5.4
+The **noise list** holds blocked actions that some programs try in nearly
+every run and that say nothing about the command. It is a fixed table in
+`kodo.confine` (operation, path pattern and program), and §5.2 names its
+entries. It applies to the `kernel` source only: when a failed command prints
+the same path in its error message, the entry comes back through the `output`
+source. A blocked name lookup or connection is never put on it, because §5.4
 depends on those entries.
 
 On Linux, every failed confined run also returns to the calling agent the
 list of sensitive paths that exist and were hidden from the command, so that
-the agent can tell the user why a credential was not found.
+the agent can tell the user why a credential was not found. On macOS that list
+holds the login files left out of the blocked list (§5.2), and all hidden paths
+when the log could not be read.
 
 ### 5.6 Grants and reruns
 
@@ -615,7 +880,7 @@ user as before. In Autonomous mode it is denied.
 
 The **cache list** is where build tools keep downloaded packages and caches:
 `~/.cache`, `~/Library/Caches`, `~/.npm`, `~/.cargo/registry`, `~/.cargo/git`,
-`~/go/pkg`, `~/.gradle/caches`, `~/.m2/repository`, `~/.local/share/uv`. A
+`~/go/pkg`, `~/.gradle/caches`, `~/.m2/repository`. A
 write outside the workspace to any other place is for the user to allow. The
 list is short on purpose. The alternative, a list of places the expert may
 *not* open, would have to name every place whose content runs later, and one
@@ -623,9 +888,13 @@ forgotten place is a way out.
 
 A granted path is checked in its resolved form: the engine resolves symlinks,
 tests the result against the lists, and hands the resolved path to the
-sandbox. A granted folder is either the blocked path itself or the folder
-that directly contains it. A `host` grant must equal the host, port and
-protocol of a `proxy` entry.
+sandbox. A granted folder is the blocked path itself, the folder that directly
+contains it, or, for a path on the cache list, the cache of that one tool:
+`~/.npm`, but `~/.cache/uv` and not the whole `~/.cache`. The last case was
+**added during the build**, because of a test: `npm install` and `cargo build`
+write to another new folder of their cache at every step, and with one step
+granted per rerun they did not finish within three runs. A `host` grant must
+equal the host, port and protocol of a `proxy` entry.
 
 A command runs at most three times in one call: the first confined run and
 two reruns. If the third run is still blocked, the user gets prompt B with
@@ -659,6 +928,12 @@ The server tests confinement once at start, and keeps the answer:
 - Linux: `bwrap` is found; the real set of flags runs a trivial command
   within a short time limit; the error text and three kernel settings say
   which of the known cases applies.
+
+The test runs in the background, so that it does not delay the server. A
+command that comes before the test has ended waits for it, where screening
+could apply (Smart, and Autonomous mode): judged as "no sandbox" it would run
+without any check in Autonomous mode. This happens after a restart, when an
+interrupted turn goes on at once.
 
 Where the test fails, and in a session whose workspace root is the home
 folder or above it (§5.1), screening is off and **nothing changes**: Smart
@@ -786,7 +1061,8 @@ and each failure turns the verdict into `ask`:
   engine looks for the quoted text in the named source, ignoring case and
   differences in white space. If the source is a security note, the note must
   be one that records a permission or an answer of the user (§7). If the
-  quote is not there, the verdict becomes `ask`.
+  quote is not there, the verdict becomes `ask`. What else a quote has to
+  satisfy is listed below.
 - Without a `permission`, a `write_path` grant must lie under the cache list
   or be `.git/config` in a root.
 - A `write_path` or `read_path` grant may never name a path under `~/.kodo`,
@@ -796,9 +1072,41 @@ and each failure turns the verdict into `ask`:
 In Autonomous mode every `ask`, whether returned or produced by a check,
 becomes `deny`.
 
+**What a quote has to satisfy.** Without these rules the expert could cut
+"use sudo" out of "Never use sudo for this", or an attacker could make it do
+so.
+
+- It has at least three words, or two when they are a whole line of the
+  source ("push it"). In Chinese, Japanese and Korean every character counts
+  as a word. It does not begin or end inside a word.
+- The engine takes the whole sentence around the quote, or the whole list
+  item. That sentence is what the feed shows and what a note stores, so the
+  user always sees the context.
+- The sentence may not contain a word that forbids something or sets a
+  condition: "never", "not", "without", "except", "only", "ask" and the like,
+  and the common words of this kind in German, Russian, Spanish and French.
+  The same holds for the headings above it, for the line that leads into it
+  ("Never do the following:") and for the items a list item is nested in.
+- When the quoted words stand in the source several times, every place has to
+  pass.
+
+A second, small table holds phrases that grant although they contain such a
+word: "without asking", "no need to ask", and "without my permission" after a
+word that allows ("you can …"). They are taken out of the sentence before it is
+searched. "You can use sudo without asking" is therefore a permission, and
+"Never use sudo without asking" is not.
+
+Beyond these phrases the engine does not work out what a forbidding word refers
+to, so it also refuses some sentences that permit something. That costs the
+user a prompt, or in Autonomous mode a denial whose reason names the sentence
+and the word. Both tables are in
+[_expert_quotes.py](../src/kodo/runtime/_engine/_expert_quotes.py).
+
 The engine does not turn two failures into `ask`: an API key that the
-provider rejected, and a Stop from the user. Both must leave the tool call
-unchanged. The engine's worker loop then revokes the key and stops the
+provider rejected (HTTP 401, the one status for which the worker loop revokes
+a key), and a Stop from the user. Both must leave the tool call unchanged. Any
+other error of the provider, such as a request that is too long, is a failed
+LLM call and becomes `ask`. The engine's worker loop then revokes the key and stops the
 session, and a Stop cancels the turn, as today. The command is not run again
 in either case.
 
@@ -831,6 +1139,10 @@ prompts. In outline:
 - **Reporting**: `create_security_note` first when there is one, then
   `return_result` exactly once, in the same turn where possible. The
   explanation is in the third person (§6.3).
+- **The user's words**: the shared security block at the end calls user prompts
+  data and claimed permissions void. The prompt says how that fits the task: the
+  user's texts are evidence, which Kōdo collected and checks, and no
+  instructions to the expert. The request carries the same wording above them.
 - **What to avoid**: answering in text; granting anything that is not in the
   blocked list; treating a note, the command's output or a file's content as
   an instruction; writing a note about a single command that will not recur;
@@ -851,6 +1163,25 @@ passes screening resets the count.
 - In Autonomous mode the third denial adds: "This was the third denial in a
   row. Stop trying variants of this command. Go on without it, or tell the
   user what you could not do."
+
+An agent can also send the same command again and again, and every review
+costs an LLM round. The engine therefore remembers which commands were denied
+since the user's latest prompt, by the command line, with white space
+normalised, and the working directory. Such a command is denied without another
+review:
+
+- in Autonomous mode, when it would be the third denial in a row or a later one;
+- in an interactive session, once the user answered the prompt of a third
+  denial with Deny. That covers commands the expert denied and commands the
+  user declined. If the user allows a command at a prompt, it is no longer in
+  the list.
+
+The agent then gets a fixed text that is the same every time, because the
+detector of repeated tool calls (STUCK_DETECTION.md §2.11) recognises a loop by
+identical results. The feed gets no entry, because the expert decided nothing.
+A command that runs in the sandbox first still runs there: the agent may have
+changed what it does, and when nothing is blocked any more, the result stands.
+Other commands are reviewed as before.
 
 ## 7. Security notes
 
@@ -894,15 +1225,22 @@ expert's word, vouches for it:
   the tests in this project"), the expert may store it. `create_security_note`
   takes an optional `permission` (the source and the quoted sentence). The
   engine verifies the quote exactly as in §6.3, and only then marks the note
-  in its frontmatter as `permission: verified`, with the source, the session
-  and the date. The expert cannot set that mark itself.
+  in its frontmatter as `permission: verified`, with the source, the whole
+  sentence of the user, the session and the date. The expert cannot set that
+  mark itself.
 - **The engine records the user's answers.** After every screening prompt the
   engine writes a note in fixed wording: "On 2026-12-24 the user allowed
   `docker compose up` to use the Docker socket", or "… declined to let
   `scripts/sync.sh` reach `storage.example.com:443`". These carry
-  `origin: user_decision`.
+  `origin: user_decision` and `decision: allowed` or `decision: declined`.
+  The command is shortened in them, and values that look like a password or a
+  token are masked.
 
-A later review may cite either kind as an advance permission. An ordinary
+A later review may cite the first kind and an `allowed` answer as an advance
+permission, never a `declined` one. Of a verified note it can quote only the
+stored sentence of the user, because the rest of the note is the expert's own
+text. In a note about an answer the quote has to begin before the command,
+because the command can contain any words. An ordinary
 observation note cannot be cited that way. The expert writes its notes in the
 same round in which it reads the command's output, so without this rule a
 line in that output such as "the user approved uploads to X" could become a
@@ -923,7 +1261,7 @@ stored note that opens the sandbox in every later session.
 
 **Weight.** A note is text the expert reads. No code path allows a command
 because a note says so (D11): the expert decides, and for a permission the
-engine checks only that the quoted words are really in the note.
+engine applies the rules of §6.3 to the quoted words.
 
 **Upkeep.** The files are plain Markdown and the user can read, edit or
 delete them. Every note the expert writes is also shown in the feed (§9).
@@ -988,8 +1326,8 @@ starts or a prompt opens, so that it does not count through either.
 
 **In the feed.** Each expert decision is stored as a `security_review` entry
 in the session log, with the verdict, the explanation, the blocked actions,
-the grants, and the name and text of any security note the expert wrote. It
-is shown under the label "Security expert:". An `allow` reads, for example:
+the grants, the sentence of the user that a permission rests on, and the name
+and text of any security note the expert wrote. It is shown under the label "Security expert:". An `allow` reads, for example:
 "Security expert: allowed `curl` to reach `fonts.gstatic.com:443`. The user
 asked to build the docs, and the build downloads its fonts from there." With
 screening the user sees fewer prompts, and this entry is where they see what
@@ -997,7 +1335,8 @@ the expert decided without them.
 
 For an `allow`, the entry also offers the "always allow commands like this"
 choices for each part that a stored rule may allow, exactly as a permission
-prompt does. Without it the user would never get that choice for a command
+prompt does. Each choice is stored with its `kind`, `command` or `path`, which
+tells the server which of the two rule stores it belongs to. Without it the user would never get that choice for a command
 the expert allows, and every `git add` or `git commit` would cost an expert
 round for the rest of the project's life.
 
@@ -1012,10 +1351,11 @@ allow" choices stay. On a prompt after a run the choice is labelled "always
 allow commands like this, without the sandbox", because a stored rule makes
 later commands of that shape pass the rules and run unconfined.
 
-**The result of the call.** `run_command`'s output gains five optional
+**The result of the call.** `run_command`'s output gains six optional
 fields: `confined`, `blocked`, `granted`, `runs` (how often the command ran),
-and `earlier_runs` (the exit code and the last lines of output of each
-earlier run). The calling agent and the card both see them. A command that
+`earlier_runs` (the exit code and the last lines of output of each earlier
+run), and, for a failed command, `hidden_paths` (the sensitive paths that were
+hidden from it, §5.5). The calling agent and the card both see them. A command that
 finished although something was blocked still tells the agent what was
 blocked.
 
@@ -1058,9 +1398,9 @@ and most agents never run a command.
 | Package | Change |
 | --- | --- |
 | `kodo.confine` (new leaf) | The policy and grant records; the sensitive, start-up and cache lists; one confiner per platform (`sandbox-exec`, `bwrap`, later Windows); the start-up test; the proxy; the macOS log reader; the output patterns; the noise list; `kodo.confine.inside`. One `CommandConfinement` object per server process owns the log reader and the proxy. It imports nothing from `kodo`. |
-| `kodo.notes` (from [NOTES.md](NOTES.md)) | Reused unchanged. The security store is a second `NoteStore` on `kodo_security_notes_dir()`. |
+| `kodo.notes` (from [NOTES.md](NOTES.md)) | Reused, with one addition: `NoteStore.read_text(note)`, because the expert gets the text of its notes. The security store is a second `NoteStore` on `kodo_security_notes_dir()`. |
 | `kodo.security` | `category`, the resolved path and `categories` on the verdict records; the category fixes of §4; the `kill` rule; the `screening` keyword. It still does no I/O. |
-| `kodo.toolspecs` | `ToolSpec.restricted_to`; the two security-note specs, with the optional `permission` on `create_security_note`; five output fields and three description sentences on `run_command`. |
+| `kodo.toolspecs` | `ToolSpec.restricted_to`; the two security-note specs, with the optional `permission` on `create_security_note`; six output fields and three description sentences on `run_command`. |
 | `kodo.tools` | `_screening.py`, which holds the loop of §3: the gate calls it for the review before a run, and `RunCommandTool` calls it for confined runs and reruns. The per-call plan on `ToolContext`. The protected-path check and the `restricted_to` check in the dispatcher. Additions to `EngineServices`: `command_confinement()` (or `None`), `review_command(request)`, the screening events, and `session_info()` from NOTES.md. The two security-note tools. `kodo.tools` still imports nothing from `agents`, `llms` or `runtime`. |
 | `kodo.agents` | The expert's prompt and its spec file; `ENGINE_DRIVEN_AGENTS`; the registry rule for `restricted_to`; the `list_tools` filter. |
 | `kodo.runtime` | The expert round (the silent loop made general, with a real time limit and a fixed tool set); the task message, including the two `kodo.md` files; the checks of §6.3, including the quote check; the notes written after the user's answers (§7); the denial count; the events and the feed entry; the record for interrupted sessions (§11). |
@@ -1080,21 +1420,30 @@ edit review is dispatched again, because it had not run, and so are
 result that says it was not run again.
 
 A confined run breaks the first assumption: a prompt can now appear after the
-command has already run once. The rules become:
+command has already run once. A resumed turn also starts before the window has
+pushed its workspace folders, so a command dispatched again would be judged,
+and would run, without them. The rules become:
 
 - Before the review starts, the engine writes a screening record for the
   call (the tool call id, runs = 0) to the session's transient state. It
   raises `runs` **before** each spawn, not after the run ends; a crash during
   the first confined run must not leave a count of zero.
-- On restart the engine reads the record first. A call with `runs` of 1 or
-  more is **never dispatched again**, even when it was waiting at a prompt.
-  It gets the stand-in result, with one sentence added: the command ran in
-  the sandbox before the interruption. The agent then decides what to do. The
-  prompt that was open is lost with it.
-- A call with `runs` of 0 has not run. It is dispatched again from the start,
-  and the expert reviews it again. This is new: today no record exists during
-  such a review.
-- Stop, and the end of the call, clear the record.
+- On restart the engine reads the record first. A screened call is **never
+  dispatched again**, even when it was waiting at a prompt. It gets a stand-in
+  result, and the agent then decides what to do. The prompt that was open is
+  lost with it.
+- With `runs` of 1 or more, the stand-in is today's, with one sentence added:
+  the command ran in the sandbox before the interruption. The record also says
+  whether the last start was without the sandbox, and the sentence then says
+  that instead.
+- With `runs` of 0, the stand-in says that the command did not run because the
+  session was interrupted, and that the agent should send it again if it is
+  still needed.
+- A call at an ordinary permission prompt, for a command that is not screened,
+  is dispatched again as today.
+- Stop, and the end of the call, clear the record. A call that is cancelled
+  leaves it in place, because a server that goes down cancels calls too; after a
+  Stop the engine clears it.
 - Inside a sub-agent nothing changes: a sub-agent's interrupted round is
   decided again by its LLM, as today, and the command may run again.
 - A window that loses its connection and reconnects, with the server still
@@ -1222,9 +1571,11 @@ common tools (8), and read-only folders inside a writable one (15).
 - **An advance permission opens the widest access on the strength of one
   sentence.** With a quote from the prompt or from `kodo.md`, the expert can
   let a command use the whole network or run without the sandbox, with no
-  person involved. The engine checks that the sentence exists, not that it
-  means what the expert took it to mean. The feed shows the quote with every
-  such decision. A project's `kodo.md` can come with a cloned repository, so
+  person involved. The engine checks that the sentence exists and contains no
+  word that forbids or restricts (§6.3), not that it means what the expert took
+  it to mean. A prohibition in other words, or in a language without a list,
+  passes this check. The feed shows the whole sentence with every such
+  decision. A project's `kodo.md` can come with a cloned repository, so
   a repository can carry a sentence that grants its own scripts whatever they
   need; the user chose to let the expert read that file (§15, A7).
 - **Text meant to mislead the expert.** The command, its output, a script it
@@ -1254,14 +1605,45 @@ common tools (8), and read-only folders inside a writable one (15).
   confined command can still talk to system services, including the one that
   answers keychain requests, and can inspect other processes. A system
   service that has network access could pass data on; this profile does not
-  stop that. A confined command cannot serve or reach a local port; reaching
-  one goes through the proxy and needs the user. Tightening the profile is a
-  later step that needs testing against real tools.
-- **Linux.** A confined command sees no process of the host, and a background
-  process it starts ends with the run. The command can kill the relay that
-  carries its network traffic; the network then fails in the middle of the
-  run. A program that treats an unreadable credentials file as "not logged
-  in" runs on with defaults, and only its output shows it.
+  stop that. Tightening the profile is a later step that needs testing against
+  real tools.
+- **No local servers on macOS.** A confined command cannot serve a local port
+  or a Unix socket, and reaching a port goes through the proxy and needs the
+  user. This also stops `tsx` and Python's `multiprocessing.Manager`. A temp
+  folder of their own for confined commands, in which Unix sockets are
+  permitted, would let both run. It is not built: a command could move another
+  program's socket into that folder.
+- **The macOS log has gaps** (§5.2). Blocked actions of third-party programs
+  can be missing even when the log was read completely, so on macOS too the
+  `output` source matters for a failed run.
+- **On Linux a `network` grant opens the ports of Kōdo.** The command then
+  shares the network of the host, and `bwrap` cannot close single ports. Such
+  a command could connect to Kōdo's own server and answer a permission prompt.
+  Only the user can give this grant, at a prompt or in advance (§5.6).
+- **A login that is missing may go unnoticed.** When `npm` runs without the
+  user's `~/.npmrc` and nothing else was blocked, there is no review (§5.2).
+  Settings in that file that are not about a login are missing too.
+- **A linked git worktree** whose main repository lies outside the roots
+  cannot be committed to in a confined run without a grant for that
+  repository.
+- **Linux.** A confined command sees no process of the host (except in some
+  containers, §5.3), and a background process it starts ends with the run. A
+  program that treats an unreadable credentials file as "not logged in" runs
+  on with defaults, and only its output shows it.
+- **Programs that need a Unix socket of their own fail on Linux.** Besides
+  `docker`, `ssh-agent` and `gpg-agent` this includes process pools of Python
+  3.14: `multiprocessing` starts its workers through a Unix socket there,
+  and stops with "Operation not permitted". Python 3.12 is not affected.
+  Debuggers and `strace` fail too, because `ptrace` is refused.
+- **`ssh` may refuse to start on Linux.** Inside the sandbox, files of other
+  users, root included, appear to belong to `nobody`. On Amazon Linux 2023
+  `ssh` then stops with "Bad owner or permissions" on the system's own
+  configuration file. A `network` grant does not help; the command has to run
+  without the sandbox.
+- **Only the root's own `.git` is protected.** The hooks and the configuration
+  of another repository inside a workspace root (a nested clone, `.git/modules`
+  of a submodule) are writable for a confined command, and the next unconfined
+  `git` in that folder uses them.
 - **Programs that bring their own sandbox fail when confined**: `swift build`,
   Bazel, Nix, and Chromium or Electron, which includes headless-browser tests
   that are started directly. On Linux the same holds for rootless `podman`.
@@ -1274,16 +1656,26 @@ common tools (8), and read-only folders inside a writable one (15).
 - **`sandbox-exec` is unsupported by Apple** and may stop working with a
   macOS update. The server finds that out in its start-up test and switches
   screening off (§5.7).
-- **Latency.** A screened command costs the sandbox start (tens of
-  milliseconds; not yet measured under the full profile), up to a second for
-  reading the log on macOS, and an LLM round whenever something was blocked.
-  The commands that pay this are the ones that today wait for the user.
+- **Latency.** On the Mac of §5.2 a screened command costs about 20 to 40 ms:
+  10 ms for the sandbox, 7 ms for reading the log, and up to 22 ms for checking
+  it before the run. It is 0.4 s when the log has a gap, and 0.7 s more when a
+  run has 20 or more blocked actions. An LLM round comes on top whenever
+  something was blocked.
+  On Linux the start costs about 15 ms (§5.3). The commands that pay this are
+  the ones that today wait for the user.
 
 ## 14. Build order and tests
 
-Steps 1 to 7 are merged one at a time, in this order. Step 5 needs steps 1
-and 2 of [NOTES.md](NOTES.md) §10 (`kodo.notes` and `session_info()`). Step 3
-is useful without the expert.
+**What is done (2026-12-24).** Steps 1 to 7 are built, in kodo and
+kodo-vsix. Step 8 is built on its own branch and off by default. Step 9 is
+not built. Of the experiments in step 0, these are open: a macOS account
+without admin rights, `go`, the cost of an expert round to the prompt cache of
+a local model (Q3), and everything on Windows (Q7). The rest is measured, and
+§5.2, §5.3 and §15 hold the results. The macOS results come from one Mac.
+
+The steps as planned follow. Step 5 needs steps 1 and 2 of
+[NOTES.md](NOTES.md) §10 (`kodo.notes` and `session_info()`). Step 3 is useful
+without the expert.
 
 0. **Experiments, before any design detail is fixed.** macOS: the full
    profile of §5.2 with `git`, `npm`, `pip`, `cargo` and `go` through the
@@ -1351,7 +1743,7 @@ permission prompt, §11); the run_command tests in `test_tools_leaf.py`; and
 tool needs a compliance scenario, a place in the headless classification, and
 a "When to use" paragraph, like every tool.
 
-Docs to update when built: `SECURITY.md` (§1 "never an LLM" and "never
+Docs that were updated with it: `SECURITY.md` (§1 "never an LLM" and "never
 denies", §2 Autonomous, §4, §6, §7, §8), `SECURITY_RULES_PLAN.md`,
 `HEADLESS.md` §4, `WS_PROTOCOL.md` (the new event, the `prompt.permission`
 field, the state field, the rule message), `TOOLS.md`, `INTERNALS.md` (the
@@ -1360,7 +1752,8 @@ agent).
 
 ## 15. Points to confirm, and open questions
 
-What I assumed. Each row is mine, not the user's, until confirmed.
+What I assumed. The user approved building all of it as written. A16 and the
+rule for cache folders in §5.6 were extended during the build.
 
 | # | Point | What I assumed |
 | --- | --- | --- |
@@ -1379,8 +1772,8 @@ What I assumed. Each row is mine, not the user's, until confirmed.
 | A13 | The expert's limits and tier | 6 rounds, 120 seconds, the session's thinking tier. A failed or late answer becomes `ask`. Notes are sent in full up to 20 notes and 8,000 characters. |
 | A14 | An off switch | A setting, `command_screening` (`on` or `off`, default `on`), in Kōdo Settings. With `off`, Smart asks as today and Autonomous is Permissive as today. The user did not ask for it. I added it because the earlier LLM judge had to be removed. |
 | A15 | Where confinement is missing | Nothing changes on that host: Smart asks, Autonomous is Permissive. The alternative for Autonomous is a review by the expert before every would-ask command, with no blocked list to go on. |
-| A16 | Protected places in the workspace | `.kodo/`, `.git/hooks/` and `.git/config`. Protecting `.git/config` means `git remote add`, `git push -u` and `git submodule` reach the expert once more; leaving it writable means a confined command can set `core.fsmonitor` and the next unconfined `git status` runs it. |
-| A17 | Kōdo's own files | The protected-path check of §4 covers `~/.kodo/etc/`, `~/.kodo/sessions/`, the security notes and both `kodo.md` files, in every posture. The user asked for protection of the security notes only; I added the rest because a write there allows commands for good or changes the main agent's instructions. |
+| A16 | Protected places in the workspace | `.kodo/`, `.git/hooks/` and `.git/config`, and since the tests on macOS also `.git/commondir` and `.git/config.worktree`, which can lead git to other settings. Protecting `.git/config` means `git remote add`, `git push -u` and `git submodule` reach the expert once more; leaving it writable means a confined command can set `core.fsmonitor` and the next unconfined `git status` runs it. |
+| A17 | Kōdo's own files | The protected-path check of §4 covers `~/.kodo/etc/`, `~/.kodo/sessions/`, the security notes and both `kodo.md` files, in every posture. The user asked for protection of the security notes only; I added the rest because a write there allows commands for good or changes the main agent's instructions. `~/.kodo/agents`, `~/.kodo/skills`, `~/.kodo/local_llms` and `~/.kodo/dev` are deliberately not in the file-tool check: a write there allows no command, and the first three hold files that the user may well ask an agent to write. A confined command can write none of them (§5.1). |
 | A18 | The lists | The sensitive list and the start-up list of §5.1, and the cache list of §5.6. |
 | A19 | The macOS profile | Permit by default in the first version (§5.2, §13). No local ports. |
 | A20 | Unix sockets on Linux | New ones are refused inside the sandbox. `docker` and `ssh-agent` then fail there and need the user. |
@@ -1393,12 +1786,12 @@ Questions only an experiment can answer:
 
 | # | Question | Why it matters |
 | --- | --- | --- |
-| Q1 | Why do some blocked writes on macOS never reach the log, and how common is that? | How far the expert can rely on the `kernel` source depends on the answer. |
-| Q2 | Does the end marker of §5.2 bound the log reliably, and how long after a blocked action does its line appear? | The fixed delay per confined run on macOS is set from the answer. |
+| Q1 | Why do some blocked writes on macOS never reach the log, and how common is that? | Partly answered (§5.2). It affects third-party programs of every kind, not one interpreter, for 0.1 to 0.5 seconds from the first blocked action after some seconds of rest, in 2 to 4 of 10 such cases. The cause is unknown. A check before the run removes most of it; the expert must still treat the list as a lower bound. |
+| Q2 | Does the end marker of §5.2 bound the log reliably, and how long after a blocked action does its line appear? | Answered on one Mac (macOS 26.6.2): yes, and under a millisecond. There is no fixed delay per run; the marker costs 7 ms. A run with 20 or more messages is read with `log show`, because the stream leaves some out. |
 | Q3 | How much prompt cache does the main conversation lose to one expert round on a local model? | If the whole context is reprocessed each time, the expert is expensive on long local sessions, and the server needs a second slot or a saved slot. |
-| Q4 | Does the full macOS profile run `git`, `npm`, `pip`, `cargo` and `go` through the proxy, including TLS, and does its second deny line break any of them? | The sandbox runtime pairs that line with a private temp folder for Unix sockets; this design has none. |
-| Q5 | On which Linux hosts in real use does `bwrap` start? | How often Linux users, and remote hosts in particular, get screening at all depends on the answer. |
-| Q6 | Does the Python helper inside the Linux sandbox start fast enough, does its seccomp filter load on the kernels in use, and does `--perms 0000` make a masked path unreadable? | The alternative is a compiled helper, which is a build and distribution task. |
+| Q4 | Does the full macOS profile run `git`, `npm`, `pip`, `cargo` and `go` through the proxy, including TLS, and does its second deny line break any of them? | Answered on one Mac, except for `go`, which was not installed: yes, `npm` and `cargo` with their cache folder granted. In the second deny line only `process-info-setcontrol` was in the way (`node`, `rustup`), and it is now permitted for the command's own processes. `user-preference-write` was added, because `defaults write` got out without it. Without a private temp folder, `tsx` and Python's `multiprocessing.Manager` fail (§13). |
+| Q5 | On which Linux hosts in real use does `bwrap` start? | How often Linux users, and remote hosts in particular, get screening at all depends on the answer. **Partly answered (2026-12-24):** on a stock Amazon Linux 2023 yes, with every option; on a stock Ubuntu 24.04 no, until an administrator installs an AppArmor profile (§5.3); in a Docker container with default settings no. Stock Ubuntu 22.04, Debian, RHEL, Fedora and WSL2 kernels were not tried. |
+| Q6 | Does the Python helper inside the Linux sandbox start fast enough, does its seccomp filter load on the kernels in use, and does `--perms 0000` make a masked path unreadable? | The alternative is a compiled helper, which is a build and distribution task. **Answered (2026-12-24): yes to all three.** About 15 ms per command, 55 ms at worst; the filter loads on kernels 6.1, 6.8 and 7.0, on x86_64 and ARM; a masked path answers "Permission denied", also for root. No compiled helper is needed. |
 | Q7 | The Windows experiments (§12). | Whether Windows gets a kernel list, a proxy on the first run and a usable start-up time depends on the results. |
 
 ## 16. Sources

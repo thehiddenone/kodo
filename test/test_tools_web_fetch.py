@@ -88,6 +88,9 @@ class _Services:
         """
         return False
 
+    async def command_screening(self) -> None:
+        return None
+
     def session_info(self) -> SessionInfo:
         """Return a session with no working directory and notes off."""
         return SessionInfo(

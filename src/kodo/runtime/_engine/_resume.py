@@ -7,7 +7,10 @@ a dangling call from :data:`_RESUME_REDISPATCH_TOOLS` — or the single
 dangling call, of any tool, that ``TransientStore.pending_security_alert``
 or ``TransientStore.pending_edit_review`` proves was still waiting at the
 security or edit-review gate and therefore never actually dispatched
-(doc/SECURITY.md §7, WS_PROTOCOL.md §6.9). Any other dangling tool call is
+(doc/SECURITY.md §7, WS_PROTOCOL.md §6.9). The call that
+``TransientStore.screening_record`` names is never dispatched again, not even
+when it waited at the security gate: the model is told whether the command ran
+(doc/COMMAND_SCREENING.md §11). Any other dangling tool call is
 reported back to the model as interrupted rather than re-executed, since
 re-running an arbitrary tool (a shell command, a file write, ...) could
 duplicate its side effects.
@@ -21,6 +24,7 @@ import uuid
 
 from kodo.common import Envelope
 from kodo.llms import Message, ToolCallLogger
+from kodo.state import ScreeningRecord
 from kodo.tools import canonical_tool_call
 from kodo.toolspecs import ALL_TOOLS, RUN_SUBAGENT
 
@@ -53,6 +57,15 @@ _STOPPED_TURN_NOTICE = (
     "responding — anything above from this turn may be incomplete. I will not "
     "silently resume or retry it; I'll wait for the user's next message."
 )
+
+
+# Why a turn ended with open tool calls, by the ``reason`` of
+# ``_interrupted_tool_result``; reads after "did not complete before".
+_INTERRUPTION_CAUSES = {
+    "restart": "the session was interrupted (server restart or window reload)",
+    "stopped": "the user clicked Stop",
+    "llm_error": "the model provider rejected a request, which ended the turn",
+}
 
 
 class ResumeMixin:
@@ -108,30 +121,12 @@ class ResumeMixin:
         — not even a call ``pending_security_alert``/``pending_edit_review``
         names — the same "I will not silently resume or retry it" rule
         applies to a call still sitting at the permission or edit-review
-        gate. Any such marker is still cleared here so it cannot outlive the
-        dangling call it pointed at (which this method is folding into an
-        ordinary interrupted result) and linger, unmatched, into a future
-        resume.
+        gate, or a screened call that has not run yet. Any such marker is still
+        cleared here so it cannot outlive the dangling call it pointed at
+        (which this method is folding into an ordinary interrupted result) and
+        linger, unmatched, into a future resume.
         """
-        if self._transient.pending_security_alert is not None:
-            self._transient.update(pending_security_alert=None)
-        if self._transient.pending_edit_review is not None:
-            self._transient.update(pending_edit_review=None)
-        if self._has_dangling_tool_use():
-            last = self._main_messages[-1]
-            assert isinstance(last.content, list)
-            tool_uses = [
-                b for b in last.content if isinstance(b, dict) and b.get("type") == "tool_use"
-            ]
-            tool_results = [
-                self._interrupted_tool_result(str(b["id"]), str(b["name"]), reason="stopped")
-                for b in tool_uses
-            ]
-            results_msg = Message(role="user", content=tool_results)
-            self._main_messages = self._main_messages + [results_msg]
-            self._transient.append_message(
-                results_msg.role, results_msg.content, top_agent=top_agent
-            )
+        self._answer_open_tool_calls(top_agent, reason="stopped")
 
         notice = Message(role="assistant", content=_STOPPED_TURN_NOTICE)
         self._main_messages = self._main_messages + [notice]
@@ -142,6 +137,43 @@ class ResumeMixin:
         self._transient.append_message(
             notice.role, notice.content, top_agent=top_agent, kind="stopped_notice"
         )
+
+    def _answer_open_tool_calls(self: EngineHost, top_agent: str, reason: str) -> None:
+        """Give every tool call the ended turn left open its interrupted result.
+
+        A provider rejects a history in which a ``tool_use`` has no
+        ``tool_result``, so without this the next prompt could not run. Does
+        nothing when no call is open. The markers of a call that waited at a
+        gate or was being screened are cleared with it.
+
+        Args:
+            top_agent: The top-level agent the turn belonged to.
+            reason: Why the turn ended, as for :meth:`_interrupted_tool_result`.
+        """
+        if self._transient.pending_security_alert is not None:
+            self._transient.update(pending_security_alert=None)
+        if self._transient.pending_edit_review is not None:
+            self._transient.update(pending_edit_review=None)
+        screening = self._transient.screening_record
+        if screening is not None:
+            self._transient.update(screening_record=None)
+        if self._has_dangling_tool_use():
+            last = self._main_messages[-1]
+            assert isinstance(last.content, list)
+            tool_uses = [
+                b for b in last.content if isinstance(b, dict) and b.get("type") == "tool_use"
+            ]
+            tool_results = [
+                self._interrupted_tool_result(
+                    str(b["id"]), str(b["name"]), reason=reason, screening=screening
+                )
+                for b in tool_uses
+            ]
+            results_msg = Message(role="user", content=tool_results)
+            self._main_messages = self._main_messages + [results_msg]
+            self._transient.append_message(
+                results_msg.role, results_msg.content, top_agent=top_agent
+            )
 
     def _last_top_agent(self: EngineHost) -> str:
         """Top-level agent that produced the last persisted main message.
@@ -168,7 +200,7 @@ class ResumeMixin:
 
         Every tool-calling turn flushes its assistant ``tool_use`` to disk
         before dispatch, so any interrupted turn leaves a dangling assistant
-        message. Four cases, handled per pending call:
+        message. These cases are handled per pending call:
 
         * **Sub-agent spawns** (:data:`_SUBAGENT_SPAWNING_TOOLS`) are
           re-dispatched through the subsession replay ledger — a completed
@@ -193,6 +225,12 @@ class ResumeMixin:
           proposed content fresh off the current on-disk state and, if the
           gate would still fire, re-asks the same ``prompt.edit_review``
           instead of a stub. See WS_PROTOCOL.md §6.9.
+        * **The one call ``TransientStore.screening_record`` names**, if any,
+          is never re-dispatched, not even when ``pending_security_alert``
+          names it too. The resume starts before the window has pushed its
+          folders, so the command would be judged, and would run, without its
+          workspace. The model is told whether the command ran, from the count
+          in the record. See doc/COMMAND_SCREENING.md §11.
         * **Every other tool** (a shell command, a file write, ...) is *not*
           re-executed: its side effects may already have landed before the
           interruption, and there is no result ledger to dedupe against.
@@ -215,9 +253,9 @@ class ResumeMixin:
         self._top_agent_turn_seq += 1
         self._turn_halt_notice = None
 
-        # Claim both markers now, unconditionally: whether or not their id
+        # Claim all markers now, unconditionally: whether or not their id
         # turns up among tool_uses below (it always should), this resume pass
-        # is the one deciding that call's fate, so neither marker must
+        # is the one deciding that call's fate, so no marker must
         # outlive it.
         alert_tool_call_id = self._transient.pending_security_alert
         if alert_tool_call_id is not None:
@@ -225,6 +263,12 @@ class ResumeMixin:
         edit_review_tool_call_id = self._transient.pending_edit_review
         if edit_review_tool_call_id is not None:
             self._transient.update(pending_edit_review=None)
+        screening = self._transient.screening_record
+        if screening is not None:
+            self._transient.update(screening_record=None)
+        not_run_yet = {alert_tool_call_id, edit_review_tool_call_id}
+        if screening is not None:
+            not_run_yet.discard(screening.tool_call_id)
 
         top_agent = self._last_top_agent()
         ledger = self._build_replay_ledger()
@@ -267,10 +311,7 @@ class ResumeMixin:
             # (``run_subagent_<name>``), so test membership against its canonical
             # form — ``_dispatch_tool_calls`` canonicalizes again on the way in.
             canonical_name, _ = canonical_tool_call(tool_name, tool_input)
-            if canonical_name in _RESUME_REDISPATCH_TOOLS or tool_use_id in (
-                alert_tool_call_id,
-                edit_review_tool_call_id,
-            ):
+            if canonical_name in _RESUME_REDISPATCH_TOOLS or tool_use_id in not_run_yet:
                 spawned = await self._dispatch_tool_calls(
                     [(tool_use_id, tool_name, tool_input)],
                     dispatcher.dispatch,
@@ -280,7 +321,9 @@ class ResumeMixin:
                 )
                 tool_results.extend(spawned)
             else:
-                tool_results.append(self._interrupted_tool_result(tool_use_id, tool_name))
+                tool_results.append(
+                    self._interrupted_tool_result(tool_use_id, tool_name, screening=screening)
+                )
         self._replay_subsessions = None
         results_msg = Message(role="user", content=tool_results)
         self._main_messages = self._main_messages + [results_msg]
@@ -343,7 +386,10 @@ class ResumeMixin:
 
     @staticmethod
     def _interrupted_tool_result(
-        tool_use_id: str, tool_name: str, reason: str = "restart"
+        tool_use_id: str,
+        tool_name: str,
+        reason: str = "restart",
+        screening: ScreeningRecord | None = None,
     ) -> dict[str, object]:
         """Stand-in ``tool_result`` for a non-spawn tool cut off mid-dispatch.
 
@@ -357,10 +403,15 @@ class ResumeMixin:
         Args:
             reason: ``"restart"`` for a cold crash-resume (see
                 :meth:`_resume_main_turn`), ``"stopped"`` for a live
-                user-initiated Stop (see :meth:`_persist_interrupted_turn`), or
+                user-initiated Stop (see :meth:`_persist_interrupted_turn`),
+                ``"llm_error"`` for a turn the model provider's final refusal
+                ended (see ``WorkerMixin._run_worker``), or
                 ``"halted"`` for a call never dispatched because an earlier one
                 halted the turn (see ``_turn_halt_notice``) — selects the
                 wording of the cause only.
+            screening: The claimed record of the screened call. When it names
+                this call, the model is told whether the command ran
+                (doc/COMMAND_SCREENING.md §11).
         """
         if reason == "halted":
             message = (
@@ -369,17 +420,30 @@ class ResumeMixin:
                 "user continues, if you still need it."
             )
         else:
-            cause = (
-                "the session was interrupted (server restart or window reload)"
-                if reason == "restart"
-                else "the user clicked Stop"
-            )
-            message = (
-                f"The '{tool_name}' call did not complete before {cause} and was "
-                "NOT re-executed to avoid duplicating side effects. Any changes it "
-                "may have started are reflected in the workspace; re-issue the "
-                "call if you still need it."
-            )
+            cause = _INTERRUPTION_CAUSES[reason]
+            if screening is not None and screening.tool_call_id != tool_use_id:
+                screening = None
+            if screening is not None and screening.runs == 0:
+                message = (
+                    f"The '{tool_name}' call did NOT run: {cause} before the command was "
+                    "started. Send it again if you still need it."
+                )
+            else:
+                message = (
+                    f"The '{tool_name}' call did not complete before {cause} and was "
+                    "NOT re-executed to avoid duplicating side effects. Any changes it "
+                    "may have started are reflected in the workspace; re-issue the "
+                    "call if you still need it."
+                )
+            if screening is not None and screening.runs:
+                times = "" if screening.runs == 1 else f" {screening.runs} times"
+                last = "the last time " if screening.runs > 1 else ""
+                message += (
+                    f" The command had been started{times} before the interruption, {last}"
+                    "without the sandbox."
+                    if screening.unconfined
+                    else f" The command ran{times} in the sandbox before the interruption."
+                )
         payload = {"error": message}
         return {
             "type": "tool_result",

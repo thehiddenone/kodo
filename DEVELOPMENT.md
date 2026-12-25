@@ -66,6 +66,23 @@ relative to its location in `scripts/`, so `cwd` does not matter for the caller.
 Because hatch passes `{args}` through to the underlying `pytest` command, any valid
 pytest node-id, path, or flag works as the selector.
 
+### Sandbox for Commands
+
+`python -m kodo.confine` tests the sandbox of command screening on your machine
+(macOS, or Linux with bubblewrap). It runs a few harmless commands and prints for
+each whether it could do what it should and nothing else. `--offline` leaves out
+the two checks that contact `example.com`. The exit code is 0 when all is as
+expected, 1 when something is not, and 2 when the machine has no usable sandbox.
+Run it after a change in `src/kodo/confine/` and after an upgrade of macOS.
+
+```bash
+hatch run python -m kodo.confine
+```
+
+`scripts/confine_linux_check.sh` runs the Linux tests of the sandbox in Docker on
+several distributions, so you can check a change from a Mac. Pass image names to
+run only those: `./scripts/confine_linux_check.sh debian:12`.
+
 ## Scripts vs. Hatch Direct Commands
 
 The five Kodo scripts cover the standard build model. Additional hatch commands are

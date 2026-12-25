@@ -98,6 +98,7 @@ __all__ = [
     "start_titling",
     "stop_titling",
     "titler_home_dir",
+    "titler_port",
 ]
 
 _log = logging.getLogger(__name__)
@@ -746,6 +747,11 @@ class TitlerServer:
         return self.__pid is not None and _is_pid_alive(self.__pid)
 
     @property
+    def port(self) -> int:
+        """TCP port the server is (or will be) listening on."""
+        return self.__port
+
+    @property
     def base_url(self) -> str:
         return f"http://{_HOST}:{self.__port}"
 
@@ -917,6 +923,9 @@ class TitlerServer:
 # ---------------------------------------------------------------------------
 
 _active: TitlerServer | None = None
+# The server being started: it already listens on its port while its model
+# loads, before it becomes `_active`.
+_starting: TitlerServer | None = None
 _lock = asyncio.Lock()
 
 # Model ids currently being downloaded in the background as a "keep it ready
@@ -1144,7 +1153,7 @@ async def start_titling(kodo_dir: Path, housekeeper_llm_id: str | None = None) -
 
 async def _ensure_titler(kodo_dir: Path, option: HousekeeperLlmOption) -> None:
     """:func:`start_titling`'s body, run under ``_lock``: adopt, swap or spawn the titler."""
-    global _active
+    global _active, _starting
     if _active is not None and _active.is_running:
         if _active.model_id == option.model_id:
             _log.info(
@@ -1251,7 +1260,11 @@ async def _ensure_titler(kodo_dir: Path, option: HousekeeperLlmOption) -> None:
                     await _terminate_and_wait(running.pid)
                     _remove_runtime()
                 _log.info("start_titling: no adoptable titler process found — spawning a new one")
-                await server.start()
+                _starting = server
+                try:
+                    await server.start()
+                finally:
+                    _starting = None
         _active = server
         _log.info(
             "start_titling: _active is now set (model_id=%r, is_running=%s, base_url=%s)",
@@ -1263,6 +1276,18 @@ async def _ensure_titler(kodo_dir: Path, option: HousekeeperLlmOption) -> None:
         _log.exception(
             "start_titling: failed to start titler llama-server; titling will be unavailable"
         )
+
+
+def titler_port() -> int | None:
+    """The port of the titler's llama-server, also while it still loads its model.
+
+    Returns:
+        int | None: ``None`` when no titler of this process is running.
+    """
+    for server in (_active, _starting):
+        if server is not None and server.is_running:
+            return server.port
+    return None
 
 
 async def stop_titling() -> None:

@@ -16,6 +16,7 @@ rule engine's default-ask does the failing closed.
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass
 
 from kodo.shellparser import (
@@ -28,8 +29,10 @@ from kodo.shellparser import (
 
 __all__ = [
     "CD_EXECUTABLES",
+    "GIT_VALUE_OPTIONS",
     "NormalizedSegment",
     "SUB_MARK",
+    "is_dispatcher",
     "leaf_name",
     "normalize_segments",
     "peel_prefixes",
@@ -122,6 +125,65 @@ _PS_ALIASES: dict[str, str] = {
 # (``mise exec node -- npm run build``).
 _DASHDASH_RUNNERS = frozenset({("mise", "exec"), ("mise", "x")})
 
+# Global git options whose value is the next word. Case matters: `-C` is a
+# directory, `-c` a configuration setting.
+GIT_VALUE_OPTIONS = frozenset(
+    {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}
+)
+
+
+@dataclass(frozen=True)
+class _Dispatcher:
+    """A program that runs the command in its remaining words.
+
+    Attributes:
+        value_letters: Short options that take a value, attached or as the
+            next word.
+        value_options: Long options that take a value.
+        attached_letters: Short options whose value can only be attached.
+        positionals: Words the program consumes before the command.
+    """
+
+    value_letters: str = ""
+    value_options: tuple[str, ...] = ()
+    attached_letters: str = ""
+    positionals: int = 0
+
+
+# `peel_prefixes` knows no option values: it reads `env -u rm git commit` as
+# `rm`. It has to stay that way, because the same reading keeps `nice -n 10
+# make` an ask. This table gives the exact reading, which the rules use to turn
+# an allow into an ask and to find danger categories, never to allow.
+_DISPATCHERS: dict[str, _Dispatcher] = {
+    # Peeled by `peel_prefixes` as well.
+    "env": _Dispatcher("uCPSaLU", ("--unset", "--chdir", "--split-string", "--argv0")),
+    "nohup": _Dispatcher(),
+    "time": _Dispatcher("of", ("--output", "--format")),
+    "nice": _Dispatcher("n", ("--adjustment",)),
+    "stdbuf": _Dispatcher("ioe", ("--input", "--output", "--error")),
+    "exec": _Dispatcher("a"),
+    "timeout": _Dispatcher("sk", ("--signal", "--kill-after"), positionals=1),
+    # Judged under their own name.
+    "command": _Dispatcher(),
+    "builtin": _Dispatcher(),
+    "xargs": _Dispatcher(
+        "adEIJLnPRsS",
+        (
+            "--arg-file",
+            "--delimiter",
+            "--max-args",
+            "--max-procs",
+            "--max-chars",
+            "--process-slot-var",
+        ),
+        attached_letters="iel",
+    ),
+    "setsid": _Dispatcher(),
+    "ionice": _Dispatcher("cnpPu", ("--class", "--classdata", "--pid", "--pgid", "--uid")),
+    "caffeinate": _Dispatcher("tw"),
+    "watch": _Dispatcher("nq", ("--interval", "--equexit")),
+}
+
 # `cd`/PowerShell `Set-Location` (POSIX `chdir`/`sl` and the PowerShell
 # aliases `chdir`/`sl` all normalize to `set-location` via `_PS_ALIASES`
 # above before a segment ever reaches a caller — no dialect branching needed
@@ -168,6 +230,21 @@ class NormalizedSegment:
             allowed) per segment in ``._rules._judge_segment``. A plain,
             workspace-confined redirection no longer disqualifies the Phase 2
             "always allow" offer on its own either (doc/SECURITY_RULES_PLAN.md §2.6).
+        git_options: For ``git`` only, the global options before the
+            subcommand, verbatim and without separate values (``git -C dir
+            commit`` → ``("-C",)``).
+        git_option_values: How many leading entries of ``args`` are values of
+            these options, so the real subcommand is
+            ``args[git_option_values]``. ``args`` and ``subcommand`` keep the
+            values: the Smart rules look past them
+            (``._rules._judge_segment``), the check under Permissive does not.
+        dispatched: The command that a program such as ``xargs`` or
+            ``command`` runs in its remaining words, or the real command when
+            the segment is ``misread``; ``None`` otherwise. Read only to turn
+            an allow into an ask and to find danger categories.
+        misread: The other fields took the value of a wrapper option for the
+            program (``env -u rm git commit`` → ``rm``). The real command is
+            in ``dispatched``.
     """
 
     executable: str
@@ -180,6 +257,10 @@ class NormalizedSegment:
     opaque_reason: str = ""
     piped_input: bool = False
     writes_file: bool = False
+    git_options: tuple[str, ...] = ()
+    git_option_values: int = 0
+    dispatched: NormalizedSegment | None = None
+    misread: bool = False
 
 
 def leaf_name(executable: str) -> str:
@@ -220,7 +301,23 @@ def _normalize(segment: Segment, *, windows: bool, piped_input: bool) -> Normali
     if any(SUB_MARK in r.target for r in segment.redirections):
         has_sub = True
 
+    exact = _peel_exactly(tokens, windows=windows)
     tokens = peel_prefixes(tokens, windows=windows)
+    misread = bool(exact) and exact != tokens
+    child = exact if misread else _dispatched_tokens(exact) if exact else []
+    dispatched = (
+        _normalize(
+            Segment(
+                executable=child[0],
+                args=tuple(child[1:]),
+                redirections=segment.redirections if misread else (),
+            ),
+            windows=windows,
+            piped_input=piped_input and misread,
+        )
+        if child
+        else None
+    )
     if not tokens:
         return NormalizedSegment(
             executable="",
@@ -231,6 +328,10 @@ def _normalize(segment: Segment, *, windows: bool, piped_input: bool) -> Normali
 
     exe = leaf_name(tokens[0])
     rest = tokens[1:]
+    git_options: tuple[str, ...] = ()
+    git_option_values = 0
+    if exe == "git":
+        git_options, git_option_values = _split_git_options(rest, windows)
 
     # `python -m module …` runs *module* as the program: classify it as such
     # (`python -m pip install --user x` must hit the pip rules).
@@ -259,7 +360,115 @@ def _normalize(segment: Segment, *, windows: bool, piped_input: bool) -> Normali
         nested_opaque=opaque,
         piped_input=piped_input,
         writes_file=writes,
+        git_options=git_options,
+        git_option_values=git_option_values,
+        dispatched=dispatched,
+        misread=misread,
     )
+
+
+def _split_git_options(rest: list[str], windows: bool) -> tuple[tuple[str, ...], int]:
+    """The global options in git's words, and how many positionals are values
+    of theirs."""
+    options: list[str] = []
+    values = 0
+    index = 0
+    while index < len(rest) and rest[index].startswith("-"):
+        options.append(rest[index])
+        if rest[index] in GIT_VALUE_OPTIONS:
+            index += 1
+            if index < len(rest) and not _is_flag(rest[index], windows):
+                values += 1
+        index += 1
+    return tuple(options), values
+
+
+def _dispatched_tokens(tokens: list[str]) -> list[str]:
+    """The words of the command that a :data:`_DISPATCHERS` program runs, with
+    its options read exactly; ``[]`` when there is none.
+
+    The string of ``env -S`` is a command line of its own, so it comes back as
+    ``sh -c "<string> <rest>"`` and is analyzed like one.
+    """
+    name = leaf_name(tokens[0])
+    dispatcher = _DISPATCHERS.get(name)
+    if dispatcher is None:
+        return []
+    rest = tokens[1:]
+    while rest and rest[0].startswith("-"):
+        token, rest = rest[0], rest[1:]
+        if token == "--":
+            break
+        option, value = _value_option(token, dispatcher)
+        if name == "command" and not option and set(token[1:]) & {"v", "V"}:
+            return []  # `command -v foo` only prints where `foo` is.
+        if option and value is None:
+            value, rest = (rest[0], rest[1:]) if rest else ("", [])
+        if name == "env" and option in ("S", "--split-string"):
+            return ["sh", "-c", " ".join([value or "", shlex.join(rest)]).strip()]
+    if name == "env":
+        while rest and _ENV_ASSIGN_RE.match(rest[0]):
+            rest = rest[1:]
+    return rest[dispatcher.positionals :]
+
+
+def _value_option(token: str, dispatcher: _Dispatcher) -> tuple[str, str | None]:
+    """The value-taking option in *token*, and its value if it is attached.
+
+    Args:
+        token: One option word: a long option or a cluster of short ones.
+        dispatcher: The program it belongs to.
+
+    Returns:
+        tuple[str, str | None]: ``("", None)`` when no option in *token* takes
+        a value; the value is ``None`` when it is the next word.
+    """
+    if token.startswith("--"):
+        name, attached, value = token.partition("=")
+        # Any unique beginning of a long option names it (`env --uns X`).
+        full = next((o for o in dispatcher.value_options if o.startswith(name)), "")
+        return full, value if full and attached else None
+    for index, letter in enumerate(token[1:], start=1):
+        if letter in dispatcher.attached_letters:
+            break
+        if letter in dispatcher.value_letters:
+            return letter, token[index + 1 :] or None
+    return "", None
+
+
+def _peel_exactly(tokens: list[str], *, windows: bool) -> list[str]:
+    """:func:`peel_prefixes` with the option values of the wrappers known."""
+    while tokens:
+        if not windows and _ENV_ASSIGN_RE.match(tokens[0]):
+            tokens = tokens[1:]
+        elif leaf_name(tokens[0]) in _TRANSPARENT_WRAPPERS:
+            tokens = _dispatched_tokens(tokens)
+        elif _is_dashdash_runner(leaf_name(tokens[0]), *tokens[1:2]) and "--" in tokens:
+            tokens = tokens[tokens.index("--") + 1 :]
+        else:
+            break
+    return tokens
+
+
+def is_dispatcher(segment: NormalizedSegment) -> bool:
+    """Whether the segment's executable only runs another command, so that a
+    stored rule for it would not say what it allows.
+
+    Args:
+        segment: The segment to test.
+
+    Returns:
+        bool: ``True`` for ``command``, ``xargs``, a bare ``env``,
+        ``mise exec`` and the like.
+    """
+    return segment.executable in _DISPATCHERS or _is_dashdash_runner(
+        segment.executable, segment.subcommand
+    )
+
+
+def _is_dashdash_runner(executable: str, subcommand: str = "") -> bool:
+    """Whether the words start a runner such as ``mise exec``."""
+    return (executable, subcommand.lower()) in _DASHDASH_RUNNERS
 
 
 def peel_prefixes(tokens: list[str], *, windows: bool) -> list[str]:

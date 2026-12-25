@@ -98,7 +98,9 @@ class PermissionResponse:
     """Developer response to a security permission prompt.
 
     Attributes:
-        action: ``'allow'`` or ``'deny'``.
+        action: ``'allow'``, ``'deny'``, or, for a screened command only,
+            ``'allow_unconfined'`` ("Run without the sandbox",
+            doc/COMMAND_SCREENING.md §3).
         feedback: Optional free-text the user attached to the decision
             (returned to the agent verbatim on a denial).
         remember: One entry per part the server offered (parallel to the
@@ -367,6 +369,7 @@ class GateOrchestrator:
         params: list[dict[str, str]],
         recovered: bool = False,
         parts: tuple[PermissionPartLike, ...] = (),
+        screening: dict[str, object] | None = None,
     ) -> PermissionResponse:
         """Emit a ``prompt.permission`` ``kind=request`` and block until the
         user allows or denies the gated tool call.
@@ -403,6 +406,11 @@ class GateOrchestrator:
                 (doc/SECURITY_RULES_PLAN.md §2.6). The client shows one
                 "always allow — this session / all sessions" checkbox pair
                 per part whose ``rule_offer`` is set.
+            screening: For a screened command, what the client shows about it
+                (WS_PROTOCOL.md §6.7). Only a prompt that carries it can be
+                answered with ``allow_unconfined``. The wait can then come
+                after the command already ran in the sandbox, so on resume the
+                screening record counts more than ``pending_security_alert``.
 
         Returns:
             PermissionResponse: The user's decision, optional feedback, and
@@ -435,6 +443,10 @@ class GateOrchestrator:
                 for part in parts
             ],
         }
+        answers = ["allow", "deny"]
+        if screening is not None:
+            payload["screening"] = screening
+            answers.append("allow_unconfined")
         self.__transient.update(pending_security_alert=tool_call_id)
         try:
             await self.__app_state.send(Envelope(kind="request", id=req_id, payload=payload))
@@ -444,7 +456,7 @@ class GateOrchestrator:
 
             response_payload = await future
             action = str(response_payload.get("action", "deny"))
-            if action not in ("allow", "deny"):
+            if action not in answers:
                 action = "deny"
             feedback = str(response_payload.get("feedback") or "")
             remember_raw = response_payload.get("remember")

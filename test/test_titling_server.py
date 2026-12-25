@@ -54,6 +54,7 @@ from kodo.titling import (
     start_titling,
     stop_titling,
     titler_home_dir,
+    titler_port,
 )
 
 _LOGGER = "kodo.titling"
@@ -352,6 +353,27 @@ async def test_started_titler_serves_titles_and_records_its_runtime(env: _Env) -
     runtime = json.loads(_runtime_file().read_text(encoding="utf-8"))
     assert runtime["model_id"] == DEFAULT_HOUSEKEEPER_LLM_ID
     assert runtime["pid"] in env.processes.alive
+
+
+async def test_titler_port_is_known_while_the_model_loads_and_until_the_stop(env: _Env) -> None:
+    assert titler_port() is None
+    while_loading: list[int | None] = []
+    env.health.on_poll = lambda: while_loading.append(titler_port())
+    await _start(env)
+
+    port = json.loads(_runtime_file().read_text(encoding="utf-8"))["port"]
+    assert set(while_loading) == {port}
+    assert titler_port() == port
+
+    await stop_titling()
+    assert titler_port() is None
+
+
+async def test_titler_port_is_none_after_a_failed_start(env: _Env) -> None:
+    env.processes.crash_on_spawn = True
+    with suppress(Exception):
+        await _start(env)
+    assert titler_port() is None
 
 
 async def test_project_name_with_empty_completion_is_none(env: _Env) -> None:

@@ -32,10 +32,11 @@ from kodo.llms import (
     ToolCallEvent,
     ToolCallLogger,
     ToolSpec,
+    UnrecoverableError,
 )
 from kodo.project import WorkspaceLayout
 from kodo.security import SecurityLayer
-from kodo.state import TransientStore
+from kodo.state import ScreeningRecord, TransientStore
 from kodo.tools import PathResolver, RootPath, ToolDispatcher
 from kodo.workproducts import WorkProduct
 
@@ -48,10 +49,19 @@ from ._agent_review import AgentReviewHandoff
 from ._checkpointing import CheckpointCoordinator
 from ._compaction import ContextCompactor
 from ._events import EngineEmitters
+from ._expert import SecurityExpert
 from ._prompt_context import PromptContext
 from ._services import _EngineServices
 from ._session_notes import SessionNotes
-from ._shared import _FALLBACK_AGENT_NAME, Nudge, RedFlag, StallDecision, TurnSignal
+from ._shared import (
+    _FALLBACK_AGENT_NAME,
+    DEFAULT_SILENT_LOOP_TEXTS,
+    Nudge,
+    RedFlag,
+    SilentLoopTexts,
+    StallDecision,
+    TurnSignal,
+)
 from ._titling import SessionTitler
 
 
@@ -77,6 +87,7 @@ class EngineHost(Protocol):
     _agent_review: AgentReviewHandoff
     _prompt_context: PromptContext
     _session_notes: SessionNotes
+    _security_expert: SecurityExpert
 
     # -- mutable session state -------------------------------------------------
     _queue: asyncio.Queue[dict[str, object]]
@@ -181,9 +192,11 @@ class EngineHost(Protocol):
         agent: SubAgent,
         messages: list[Message],
         dispatcher: ToolDispatcher,
-        deadline: float,
+        deadline: float | None = None,
         max_rounds: int = 60,
         on_round_text: Callable[[str], Awaitable[None]] | None = None,
+        texts: SilentLoopTexts = DEFAULT_SILENT_LOOP_TEXTS,
+        llm_seconds: float | None = None,
     ) -> dict[str, object] | None: ...
 
     def _top_agent_name(self) -> str: ...
@@ -192,6 +205,8 @@ class EngineHost(Protocol):
 
     # -- worker (defined in _worker) --------------------------------------------
     async def _handle_input_no_agent(self, name: str, text: str) -> None: ...
+
+    async def _end_rejected_turn(self, exc: UnrecoverableError) -> None: ...
 
     async def _recover_crashed_subsession(self, exc: BaseException) -> dict[str, object] | None: ...
 
@@ -445,13 +460,18 @@ class EngineHost(Protocol):
 
     def _persist_interrupted_turn(self, top_agent: str) -> None: ...
 
+    def _answer_open_tool_calls(self, top_agent: str, reason: str) -> None: ...
+
     def _last_top_agent(self) -> str: ...
 
     async def _resume_main_turn(self) -> None: ...
 
     @staticmethod
     def _interrupted_tool_result(
-        tool_use_id: str, tool_name: str, reason: str = "restart"
+        tool_use_id: str,
+        tool_name: str,
+        reason: str = "restart",
+        screening: ScreeningRecord | None = None,
     ) -> dict[str, object]: ...
 
     def _build_replay_ledger(self) -> list[dict[str, object]]: ...

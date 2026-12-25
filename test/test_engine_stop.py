@@ -15,6 +15,7 @@ import pytest
 
 from kodo.llms import Message, ToolCallEvent
 from kodo.runtime import WorkflowEngine
+from kodo.state import ScreeningRecord
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -26,10 +27,12 @@ class _FakeTransient:
         self,
         pending_security_alert: str | None = None,
         pending_edit_review: str | None = None,
+        screening_record: ScreeningRecord | None = None,
     ) -> None:
         self.appended: list[tuple[str, object, str | None, str | None]] = []
         self.pending_security_alert = pending_security_alert
         self.pending_edit_review = pending_edit_review
+        self.screening_record = screening_record
         self.update_calls: list[dict[str, object]] = []
 
     def append_message(
@@ -48,6 +51,8 @@ class _FakeTransient:
             self.pending_security_alert = kwargs["pending_security_alert"]
         if "pending_edit_review" in kwargs:
             self.pending_edit_review = kwargs["pending_edit_review"]
+        if "screening_record" in kwargs:
+            self.screening_record = kwargs["screening_record"]
 
 
 def _bare_engine(
@@ -55,12 +60,14 @@ def _bare_engine(
     main_messages: list[Message],
     pending_security_alert: str | None = None,
     pending_edit_review: str | None = None,
+    screening_record: ScreeningRecord | None = None,
 ) -> tuple[WorkflowEngine, _FakeTransient]:
     """Construct a WorkflowEngine with only the attributes these methods read."""
     engine = object.__new__(WorkflowEngine)
     transient = _FakeTransient(
         pending_security_alert=pending_security_alert,
         pending_edit_review=pending_edit_review,
+        screening_record=screening_record,
     )
     engine._main_messages = main_messages
     engine._transient = transient
@@ -308,3 +315,41 @@ def test_interrupted_tool_result_reason_selects_wording() -> None:
     stopped = engine._interrupted_tool_result("tu_1", "run_command", reason="stopped")
     assert "server restart or window reload" in restart["content"]
     assert "user clicked Stop" in stopped["content"]
+
+
+# ---------------------------------------------------------------------------
+# A screened run_command (doc/COMMAND_SCREENING.md §11)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("record", "sentence"),
+    [
+        (ScreeningRecord("tu_1", runs=0), "did NOT run: the user clicked Stop before"),
+        (ScreeningRecord("tu_1", runs=1), "The command ran in the sandbox before"),
+        (ScreeningRecord("tu_1", runs=2), "The command ran 2 times in the sandbox before"),
+        (
+            ScreeningRecord("tu_1", runs=1, unconfined=True),
+            "The command had been started before the interruption, without the sandbox.",
+        ),
+    ],
+)
+def test_stop_clears_the_screening_record_and_tells_whether_the_command_ran(
+    record: ScreeningRecord, sentence: str
+) -> None:
+    dangling = Message(
+        role="assistant",
+        content=[
+            {"type": "tool_use", "id": "tu_1", "name": "run_command", "input": {}},
+            {"type": "tool_use", "id": "tu_2", "name": "run_command", "input": {}},
+        ],
+    )
+    engine, transient = _bare_engine(main_messages=[dangling], screening_record=record)
+
+    engine._persist_interrupted_turn("kodo_guide")
+
+    assert transient.screening_record is None
+    first, second = engine._main_messages[-2].content
+    assert sentence in first["content"]
+    assert "NOT re-executed" in second["content"]
+    assert "sandbox" not in second["content"]

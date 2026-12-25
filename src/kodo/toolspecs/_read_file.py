@@ -126,7 +126,10 @@ READ_FILE: ToolSpec = ToolSpec(
             },
             "truncated": {
                 "type": "boolean",
-                "description": "Present in `pattern` mode: true if `max_matches` was hit.",
+                "description": (
+                    "True when something was left out: `max_matches` was hit, or the content "
+                    "was cut to the size limit of this run."
+                ),
             },
         },
         "required": ["path", "total_lines"],

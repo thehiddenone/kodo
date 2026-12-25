@@ -1,5 +1,6 @@
 """Transient per-session state and project memory helpers."""
 
+from ._screening_record import ScreeningRecord
 from ._toolcall_store import json_to_markdown, render_tool_call_markdown
 from ._transient import (
     TransientStore,
@@ -10,6 +11,7 @@ from ._transient import (
 )
 
 __all__ = [
+    "ScreeningRecord",
     "TransientStore",
     "json_to_markdown",
     "new_session_id",

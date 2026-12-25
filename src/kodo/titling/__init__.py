@@ -45,6 +45,7 @@ from ._server import (
     start_titling,
     stop_titling,
     titler_home_dir,
+    titler_port,
 )
 
 __all__ = [
@@ -58,4 +59,5 @@ __all__ = [
     "start_titling",
     "stop_titling",
     "titler_home_dir",
+    "titler_port",
 ]

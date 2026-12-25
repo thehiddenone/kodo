@@ -1,11 +1,9 @@
 # Notes and `kodo.md`
 
-> Status: **built 2026-12-24** (server and kodo-vsix). The protected-path
-> check of §3.6 comes with [COMMAND_SCREENING.md](COMMAND_SCREENING.md) §14,
-> step 3; until then an agent can edit a `kodo.md` like any other file.
-> The decisions in §1 were
-> made by the user when asked, and the user approved building the assumptions
-> of §11 as written. Related:
+> Status: **built 2026-12-24** (server and kodo-vsix), together with the
+> protected-path check of §3.6. The decisions in §1 were made by the user when
+> asked, and the user approved building the assumptions of §11 as written.
+> Related:
 > [SKILLS.md](SKILLS.md) (the store this design is modelled on),
 > [TOOLS.md](TOOLS.md) (how a tool is added), [SETTINGS.md](SETTINGS.md),
 > [WS_PROTOCOL.md](WS_PROTOCOL.md), and
@@ -272,8 +270,8 @@ A7 names the stricter alternative.
 A mistaken agent can still change either file. A command that runs confined
 cannot write `.kodo/` ([COMMAND_SCREENING.md](COMMAND_SCREENING.md) §5.1),
 but a command that passes the rules runs unconfined, and `echo … >
-.kodo/kodo.md` passes. For the file tools, the protected-path check of
-COMMAND_SCREENING.md §4 covers both `kodo.md` files: a `create_file`,
+.kodo/kodo.md` passes. For the file tools, the protected-path check covers both
+`kodo.md` files (`kodo.tools.protected_paths`, [SECURITY.md](SECURITY.md) §2c): a `create_file`,
 `edit_file` or `filesystem` call on one of them asks the user in every
 posture and is refused in Autonomous mode. So an agent that edits the file
 because the user asked for it shows one prompt first (§11, A4).
@@ -818,8 +816,8 @@ Solver session (§5.3).
    and the `scaffold_new_project` tool description, which still says
    "`.kodo/` (with `kodo.md`)" to every agent that holds the tool.
 
-The protected-path check for the two `kodo.md` files (§3.6) is built with
-[COMMAND_SCREENING.md](COMMAND_SCREENING.md) §14, step 3.
+The protected-path check for the two `kodo.md` files (§3.6) was built with
+command screening ([COMMAND_SCREENING.md](COMMAND_SCREENING.md) §14, step 3).
 
 ## 11. Points to confirm
 

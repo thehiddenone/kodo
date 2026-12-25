@@ -19,6 +19,7 @@ Collaborators (own their state; reach back via narrow host protocols):
 - :mod:`._checkpointing` — shadow-git mirrors + undo/redo/rollback
 - :mod:`._history` — session.jsonl read-back (feed rebuild, context rehydration)
 - :mod:`._agent_review` — Agent Review's findings and its Agent Builder handoff
+- :mod:`._review_rules` — the "always allow" rule a stored security review offers
 
 :mod:`._core` wires it all together; :mod:`._shared` holds the shared
 constants; :mod:`._services` adapts the engine to the tools' EngineServices
@@ -33,6 +34,7 @@ from ._agent_review import (
 )
 from ._core import WorkflowEngine
 from ._events import EngineEmitters
+from ._review_rules import ReviewRuleError
 from ._shared import _sanitize_short_name, _slugify_project_name, _unique_child_dir
 
 __all__ = [
@@ -40,6 +42,7 @@ __all__ = [
     "HANDOFF_PROMPT_HEADING",
     "AgentReviewHandoff",
     "EngineEmitters",
+    "ReviewRuleError",
     "WorkflowEngine",
     "handoff_prompt",
     "_sanitize_short_name",

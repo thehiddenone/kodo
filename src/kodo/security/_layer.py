@@ -26,7 +26,10 @@ Three postures, driven by the session's ``command_control`` setting:
 
 While Autonomous mode is in effect the layer operates as ``permissive`` —
 the server-side twin of the client forcing the Command toggle to Permissive
-(there is no user to ask).
+(there is no user to ask). The one exception is ``evaluate(screening=True)``:
+``run_command`` is then judged by the ``smart`` rules, whatever posture is set,
+because the caller settles an ``ask`` without the user
+(doc/COMMAND_SCREENING.md §8).
 
 ``disable_autonomous_mode`` is always allowed regardless of posture: its only
 effect is returning control to the user — gating it would be self-defeating.
@@ -45,6 +48,7 @@ import os.path
 import re
 from dataclasses import dataclass
 
+from kodo.common import ScreeningClass
 from kodo.toolspecs import ALL_TOOLS, SecurityImpact, ToolSpec
 
 from ._rules import AskPart, RuleDecision, evaluate_command, find_enforced_asks
@@ -118,6 +122,16 @@ class SecurityDecision:
             order, deduplicated by shape — empty for every other tool and
             for any ``"allow"`` (doc/SECURITY_RULES_PLAN.md §2.6). The
             source of truth for the permission prompt's checkboxes.
+        categories: For a ``run_command`` ask from the rules, every danger
+            category in the command (``RuleDecision.categories``); empty
+            otherwise.
+        screening: Which path a ``run_command`` ask takes when commands are
+            screened. ``NONE`` for every verdict that did not come from the
+            Smart rules: an allow, a Defensive ask, an ``"enforced"`` ask,
+            and every other tool.
+        named_paths: For a ``run_command`` ask from the Smart rules, the paths
+            outside the workspace that are written in the command
+            (``RuleDecision.named_paths``).
     """
 
     action: str
@@ -125,21 +139,17 @@ class SecurityDecision:
     source: str
     rule_offer: tuple[str, str] | None = None
     parts: tuple[AskPart, ...] = ()
+    categories: frozenset[str] = frozenset()
+    screening: ScreeningClass = ScreeningClass.NONE
+    named_paths: tuple[str, ...] = ()
 
 
 def _allow(reason: str, source: str) -> SecurityDecision:
     return SecurityDecision(action="allow", reason=reason, source=source)
 
 
-def _ask(
-    reason: str,
-    source: str,
-    rule_offer: tuple[str, str] | None = None,
-    parts: tuple[AskPart, ...] = (),
-) -> SecurityDecision:
-    return SecurityDecision(
-        action="ask", reason=reason, source=source, rule_offer=rule_offer, parts=parts
-    )
+def _ask(reason: str, source: str) -> SecurityDecision:
+    return SecurityDecision(action="ask", reason=reason, source=source)
 
 
 class SecurityLayer:
@@ -161,6 +171,7 @@ class SecurityLayer:
         roots: tuple[str, ...],
         session_rules: frozenset[tuple[str, str]] = frozenset(),
         session_path_rules: frozenset[tuple[str, str]] = frozenset(),
+        screening: bool = False,
     ) -> SecurityDecision:
         """Judge one tool call.
 
@@ -182,6 +193,9 @@ class SecurityLayer:
                 (``(executable, resolved_absolute_path)`` shapes,
                 doc/SECURITY_RULES_PLAN.md §2.7) — same merge-with-global
                 treatment as ``session_rules``. Ignored by every other tool.
+            screening: Whether the caller screens commands. With it set,
+                *autonomous* leads to the ``smart`` rules for ``run_command``
+                instead of ``permissive``. It changes nothing else.
 
         Returns:
             SecurityDecision: allow or ask, with reason.
@@ -205,7 +219,8 @@ class SecurityLayer:
             else MODE_SMART
         )
         if autonomous:
-            mode = MODE_PERMISSIVE
+            screened = screening and tool_name == "run_command"
+            mode = MODE_SMART if screened else MODE_PERMISSIVE
 
         decision = self.__evaluate_mode(
             mode,
@@ -319,8 +334,15 @@ class SecurityLayer:
         )
         if verdict.action == "allow":
             return _allow(verdict.reason, verdict.source)
-        return _ask(
-            verdict.reason, verdict.source, rule_offer=verdict.rule_offer, parts=verdict.parts
+        return SecurityDecision(
+            action="ask",
+            reason=verdict.reason,
+            source=verdict.source,
+            rule_offer=verdict.rule_offer,
+            parts=verdict.parts,
+            categories=verdict.categories,
+            screening=verdict.screening,
+            named_paths=verdict.named_paths,
         )
 
     def __evaluate_always_enforce(
@@ -342,7 +364,14 @@ class SecurityLayer:
         if not parts:
             return None
         reason = parts[0].reason if len(parts) == 1 else "; ".join(p.reason for p in parts)
-        return _ask(reason, "enforced", rule_offer=parts[0].rule_offer, parts=parts)
+        return SecurityDecision(
+            action="ask",
+            reason=reason,
+            source="enforced",
+            rule_offer=parts[0].rule_offer,
+            parts=parts,
+            categories=frozenset(p.category for p in parts),
+        )
 
     @staticmethod
     def __evaluate_filesystem(tool_input: dict[str, object]) -> SecurityDecision:

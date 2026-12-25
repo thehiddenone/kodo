@@ -369,6 +369,7 @@ def _is_read_only(segments: tuple[NormalizedSegment, ...], *, windows: bool) -> 
     readonly = _READONLY_EXECUTABLES | _READONLY_CMDLETS if windows else _READONLY_EXECUTABLES
     return all(
         segment.executable in readonly
+        and not segment.misread
         and segment.nested_command is None
         and not segment.nested_opaque
         for segment in named

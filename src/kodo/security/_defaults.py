@@ -519,6 +519,12 @@ _POSIX_RULES: tuple[CommandRule, ...] = _SHARED_RULES + (
         reason="Kills processes by name.",
     ),
     _ask(
+        "kill",
+        None,
+        category="system",
+        reason="Sends a signal to a process, which usually ends it.",
+    ),
+    _ask(
         ("useradd", "userdel", "usermod", "passwd"),
         None,
         category="system",

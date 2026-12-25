@@ -26,7 +26,7 @@ from kodo.project import WorkspaceLayout, kodo_user_dir
 from kodo.runtime import CLOUD_TIERS
 from kodo.titling import DEFAULT_HOUSEKEEPER_LLM_ID
 
-__all__ = ["Config"]
+__all__ = ["Config", "persist_user_setting"]
 
 _DEFAULT_PORT: int = 9042
 _DEFAULT_LOG_LEVEL: str = "INFO"
@@ -190,6 +190,11 @@ _DEFAULT_USER_SETTINGS: dict[str, object] = {
     # Settings webview panel's "Notes" section via the notes_settings.get/.set
     # WS commands, read through kodo.runtime.notes_delivery().
     "notes": {"delivery": "on_demand"},
+    # Whether a command that Kōdo would ask about runs in a sandbox first
+    # (doc/COMMAND_SCREENING.md, doc/SETTINGS.md §2.10): "on" | "off". Exposed
+    # in the Kōdo Settings webview panel via the command_screening.get/.set WS
+    # commands, read through kodo.runtime.command_screening_enabled().
+    "command_screening": "on",
 }
 
 _log = logging.getLogger(__name__)
@@ -335,6 +340,30 @@ def _ensure_user_settings() -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(_DEFAULT_USER_SETTINGS, indent=2), encoding="utf-8")
     _log.info("Created default settings: %s", path)
+
+
+def persist_user_setting(key: str, value: object) -> None:
+    """Write one top-level key into ``~/.kodo/etc/settings.json``.
+
+    Patches the raw user file, not the merged view, so keys the user never set
+    stay absent. An unreadable file is rewritten with this key alone.
+
+    Args:
+        key (str): The top-level key.
+        value (object): Its new JSON value.
+    """
+    path = WorkspaceLayout().settings_json
+    data: dict[str, object] = {}
+    if path.exists():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (json.JSONDecodeError, OSError) as exc:
+            _log.warning("Rewriting unreadable settings file %s: %s", path, exc)
+    data[key] = value
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def _load_settings() -> dict[str, object]:

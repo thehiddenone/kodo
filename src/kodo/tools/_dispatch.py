@@ -22,19 +22,24 @@ crash-resume all keep working against one stable tool name.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from kodo.common import ScreeningClass
+from kodo.project import session_temp_dir
 from kodo.toolspecs import (
     ADD_LOCAL_LLM_QUANT,
     ASK_USER,
     CHECK_NOTES,
+    CHECK_SECURITY_NOTES,
     COPY_BUILTIN_AGENT,
     CREATE_DIRECTORY,
     CREATE_FILE,
     CREATE_NOTE,
+    CREATE_SECURITY_NOTE,
     DISABLE_AUTONOMOUS_MODE,
     EDIT_AGENT,
     EDIT_FILE,
@@ -86,10 +91,12 @@ from kodo.toolspecs import (
 from ._add_local_llm_quant import AddLocalLlmQuantTool
 from ._ask_user import AskUserTool
 from ._check_notes import CheckNotesTool
+from ._check_security_notes import CheckSecurityNotesTool
 from ._context import (
     EngineServices,
     GateLike,
     PermissionPartLike,
+    SecurityDecisionLike,
     SecurityLike,
     SessionLike,
     ToolContext,
@@ -98,10 +105,12 @@ from ._copy_builtin_agent import CopyBuiltinAgentTool
 from ._create_directory import CreateDirectoryTool
 from ._create_file import CreateFileTool
 from ._create_note import CreateNoteTool
+from ._create_security_note import CreateSecurityNoteTool
 from ._disable_autonomous_mode import DisableAutonomousModeTool
 from ._edit_agent import EditAgentTool
 from ._edit_file import EditFileTool, compute_new_content
 from ._edit_review import should_review_edit
+from ._expert_api import ReadPolicy, SecurityReviewLike
 from ._filesystem import FilesystemTool
 from ._finalize_project import FinalizeProjectTool
 from ._find_files import FindFilesTool
@@ -115,8 +124,10 @@ from ._lint_agent import LintAgentTool
 from ._list_agents import ListAgentsTool
 from ._list_local_llms import ListLocalLlmsTool
 from ._list_tools import ListToolsTool
-from ._paths import PathResolver
+from ._paths import PathResolver, resolve_within
+from ._permission import ask_permission, denied_by_user
 from ._plan_step_forward import PlanStepForwardTool
+from ._protected import is_writing_file_tool, protected_paths, protected_target
 from ._query_search_engine import QuerySearchEngineTool
 from ._read_agent import ReadAgentTool
 from ._read_attachment import ReadAttachmentTool
@@ -128,9 +139,11 @@ from ._remaining_time import RemainingTimeTool
 from ._report_agent_review import ReportAgentReviewTool
 from ._return_result import ReturnResultTool
 from ._rollback import RollbackTool
-from ._run_command import RunCommandTool
+from ._run_command import RunCommandTool, resolve_command_run
 from ._run_subagent import RunSubagentTool
 from ._scaffold_new_project import ScaffoldNewProjectTool
+from ._screening import ScreeningFlow, plan_screening
+from ._screening_api import CommandScreeningLike
 from ._set_mtp_heads import SetMtpHeadsTool
 from ._tool import Tool
 from ._toolchain_build import ToolchainBuildTool
@@ -192,6 +205,8 @@ _TOOL_CLASSES: tuple[tuple[ToolSpec, type[Tool]], ...] = (
     (USE_SKILL, UseSkillTool),
     (CREATE_NOTE, CreateNoteTool),
     (CHECK_NOTES, CheckNotesTool),
+    (CREATE_SECURITY_NOTE, CreateSecurityNoteTool),
+    (CHECK_SECURITY_NOTES, CheckSecurityNotesTool),
     (LIST_AGENTS, ListAgentsTool),
     (READ_AGENT, ReadAgentTool),
     (LIST_TOOLS, ListToolsTool),
@@ -317,9 +332,18 @@ class ToolDispatcher:
         deadline: Unix timestamp this run must wrap up by, or ``None`` if
             untimed. Populated only for the ``web_search`` agent's dispatcher;
             see :attr:`ToolContext.deadline`.
+        allowed_tools: The only tool names this run may call; any other name
+            gets the unknown-tool error. ``None`` (the default) accepts every
+            tool in the catalog. For an agent the engine drives itself on
+            hostile text, whose model must not reach a tool it was not given.
+        read_policy: Limits on ``read_file`` for this run
+            (:attr:`ToolContext.read_policy`).
+        security_review: The review this run belongs to, for the security
+            expert's own tools (:attr:`ToolContext.security_review`).
     """
 
     __ctx: ToolContext
+    __allowed_tools: frozenset[str] | None
 
     def __init__(
         self,
@@ -337,7 +361,11 @@ class ToolDispatcher:
         findings_key: str = "",
         plan_dir: Path | None = None,
         deadline: float | None = None,
+        allowed_tools: frozenset[str] | None = None,
+        read_policy: ReadPolicy | None = None,
+        security_review: SecurityReviewLike | None = None,
     ) -> None:
+        self.__allowed_tools = allowed_tools
         self.__ctx = ToolContext(
             resolver=resolver,
             gate=gate,
@@ -352,6 +380,8 @@ class ToolDispatcher:
             findings_key=findings_key,
             plan_dir=plan_dir,
             deadline=deadline,
+            read_policy=read_policy,
+            security_review=security_review,
         )
 
     @property
@@ -373,8 +403,10 @@ class ToolDispatcher:
     ) -> str:
         """Route one tool call to its handler and return a JSON-encoded result.
 
-        Enforces the mutating-tool ``intent`` contract first — a spec that
-        requires ``intent`` is rejected without a non-blank one — then asks
+        Refuses a tool this run may not call (outside ``allowed_tools``, or
+        restricted to other agents), enforces the mutating-tool ``intent``
+        contract — a spec that requires ``intent`` is rejected without a
+        non-blank one — then asks
         the security layer to judge the call (an ``ask`` verdict surfaces a
         ``prompt.permission`` gate; a user denial returns an error result
         without dispatching), and finally instantiates the matching
@@ -396,14 +428,45 @@ class ToolDispatcher:
         Returns:
             str: JSON-encoded result returned to the LLM as a tool result.
         """
-        self.__ctx.current_tool_use_id = tool_use_id
+        ctx = self.__ctx
+        ctx.current_tool_use_id = tool_use_id
+        ctx.screening_plan = None
+        try:
+            return await self.__dispatch(tool_name, tool_input, tool_use_id, recovered)
+        finally:
+            plan = ctx.screening_plan
+            ctx.screening_plan = None
+            if plan is not None:
+                await plan.screening.finish(tool_use_id, denied=plan.denied)
+
+    async def __dispatch(
+        self,
+        tool_name: str,
+        tool_input: dict[str, object],
+        tool_use_id: str,
+        recovered: bool,
+    ) -> str:
+        """The steps of :meth:`dispatch`, which cleans up after them."""
         tool_cls = _CLASSES_BY_NAME.get(tool_name)
-        if tool_cls is None:
+        allowed = self.__allowed_tools is None or tool_name in self.__allowed_tools
+        if tool_cls is None or not allowed:
             _log.warning(
                 "ToolDispatcher: unknown tool %r from %s", tool_name, self.__ctx.agent_name
             )
             return json.dumps({"error": f"Unknown tool: {tool_name!r}"})
         spec = DISPATCHABLE_TOOLS_BY_NAME[tool_name]
+        # The model can emit any name, offered or not, so a restricted tool is
+        # refused here as well as when the agent is loaded.
+        if spec.restricted_to and self.__ctx.agent_name not in spec.restricted_to:
+            _log.warning(
+                "ToolDispatcher: %s called %s, which is restricted to %s",
+                self.__ctx.agent_name,
+                tool_name,
+                sorted(spec.restricted_to),
+            )
+            return json.dumps(
+                {"error": f"{tool_name!r} is reserved for another agent; you cannot call it."}
+            )
         # Generic gate for tools that need a bound project/workspace: reject
         # before dispatch rather than let each tool discover this itself,
         # unless the call is scoped to the private scratch directory
@@ -459,8 +522,13 @@ class ToolDispatcher:
         # must start here, not when the card first appeared — see
         # doc/SECURITY.md §6, doc/WEB_SEARCH.md §6). ``services`` is None only
         # in tests that don't wire it (never in production, where the engine
-        # always injects a real EngineServices).
-        if tool_name in (RUN_COMMAND.name, WEB_SEARCH.name) and self.__ctx.services is not None:
+        # always injects a real EngineServices). A screened command can run
+        # several times, and the engine sends this event for each run.
+        if (
+            tool_name in (RUN_COMMAND.name, WEB_SEARCH.name)
+            and self.__ctx.services is not None
+            and self.__ctx.screening_plan is None
+        ):
             await self.__ctx.services.notify_tool_call_in_progress(tool_use_id)
         return await tool_cls(self.__ctx).handle(tool_input)
 
@@ -477,20 +545,37 @@ class ToolDispatcher:
         user granted permission), or a JSON-encoded error result when the user
         denied the call or the layer denied it outright (``deny``).
 
+        A file tool that would write to one of Kōdo's own control files
+        (:func:`~kodo.tools.protected_paths`) prompts in every posture, and is
+        refused in Autonomous mode, whatever the security layer says. The
+        check is made here because the layer does no I/O: it cannot follow a
+        relative path or a symlink to where the write lands. Only the headless
+        posture's own answer comes before it.
+
         A *recovered* call (salvaged from a model that emitted it as plain
         text — see :meth:`dispatch`) forces the prompt whenever the run is not
         autonomous, regardless of the security verdict: the tool name was
         inferred from the argument shape, so the user gets to reject a wrong
         guess before it runs. In autonomous mode it just runs, exactly like any
         other call the security layer would allow.
+
+        A ``run_command`` call that would ask is screened instead, where that is
+        possible (doc/COMMAND_SCREENING.md §3): it is reviewed here when it has
+        to be reviewed before it runs, and the handler runs it as
+        :attr:`ToolContext.screening_plan` says. A recovered call keeps its
+        single prompt and is not screened.
         """
         ctx = self.__ctx
         spec = DISPATCHABLE_TOOLS_BY_NAME[tool_name]
         force_ask = recovered and not ctx.session.effective_autonomous
 
+        protected = self.__protected_target(spec, tool_input)
+
         decision_action = "allow"
         decision_reason = ""
         parts: tuple[PermissionPartLike, ...] = ()
+        decision: SecurityDecisionLike | None = None
+        screening: CommandScreeningLike | None = None
         if ctx.security is not None:
             # `default_cwd` is only ever consulted for `run_command` (see
             # SecurityLayer.__evaluate_run_command), so it is read for that
@@ -510,19 +595,27 @@ class ToolDispatcher:
             # path resolved against it is still "outside" and still asks
             # (doc/SECURITY.md §3.1a).
             default_cwd = str(ctx.command_cwd) if tool_name == RUN_COMMAND.name else ""
+            roots = tuple(rp.path for rp in ctx.root_paths)
+            if tool_name == RUN_COMMAND.name and not force_ask and ctx.services is not None:
+                screening = await ctx.services.command_screening()
+                if screening is not None and screening.reason_for(roots) != "":
+                    screening = None
             decision = await ctx.security.evaluate(
                 tool_name=tool_name,
                 tool_input=tool_input,
                 command_control=ctx.session.command_control,
                 autonomous=ctx.session.effective_autonomous,
                 default_cwd=default_cwd,
-                roots=tuple(rp.path for rp in ctx.root_paths),
+                roots=roots,
                 session_rules=ctx.session.security_rules,
                 session_path_rules=ctx.session.security_path_rules,
+                screening=screening is not None,
             )
             decision_action = decision.action
             decision_reason = decision.reason
             parts = decision.parts
+            if protected is not None and decision.source == _HEADLESS_SOURCE:
+                protected = None  # Nobody to ask; the headless verdict stands.
 
         if decision_action == "deny":
             # A final verdict with no one to ask (the headless sandbox,
@@ -531,64 +624,91 @@ class ToolDispatcher:
             _log.info("security: DENIED %s (%s): %s", tool_name, ctx.agent_name, decision_reason)
             return json.dumps({"error": f"Blocked by the headless sandbox: {decision_reason}"})
 
-        if not force_ask and decision_action != "ask":
+        if protected is not None and ctx.session.effective_autonomous:
+            _log.info("security: REFUSED %s (%s): %s", tool_name, ctx.agent_name, protected)
+            return json.dumps(
+                {
+                    "error": (
+                        "Kōdo's own files cannot be changed in Autonomous mode, and this "
+                        f"{tool_name} call would touch {protected}. Leave that change to the "
+                        "user. For a scratch file, pass `temporary: true`."
+                    )
+                }
+            )
+
+        if not force_ask and protected is None and decision_action != "ask":
             return None
 
+        if (
+            screening is not None
+            and decision is not None
+            and decision.screening is not ScreeningClass.NONE
+        ):
+            return await self.__begin_screening(screening, decision, tool_input)
+
+        reason = decision_reason if decision_action == "ask" else ""
+        if protected is not None:
+            reason = (
+                f"This call touches one of Kōdo's own files: {protected}. Kōdo's settings, "
+                "stored permissions, sessions, security notes and kodo.md files decide what "
+                f"agents may do, so Kōdo always asks before they change. {reason}"
+            ).rstrip()
         if force_ask:
+            flagged = f" Security also flagged it: {reason}" if reason else ""
             reason = (
                 "Kōdo recovered a malformed tool call: the model emitted it as plain text "
                 "instead of a proper tool call, so the tool was inferred from the arguments "
-                "below. Review them before allowing it to run."
+                f"below. Review them before allowing it to run.{flagged}"
             )
-            if decision_action == "ask" and decision_reason:
-                reason = f"{reason} Security also flagged it: {decision_reason}"
-        else:
-            reason = decision_reason
 
-        intent_raw = tool_input.get(INTENT_KEY)
-        response = await ctx.gate.fire_permission(
-            tool_call_id=tool_use_id,
-            tool_name=tool_name,
-            external_name=spec.external_name,
-            risk=spec.security_impact.label,
-            intent=intent_raw if isinstance(intent_raw, str) else "",
-            reason=reason,
-            params=_permission_params(spec, tool_input),
-            recovered=force_ask,
-            parts=parts,
+        response = await ask_permission(
+            ctx, spec, tool_input, reason=reason, parts=parts, recovered=force_ask
         )
-        if response.action == "allow":
-            _log.info("security: user ALLOWED %s (%s)", tool_name, ctx.agent_name)
-            # `zip` truncates to the shorter side — a short/malformed
-            # `remember` from the client just grants fewer rules, never more;
-            # only a shape the server itself offered can ever be granted.
-            for part, scope in zip(parts, response.remember, strict=False):
-                if part.rule_offer is not None and scope in ("session", "global"):
-                    if part.kind == "path":
-                        await ctx.services.add_security_path_rule(scope, *part.rule_offer)
-                    else:
-                        await ctx.services.add_security_rule(scope, *part.rule_offer)
-                    _log.info(
-                        "security: %s granted %s %s rule for %r (%s)",
-                        scope,
-                        tool_name,
-                        part.kind,
-                        part.rule_offer,
-                        ctx.agent_name,
-                    )
+        return None if response.action == "allow" else denied_by_user(tool_name, response)
+
+    async def __begin_screening(
+        self,
+        screening: CommandScreeningLike,
+        decision: SecurityDecisionLike,
+        tool_input: dict[str, object],
+    ) -> str | None:
+        """Plan a screened ``run_command`` call, and have it reviewed if that comes first.
+
+        Returns ``None`` when the handler may run, else the error result. The
+        plan is stored before the engine is told, so that :meth:`dispatch`
+        tells it of the end in every case.
+        """
+        ctx = self.__ctx
+        try:
+            cwd, timeout = resolve_command_run(ctx, tool_input)
+        except (PermissionError, ValueError) as exc:
+            return json.dumps({"error": str(exc)})
+        plan = plan_screening(ctx, screening, decision, tool_input, cwd=cwd, timeout=timeout)
+        ctx.screening_plan = plan
+        await screening.begin(plan.request.tool_call_id)
+        return await ScreeningFlow(ctx, plan).review_first()
+
+    def __protected_target(self, spec: ToolSpec, tool_input: dict[str, object]) -> Path | None:
+        """The protected path a file-tool call would change, or ``None``.
+
+        A ``temporary`` call is resolved as the tool resolves it. It may reach
+        the OS temp folder too, where a workspace can be, so only the scratch
+        folder itself is exempt.
+        """
+        ctx = self.__ctx
+        if not is_writing_file_tool(spec):
             return None
-        _log.info("security: user DENIED %s (%s)", tool_name, ctx.agent_name)
-        feedback = response.feedback.strip()
-        detail = (
-            f" The user's feedback: {feedback}"
-            if feedback
-            else (
-                " No feedback was given — reconsider the approach or consult "
-                "the user before retrying."
-            )
-        )
-        return json.dumps(
-            {"error": f"The user DENIED permission for this {tool_name} call.{detail}"}
+        scratch = session_temp_dir(ctx.session_id) if tool_input.get("temporary") else None
+        return protected_target(
+            spec,
+            tool_input,
+            resolve=(
+                ctx.resolver.resolve
+                if scratch is None
+                else functools.partial(resolve_within, scratch)
+            ),
+            protected=protected_paths(Path.home(), (Path(rp.path) for rp in ctx.root_paths)),
+            scratch=scratch,
         )
 
     async def __edit_review_gate(
@@ -687,29 +807,5 @@ class ToolDispatcher:
         return json.dumps(result)
 
 
-# Cap for permission-prompt parameter previews; the full value is visible in
-# the tool call's own detail box, the prompt only needs enough to decide.
-_PERMISSION_VALUE_CHARS = 400
-
-
-def _permission_params(spec: ToolSpec, tool_input: dict[str, object]) -> list[dict[str, str]]:
-    """Customer-visible ``{"name", "value"}`` rows for a permission prompt.
-
-    Projects the input through the spec's ``input_visibility`` map (hidden
-    properties never reach the prompt; ``intent`` is carried separately),
-    truncating long values.
-    """
-    rows: list[dict[str, str]] = []
-    properties = spec.input_schema.get("properties")
-    names = properties.keys() if isinstance(properties, dict) else tool_input.keys()
-    for name in names:
-        if name == INTENT_KEY or name not in tool_input:
-            continue
-        if spec.input_visibility.get(name, "hidden") == "hidden":
-            continue
-        value = tool_input[name]
-        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        if len(text) > _PERMISSION_VALUE_CHARS:
-            text = text[:_PERMISSION_VALUE_CHARS] + f"… [{len(text)} chars total]"
-        rows.append({"name": name, "value": text})
-    return rows
+# ``SecurityDecisionLike.source`` of every verdict of the headless posture.
+_HEADLESS_SOURCE = "sandbox"

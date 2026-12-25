@@ -147,6 +147,12 @@ def test_optional_output_paths_reports_non_required_properties() -> None:
     assert optional_output_paths(RUN_COMMAND.output_schema) == (
         "checkpoint_sha",
         "checkpoint_root",
+        "confined",
+        "blocked",
+        "granted",
+        "runs",
+        "earlier_runs",
+        "hidden_paths",
     )
 
 
@@ -198,8 +204,8 @@ def test_tool_description_appends_returns_and_optional_note() -> None:
     assert described.startswith(RUN_COMMAND.description)
     assert "\n\nReturns: {" in described
     assert (
-        "These fields may be absent from the result: `checkpoint_sha`, `checkpoint_root`."
-        in described
+        "These fields may be absent from the result: `checkpoint_sha`, `checkpoint_root`, "
+        "`confined`, `blocked`, `granted`, `runs`, `earlier_runs`, `hidden_paths`." in described
     )
 
 

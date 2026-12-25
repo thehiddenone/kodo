@@ -102,7 +102,7 @@ class ToolSpec:
             call doesn't carry ``temporary: true`` — see
             :mod:`kodo.toolspecs._workspace`.
         modifies_files: Whether a successful call can create, change, or delete
-            files in the project tree. Purely a **prompt** signal, not a
+            files in the project tree. A **prompt** signal, not a
             security one (that is :attr:`security_impact`): an agent granted at
             least one tool declaring this must include ``{SHARED:editing}`` —
             the shared editing discipline (``shared_editing.md``: minimal
@@ -114,7 +114,16 @@ class ToolSpec:
             their prompts because it names tools they were never granted,
             contradicting the "use only your granted tools" rule. Declared per
             spec rather than inferred from a name list in the registry, so a new
-            file-touching tool cannot silently miss the discipline.
+            file-touching tool cannot silently miss the discipline. The
+            dispatcher also reads it, together with a ``temporary`` input, to
+            recognise the file tools it checks against Kōdo's own control
+            files (doc/SECURITY.md §2c).
+        restricted_to: The only agents that may hold this tool, by name; empty
+            for a tool any agent may be granted. Enforced in three places:
+            :class:`~kodo.agents.AgentRegistry` does not load any other agent
+            whose ``tools:`` lists it, :class:`~kodo.tools.ToolDispatcher`
+            refuses the call from any other agent, and ``list_tools`` leaves
+            the tool out.
     """
 
     name: str
@@ -129,3 +138,4 @@ class ToolSpec:
     autonomous_mode: str | None = None
     requires_project: bool = False
     modifies_files: bool = False
+    restricted_to: frozenset[str] = frozenset()

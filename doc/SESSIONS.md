@@ -213,7 +213,7 @@ order):
   and `{name, category, scope, path}` per note for the client. On resume the
   stored block is added again as it is. The notes are not read, because they
   may have changed since.
-- **Marker lines** — `{"type": "subsession_start"|"subsession_end"|"compaction"|"error"|"security_rule_added"|"agent_stuck_critical"|"usage"|"greeting"|"session_params"|"harbor_job"|"harbor_trial"|"harbor_finished", ...}`.
+- **Marker lines** — `{"type": "subsession_start"|"subsession_end"|"compaction"|"error"|"security_rule_added"|"security_review"|"agent_stuck_critical"|"usage"|"greeting"|"session_params"|"harbor_job"|"harbor_trial"|"harbor_finished", ...}`.
   `subsession_start`/`subsession_end` record, *in chronological position*, when
   a sub-agent took over and when it handed control back. They carry
   `subsession_id`, `agent`, `display_name`, and `parent_display_name`;
@@ -222,7 +222,9 @@ order):
   context reset (`summary`, `reason`, `tokens_before`/`tokens_after`). `error`
   records an `EngineEmitters.emit_error` runtime failure (`message`,
   `recoverable`). `security_rule_added` and `agent_stuck_critical` similarly
-  durably record their live counterparts. `greeting` (`{text}`) records a
+  durably record their live counterparts. `security_review` records one decision
+  of the security expert with the "always allow" choices it offers
+  (WS_PROTOCOL.md §5.9p). `greeting` (`{text}`) records a
   brand-new session's opening greeting (`EngineEmitters.emit_greeting`,
   `runtime._engine._greeting.SessionGreeter`, doc/WS_PROTOCOL.md §5.9i) — like
   the others, this is what lets it replay via `session.history` after a

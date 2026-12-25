@@ -20,9 +20,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from kodo.common import ScreeningClass
+from kodo.confine import Grant
 from kodo.project import session_temp_dir
 
+from ._expert_api import ReadPolicy, SecurityReviewLike
 from ._paths import NoWorkspaceError, PathResolver
+from ._screening_api import CommandScreeningLike, ReviewRequest
 
 __all__ = [
     "AgentReview",
@@ -37,6 +41,7 @@ __all__ = [
     "PermissionLike",
     "PermissionPartLike",
     "RootPath",
+    "ScreeningPlan",
     "SecurityDecisionLike",
     "SecurityLike",
     "SessionInfo",
@@ -146,7 +151,8 @@ class PermissionLike(Protocol):
 
     @property
     def action(self) -> str:
-        """``'allow'`` or ``'deny'``."""
+        """``'allow'``, ``'allow_unconfined'`` or ``'deny'``. The second one
+        only answers a prompt that carried a ``screening`` payload."""
         ...
 
     @property
@@ -196,6 +202,16 @@ class PermissionPartLike(Protocol):
         wire; purely a server-internal routing tag."""
         ...
 
+    @property
+    def category(self) -> str:
+        """The danger category of this part (``"workspace"`` for a path part)."""
+        ...
+
+    @property
+    def path(self) -> str:
+        """For a ``kind="path"`` part, the resolved path; ``""`` otherwise."""
+        ...
+
 
 class SecurityDecisionLike(Protocol):
     """Structural shape of the security layer's verdict on one tool call.
@@ -224,6 +240,31 @@ class SecurityDecisionLike(Protocol):
         forwards to ``GateLike.fire_permission``."""
         ...
 
+    @property
+    def source(self) -> str:
+        """What produced the verdict (``"rules"``, ``"threshold"``, …);
+        ``"sandbox"`` for every verdict of the headless posture."""
+        ...
+
+    @property
+    def categories(self) -> frozenset[str]:
+        """For a ``run_command`` ask, every danger category in the command,
+        also of commands that ``parts`` leaves out."""
+        ...
+
+    @property
+    def screening(self) -> ScreeningClass:
+        """Which path a ``run_command`` ask takes when commands are screened
+        (doc/COMMAND_SCREENING.md §3.1). ``NONE`` for every verdict that did
+        not come from the Smart rules."""
+        ...
+
+    @property
+    def named_paths(self) -> tuple[str, ...]:
+        """Resolved paths outside the workspace that are written in the
+        command."""
+        ...
+
 
 class SecurityLike(Protocol):
     """Structural shape of the security layer.
@@ -244,6 +285,7 @@ class SecurityLike(Protocol):
         roots: tuple[str, ...],
         session_rules: frozenset[tuple[str, str]] = frozenset(),
         session_path_rules: frozenset[tuple[str, str]] = frozenset(),
+        screening: bool = False,
     ) -> SecurityDecisionLike:
         """Judge one tool call: allow it, or ask the user for permission.
 
@@ -251,7 +293,9 @@ class SecurityLike(Protocol):
         (``SessionLike.security_rules``); ``session_path_rules`` is its
         workspace-escape sibling (``SessionLike.security_path_rules``,
         doc/SECURITY_RULES_PLAN.md §2.7). The layer merges in the
-        process-wide global stores itself.
+        process-wide global stores itself. ``screening`` says that the caller
+        screens commands: ``run_command`` is then judged by the Smart rules in
+        Autonomous mode too, and an ``ask`` can come back there.
         """
         ...
 
@@ -305,6 +349,7 @@ class GateLike(Protocol):
         params: list[dict[str, str]],
         recovered: bool = False,
         parts: tuple[PermissionPartLike, ...] = (),
+        screening: dict[str, object] | None = None,
     ) -> PermissionLike:
         """Surface a security permission prompt and block until the user decides.
 
@@ -318,9 +363,11 @@ class GateLike(Protocol):
         needs the user's attention (one for an ordinary single-command ask,
         several for a compound pipeline/`&&`/`;` chain — doc/SECURITY_RULES_PLAN.md
         §2.6); the client shows one "always allow — this session / all
-        sessions" checkbox pair per part whose ``rule_offer`` is set. Returns
-        the user's ``allow``/``deny`` decision plus optional feedback and a
-        ``remember`` tuple parallel to ``parts``.
+        sessions" checkbox pair per part whose ``rule_offer`` is set.
+        ``screening`` is what the client shows about a screened command
+        (doc/COMMAND_SCREENING.md §9), and permits the third answer
+        ``allow_unconfined``. Returns the user's decision plus optional
+        feedback and a ``remember`` tuple parallel to ``parts``.
         """
         ...
 
@@ -691,6 +738,16 @@ class EngineServices(Protocol):
         """
         ...
 
+    async def command_screening(self) -> CommandScreeningLike | None:
+        """The engine's half of command screening (doc/COMMAND_SCREENING.md §3).
+
+        Read at the moment of the call. ``None`` when commands are not screened:
+        a headless server, no sandbox on this host, the setting switched off, or
+        a posture without screening. Waits for the test of the sandbox while it
+        still runs, and raises when the server stops before there is an answer.
+        """
+        ...
+
     def session_info(self) -> SessionInfo:
         """The main session's id, name and working directory, read live.
 
@@ -811,6 +868,37 @@ class EngineServices(Protocol):
 
 
 @dataclass
+class ScreeningPlan:
+    """What the security gate tells ``run_command`` about one screened call.
+
+    Written by the gate, read by the handler, and dropped by the dispatcher when
+    the call ends (doc/COMMAND_SCREENING.md §4). The handler does not judge the
+    command again.
+
+    Attributes:
+        screening: The engine's half, taken once for the whole call.
+        request: The review request before the first run; the later ones are
+            copies of it with the last run filled in.
+        decision: The security layer's verdict that led here.
+        tool_input: The call's parsed input.
+        timeout: Seconds that each run may take.
+        confined: ``False`` once the user, or a review with an ``unconfined``
+            grant, let the command run without the sandbox before it ran.
+        grants: What a review before the run already granted.
+        denied: Set when the call ends in a denial of the security review.
+    """
+
+    screening: CommandScreeningLike
+    request: ReviewRequest
+    decision: SecurityDecisionLike
+    tool_input: dict[str, object]
+    timeout: float
+    confined: bool = True
+    grants: tuple[Grant, ...] = ()
+    denied: bool = False
+
+
+@dataclass
 class ToolContext:
     """Everything a tool handler may touch, plus per-run mutable state.
 
@@ -854,6 +942,9 @@ class ToolContext:
             with its own persisted tool call (``ask_user`` forwards it on the
             ``prompt.question`` request). Empty for legacy callers that
             dispatch without an id.
+        screening_plan: How the current ``run_command`` call is screened, or
+            ``None`` for every other call. Set by the dispatcher's security
+            gate, cleared by the dispatcher when the call ends.
         stop_requested: Set ``True`` by the terminal ``return_result`` tool
             to end the run.
         returned_output: The normalized result the sub-agent passed to
@@ -883,6 +974,11 @@ class ToolContext:
             agent's dispatcher (from its caller-supplied, 600s-capped
             ``timeout``); read by ``remaining_time`` and ``wait`` (which
             clamps its own sleep so it never sleeps past the deadline).
+        read_policy: Paths ``read_file`` refuses and how much it returns, or
+            ``None`` for no limits. Set only for the security expert, which
+            reads scripts on the word of the text it is reviewing.
+        security_review: The review the run belongs to, or ``None`` outside
+            one. Set only for the security expert.
     """
 
     resolver: PathResolver
@@ -895,12 +991,15 @@ class ToolContext:
     util_paths: dict[str, Path] = field(default_factory=dict)
     output_schema: dict[str, object] | None = None
     current_tool_use_id: str = ""
+    screening_plan: ScreeningPlan | None = None
     stop_requested: bool = False
     returned_output: dict[str, object] | None = None
     findings_dir: Path | None = None
     findings_key: str = ""
     plan_dir: Path | None = None
     deadline: float | None = None
+    read_policy: ReadPolicy | None = None
+    security_review: SecurityReviewLike | None = None
 
     @property
     def has_workspace(self) -> bool:

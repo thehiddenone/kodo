@@ -307,12 +307,13 @@ def test_engine_owned_compliance_key_does_not_mask_a_real_violation() -> None:
     assert normalized["schema_compliance"] is False
 
 
-# The one schema-bearing agent the engine does *not* seed through
-# `_render_task_input`: `_generate_compaction_summary` hands it a bare
+# The schema-bearing agents the engine does *not* seed through
+# `_render_task_input`. The security expert gets a request that the engine
+# writes itself. For the compactor, `_generate_compaction_summary` hands it a bare
 # "Conversation transcript to compact: …" user message, so the Input Parameters
-# note would describe a first message it never receives. It documents its real
-# input itself, in its own `## Your Input` section.
-_NO_TASK_INPUT_NOTE = {"kodo_compactor"}
+# note would describe a first message it never receives. Both document their
+# real input themselves.
+_NO_TASK_INPUT_NOTE = {"kodo_compactor", "kodo_security_expert"}
 
 
 def test_registry_auto_grants_return_result_and_input_parameters_note() -> None:

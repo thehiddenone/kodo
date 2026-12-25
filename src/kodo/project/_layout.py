@@ -22,10 +22,15 @@ Three concepts (see the ``project-kodo`` memory):
 
 from __future__ import annotations
 
+import hashlib
+import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
 from ._kodo_md import replace_old_manifest, write_starter_kodo_md
+
+_KEY_NAME_MAX_CHARS = 50
 
 
 def kodo_user_dir() -> Path:
@@ -56,6 +61,32 @@ def kodo_notes_dir() -> Path:
     The notes of one project are in :attr:`ProjectLayout.notes_dir`.
     """
     return kodo_user_dir() / "notes"
+
+
+def kodo_security_notes_dir(path: Path, *, platform: str = sys.platform) -> Path:
+    """``~/.kodo/security_notes/<key>/`` — what the security expert noted about one project.
+
+    The notes are kept outside the project, so that they cannot arrive with a
+    cloned repository (doc/COMMAND_SCREENING.md §7). The key is the last part of
+    the project's path and 16 hex digits of the SHA-256 of the whole path.
+
+    Args:
+        path (Path): The project folder. Symlinks are followed.
+        platform (str): ``sys.platform`` of the host. On macOS and Windows two
+            spellings that differ in case name one folder, so there they get
+            the same key.
+
+    Returns:
+        Path: The folder. It is not created here.
+    """
+    spelling = str(path.resolve())
+    if platform in ("darwin", "win32"):
+        spelling = unicodedata.normalize("NFC", spelling).casefold()
+    digest = hashlib.sha256(spelling.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+    # Cut, because a folder name can be as long as the file system allows. The
+    # root of a drive has no name.
+    name = Path(spelling).name[:_KEY_NAME_MAX_CHARS] or "root"
+    return kodo_user_dir() / "security_notes" / f"{name}-{digest}"
 
 
 def kodo_agents_dir() -> Path:

@@ -465,9 +465,11 @@ Pushed on connect (also embedded in `hello.ack`), and whenever a field below cha
   "command_control": "defensive" | "permissive" | "smart",
   "thinking_level": "unlimited" | "medium" | "" | "...",
   "awaiting_first_chunk": false,
+  "screening_active": { "tool_call_id": "toolu_01", "stage": "review" } | null,
   "workspace_connected": true,
   "working_dir": "/Users/me/projects/my-app",
   "working_dir_name": "My App",
+  "screening": { "available": true, "reason": "" },
   "interactive": true,
   "llm": { "bound": true,
            "binding": { "kind": "local", "entry": "unsloth-qwen36-27b-q4-k-xl",
@@ -501,6 +503,12 @@ window reload while the engine has kept the turn running server-side, since a
 turn is fully decoupled from the WS connection — §8) would have no way to
 know whether to show it.
 
+`screening_active` is the last `security.screening` event (§5.5f) while a
+`run_command` call is being screened, and `null` otherwise. It is there for the
+same reason: a reloaded window shows the stage from it. While a
+`prompt.permission` for that call is open, the user decides and the client shows
+the prompt instead of the stage.
+
 The header toggles split into **two frozen** and **three never-frozen**:
 
 **Frozen toggles** (`autonomous`, `top_agent`) are reported as a **pair**: the user-facing *selected* value and its per-turn frozen *effective* twin (`effective_*`). The selected value flips the instant the user clicks; the effective value is the one the **in-flight prompt** actually runs under — the engine freezes both from their selected values when it dequeues a prompt (`_freeze_effective_modes`), so a toggle flipped mid-run takes effect only on the *next* prompt. The client renders each as "in effect" (selected == effective, or idle) or "queued for the next prompt" (a turn is running and they differ).
@@ -529,6 +537,24 @@ The header toggles split into **two frozen** and **three never-frozen**:
 **Added 2026-07-23:** `workspace_connected` — whether this session's bound directories (if any) are hosted by the workspace currently open in this window, i.e. `WorkflowEngine._is_workspace_connected()` (§7.1b's disconnected/isolated-operation extension). Mode-agnostic (Guided and Problem Solver sessions both report it) and always `true` for a session that has never locked a directory. Recomputed — and this event re-pushed — on session start and on every `workspace.folders` push (§7.1b), so it tracks live connect/disconnect transitions within a turn, not just at session-open time. Drives kodo-vsix's reconnect-workspace button (webview footer, shown only while `false`).
 
 **Added 2026-12-21:** `working_dir` / `working_dir_name` — the session's working directory and the root label it is bound under (`EngineCore._working_dir`): the directory the session last scaffolded (`scaffold_new_project` or `project.create`, persisted as `transient.json`'s `working_dir`/`working_dir_name`), else its first root, else `""`/`""`. Recomputed with `workspace_connected` and after every scaffold. kodo-vsix shows it on its own line under the session name; while it is not one of the window's workspace folders (decided client-side — only the window knows its folders, and a scaffold never adds one, §5.9c), a small button beside the path and the 📂 slot below Send add it to the workspace under `working_dir_name`, so the root keeps its label. When both apply, that slot opens the working directory rather than reconnecting.
+
+**Added 2026-12-24:** `screening` — `{available, reason}`: whether Kōdo screens
+the commands of this session right now
+([COMMAND_SCREENING.md](COMMAND_SCREENING.md) §8). `reason` is `""` when it
+does, else one or more whole sentences for the user, one of these:
+
+- The setting is off: "Command screening is switched off in Kōdo Settings."
+  This one comes first, whatever the machine can do.
+- The machine has no working sandbox: the reason from the test of the sandbox.
+  The server runs that test once at start, in the background. Until it ends,
+  the reason says that the sandbox is not tested yet.
+- A workspace folder of the session contains the user's home folder.
+- A headless server, which screens nothing.
+
+The server recomputes it with `workspace_connected`, when the test of the
+sandbox ends, on `command_screening.set` (§7.6r) and on `config.reload` (§7.5),
+and sends a `state` event when it changed. It does not depend on
+`command_control` or `autonomous`: the client combines the three.
 
 **Added 2026-10-17:** `llm` — the session's own LLM
 ([SESSION_LLM_BINDING.md](SESSION_LLM_BINDING.md) §2). `bound` is `false`
@@ -637,6 +663,8 @@ Emitted for `run_command` and `kodo_web_search` only, right after the security g
 
 Exists solely to fix each progress bar's clock: `agent.tool_call_prep` can arrive well before execution truly begins (a SMART-mode judge round, or a `prompt.permission` wait on the user, can both take much longer than the call's own timeout). The panel does not start the "Waiting for tool output" / "Web Search" progress bar's `startedAt` until this event arrives, so the bar's elapsed time reflects real run time, not gate-wait time (see SECURITY.md §6 for the full sequencing).
 
+A screened `run_command` call (§5.5f) can run more than once. The event is then sent once per run, right before the command starts, and each one restarts the clock.
+
 ### 5.5b `agent.tool_call_detail` — customer-visible input/output + doc link
 
 Emitted **after** a tool call is dispatched and its output normalized. Carries the customer-visible projection of the call (driven by the `ToolSpec`'s `input_visibility` / `output_visibility` maps), the absolute path of the persisted Markdown document (full input + output, for the user to open), and the engine-owned `schema_compliance` flag.
@@ -708,6 +736,21 @@ Emitted by `_run_web_search_agent` (doc/WEB_SEARCH.md §6) once per tool-loop ro
 `tool_call_id` correlates this event with the `kodo_web_search` call's own `agent.tool_call_prep` (§5.5) and, like `run_command`, its `agent.tool_call_prep` also carries `timeout_seconds` and it receives `agent.tool_call_in_progress` (§5.5a) — so the panel can show the same elapsed-vs-timeout progress bar below the narration block.
 
 Live-only on the wire: a crash mid-run loses whatever notes weren't flushed yet. The durable copy is a best-effort sidecar file the engine writes once the run ends (`TransientStore.write_web_search_notes`, keyed by `tool_call_id`, never `session.jsonl`/the subsession log — see doc/WEB_SEARCH.md §6 for why), replayed on reload as the `tool_call` entry's `webSearchNotes: string[]` field (§5.11) rather than by replaying this event.
+
+### 5.5f `security.screening` — where a screened command is
+
+Sent for a `run_command` call that Kōdo would have asked about and that runs in the sandbox instead (doc/COMMAND_SCREENING.md §9).
+
+```json
+{ "type": "security.screening", "tool_call_id": "<tool_use block id>",
+  "stage": "review" | "confined_run" | "rerun" | "done" }
+```
+
+- `review` — the security expert is checking the command, before or after a run.
+- `confined_run` — the first run in the sandbox. `rerun` — a later one, with wider access. An `agent.tool_call_in_progress` (§5.5a) follows each.
+- `done` — the screening is over. It is always sent when the call ends, also after a denial, an error or a Stop. It is also sent before a run without the sandbox, which has no stage of its own, so a call can send it twice.
+
+The client shows a line on the card for the first three. It stops the timeout clock on `review` and `done`, and when a `prompt.permission` for the same call opens. `state.screening_active` (§5.1) repeats the last stage. The event is not persisted.
 
 ### 5.6 `review.started` / `review.verdict` / `review.findings` — review activity
 
@@ -831,7 +874,7 @@ The three `cumulative_*_tokens` fields are the session's running token totals �
 - `cumulative_input_tokens_uncached` — the subset of the above that were **not** served from cache (`Usage.input_tokens` alone). Equal to `cumulative_input_tokens` for a session that has never made a caching cloud call — a local-only model always reports `cache_write`/`cache_read` as `0` (no caching concept), so the two figures only diverge once a cloud call's prompt cache actually kicks in. kodo-vsix's status line shows this figure only when it diverges from the total, per this rule.
 - `cumulative_output_tokens` — every generated output token so far (`Usage.output_tokens`, summed per call).
 
-Folded into the running totals from four call sites: the main/subsession turn loop (`_turns.py`) and three engine-driven *silent* calls — compaction's summarization turn and the web-search agent's tool loop, both in `_llm.py` (`_run_silent_return_turn`/`_run_silent_tool_loop_turn`). Session titling does **not** go through this path — it runs against its own dedicated local titler server, tracked by neither `cumulative_usd` nor the token totals.
+Folded into the running totals from four call sites: the main/subsession turn loop (`_turns.py`) and the engine-driven *silent* calls — compaction's summarization turn, the web-search agent's tool loop and the security expert's reviews, all in `_llm.py` (`_run_silent_return_turn`/`_run_silent_tool_loop_turn`). Session titling does **not** go through this path — it runs against its own dedicated local titler server, tracked by neither `cumulative_usd` nor the token totals.
 
 ### 5.7a `context.stats` / `context.compacting` / `context.compacted` — context gauge & compaction
 
@@ -915,7 +958,7 @@ Formerly asked the extension to add a freshly scaffolded project directory to th
 
 ### 5.9d `security.rule_added` — a Phase 2 "always allow" rule was just granted
 
-Pushed right after a `prompt.permission` response grants a rule (§6.7) — the user's own record of what they chose, distinct from the gated tool call's own card. Also persisted as a `security_rule_added` marker (`{type: "security_rule_added", scope, executable, subcommand, ts}`) so it replays via `session.history` on reload (§5.11). Rendered as a non-context, informational feed entry (`exclude_from_context: true`) — never sent to the LLM.
+Pushed right after a `prompt.permission` response grants a rule (§6.7), or `security.add_rule` adds one (§7.7) — the user's own record of what they chose, distinct from the gated tool call's own card. Also persisted as a `security_rule_added` marker (`{type: "security_rule_added", scope, executable, subcommand, ts}`) so it replays via `session.history` on reload (§5.11). Rendered as a non-context, informational feed entry (`exclude_from_context: true`) — never sent to the LLM.
 
 ```json
 { "type": "security.rule_added", "scope": "session" | "global", "executable": "git", "subcommand": "push" }
@@ -1147,6 +1190,38 @@ attachment chip.
 A note is attached at most once per session. The model gets the notes' headers
 as part of the message; the client never sees that text, and the bubble shows
 the prompt as typed.
+
+### 5.9p `security.review` — a decision of the security expert
+
+Sent for each review of a `run_command` call ([COMMAND_SCREENING.md](COMMAND_SCREENING.md) §9), whatever the verdict. A call that is reviewed before and after a run sends two. A command that Kōdo denies again without a review (COMMAND_SCREENING.md §6.5) sends none. The verdict is the one Kōdo acts on, after its own checks: an answer of the expert that failed a check is `ask`, and in Autonomous mode `deny`. Also persisted as a `security_review` marker, which `session.history` replays as an entry with `"type": "security_review"` and the same fields.
+
+```json
+{
+  "type": "security.review",
+  "tool_call_id": "toolu_…",
+  "command": "make docs",
+  "stage": "before_run" | "after_run",
+  "verdict": "allow" | "ask" | "deny",
+  "explanation": "The user asked to build the docs, and the build downloads its fonts from there.",
+  "blocked": [
+    { "source": "proxy", "operation": "network", "target": "fonts.example.org:443", "program": "curl" }
+  ],
+  "grants": [{ "kind": "host", "target": "fonts.example.org:443" }],
+  "permission": { "source": "prompt" | "kodo_md_global" | "kodo_md_project" | "note", "quote": "…", "path": "…" } | null,
+  "note": { "name": "…", "text": "…" } | null,
+  "parts": [
+    { "reason": "…", "kind": "command" | "path", "rule_offer": { "executable": "make", "subcommand": "docs" } | null }
+  ],
+  "ts": "2026-12-24T20:15:00+00:00"
+}
+```
+
+- `source` is `kernel`, `proxy`, `rules` or `output`; `operation` is `file_write`, `file_read`, `network`, `name_lookup`, `signal` or `other`. At most 60 blocked actions are sent.
+- `grants` is what an `allow` gives. For `ask` and `deny` it is what the command needs. `kind` is `write_path`, `host`, `local_host`, `socket`, `read_path`, `network` or `unconfined`; the last two have an empty `target`.
+- `permission` is the sentence of the user that an `allow` rests on, whole, even when the expert quoted a part of it. `path` is the file, empty for the prompt.
+- `note` is the security note the expert wrote during this review.
+- `parts` are the "always allow" choices. It is empty unless the verdict is `allow`, and it is the same list for every review of one call, because `security.add_rule` names a choice by its index.
+- `target`, `program` and `command` were chosen by the command. Show them as plain text.
 
 ### 5.10 `error` — unsolicited server error
 
@@ -1582,11 +1657,36 @@ Response payload:
 { "type": "prompt.permission.response", "action": "allow", "feedback": null, "remember": ["session", null] }
 ```
 
-`action` is `allow` or `deny` (anything else is treated as `deny`); `feedback` is optional free text — on a denial it is returned to the agent verbatim inside the tool's error result. On **allow** the call dispatches normally; on **deny** the tool is *not executed* and the agent receives `{"error": "The user DENIED permission …"}`.
+`action` is `allow` or `deny` (anything else is treated as `deny`); `feedback` is optional free text — on a denial it is returned to the agent verbatim inside the tool's error result. On **allow** the call dispatches normally; on **deny** the tool is *not executed* and the agent receives `{"error": "The user DENIED permission …"}`. A prompt with a `screening` field has a third action, `allow_unconfined`, and its answers have other consequences after a run; see below.
 
 `remember` is an array the same length as `parts`, one `"session"` / `"global"` / `null` (default) per entry, straight from that part's radio-button pair; a shorter or non-array `remember` is treated as all-`null` for the missing entries — the client just grants fewer rules, never more. Each entry is only acted on when the response is `allow` **and** the corresponding part actually carried a `rule_offer`: the server never trusts a client-declared shape, only the one it already offered, so a stale or manipulated response can at most grant exactly the shapes the security layer already decided were safe to generalize. `"session"` persists in this session's transient state (survives crash-resume, dropped when the session ends); `"global"` persists user-wide at `~/.kodo/etc/security_rules.json` and applies to every session on this machine from the very next matching call, no restart required. A granted rule silences the *same* `(executable, subcommand)` ask automatically from then on — no further `prompt.permission` for it, at that scope, ever (until the user deletes it — no delete UI exists yet, Phase 3) — and fires `security.rule_added` (§5.9d) so the user gets their own durable record of the grant. A workspace-escape path rule (§2.7 above) persists in a separate store (session state / `~/.kodo/etc/security_path_rules.json`) with the same two scopes, and silences a future call by *resolving that call's own path argument first*, not by literal string match — `cd ../kodo` and `cd /Users/dev/dev_root/kodo` (same cwd) hit the same granted rule.
 
-The panel is transient client-side (no session entry): the gated tool call's own card records the outcome. No `pending_prompt` is persisted — a server *process* crash mid-prompt resolves through the engine's dangling-tool-use resume path. Unlike the general case, though, this specific call is provably known to have never dispatched (`TransientStore.pending_security_alert`, doc/SECURITY.md §7a), so instead of the generic interrupted stand-in, resume re-judges it fresh and — if still `ask` — re-fires this exact prompt (new `id`, same `tool_call_id`) rather than giving up. A live disconnect/reconnect that never restarts the *process* doesn't even reach that path — see §8.
+**Screened commands** (doc/COMMAND_SCREENING.md §3, §9). When the prompt is about a `run_command` call that is being screened, it carries one more field:
+
+```json
+"screening": {
+  "stage": "before_run" | "after_run" | "run_limit",
+  "explanation": "The command wants to download a file from a host that ...",
+  "blocked": [ { "source": "kernel" | "proxy" | "rules" | "output",
+                 "operation": "file_write" | "file_read" | "network" | "name_lookup" | "signal" | "other",
+                 "target": "files.example.org:443", "program": "curl" } ],
+  "grants": [ { "kind": "write_path" | "host" | "local_host" | "socket" | "read_path" | "network",
+                "target": "files.example.org:443" } ],
+  "incomplete": false,
+  "runs": 1 }
+```
+
+`explanation` is the text of the security expert, `""` when the expert was not asked. `blocked` holds at most 30 actions of the last run. `grants` is everything that `allow` gives the next run, including what earlier runs of this call already had. `incomplete` means that more may have been blocked than the list shows. `runs` says how often the command already ran in the sandbox. The answers mean:
+
+| `stage` | `allow` | `allow_unconfined` | `deny` |
+| --- | --- | --- | --- |
+| `before_run` | The command runs without the sandbox, as after any Allow. | The same. | The usual "user DENIED" error. Nothing ran. |
+| `after_run` | The command runs again in the sandbox, with exactly `grants`. With an empty `grants` this answer is not offered and counts as `deny`. | The command runs again without the sandbox. | The agent gets the result of the last run, with "The user declined the extra access." on top of `stderr`. |
+| `run_limit` | Not offered; counts as `deny`. | As above. | As above. |
+
+`allow_unconfined` counts as `deny` on a prompt without `screening`. `remember` works with both allow actions.
+
+The panel is transient client-side (no session entry): the gated tool call's own card records the outcome. No `pending_prompt` is persisted — a server *process* crash mid-prompt resolves through the engine's dangling-tool-use resume path. Unlike the general case, though, this specific call is provably known to have never dispatched (`TransientStore.pending_security_alert`, doc/SECURITY.md §7a), so instead of the generic interrupted stand-in, resume re-judges it fresh and — if still `ask` — re-fires this exact prompt (new `id`, same `tool_call_id`) rather than giving up. A screened command is the exception: it is never dispatched again, so its prompt is lost with the crash and the agent gets a stand-in result, which says whether the command ran (doc/COMMAND_SCREENING.md §11). A live disconnect/reconnect that never restarts the *process* doesn't even reach that path — see §8.
 
 ### 6.8 `prompt.stuck_alert` — stuck-agent watchdog alarm
 
@@ -3394,19 +3494,80 @@ stored, so the panel refreshes from the response alone.
 replace a missing or unknown value by `"on_demand"` rather than erroring. The
 engine reads the setting at each prompt, so `.set` needs no `config.reload`.
 
-### 7.7 ⟪planned⟫ — standalone rules management, credential push
+### 7.6r `command_screening.get` / `command_screening.set` — the switch for command screening
+
+Control connection only, same framing as §7.6d. Reads and writes
+`command_screening` (doc/SETTINGS.md §2.10, doc/COMMAND_SCREENING.md §15 A14)
+in `~/.kodo/etc/settings.json`.
+
+```json
+{ "type": "command_screening.get" }
+```
+
+→ `command_screening.get.ack` `{ "enabled": true, "available": false,
+"reason": "The program bwrap is not installed. ..." }`
+
+```json
+{ "type": "command_screening.set", "enabled": false }
+```
+
+→ `command_screening.set.ack` with the same three fields.
+
+`enabled` is the setting. `available` and `reason` describe the **machine**
+alone, never the setting: whether commands can run in a sandbox here, and if
+not, why, in whole sentences. `reason` is `""` when they can. Both requests wait for
+the test of the sandbox while it still runs, for at most three seconds; after
+that the reason says that the sandbox is not tested yet. For one session,
+use `state.screening` (§5.1), which also takes the setting and the workspace
+folders into account.
+
+Anything but `false` in a `.set` counts as `true`. The change takes effect at
+the next command, with no restart and no `config.reload`. After the reply,
+every live session whose `state.screening` changed sends a `state` event.
+
+### 7.7 Rules from a security review, and what is ⟪planned⟫
+
+#### `security.add_rule` — add the rule a decision of the security expert offers
+
+Session-scoped, since 2026-12-24. When Kōdo's security expert allows a command,
+its entry in the feed (`security_review`) offers the "always allow commands
+like this" choices for each part that a stored rule may allow. The client sends
+this message when the user picks one (doc/COMMAND_SCREENING.md §9).
+
+```json
+{ "type": "security.add_rule", "session_id": "...", "tool_call_id": "toolu_01…",
+  "part": 0, "scope": "session" | "global" }
+```
+
+→ `{ "type": "security.add_rule.ack", "ok": true }`, or `{ "type":
+"security.add_rule.ack", "ok": false, "error": "The security review has no
+such part." }`. An unknown session gets the usual `unknown_session` error. On
+success `security.rule_added` (§5.9d) goes out as well, before the reply.
+
+The message only points at a part of a review. The server takes the rule from
+the `security_review` marker it wrote into the session's log, or into the log
+of the sub-agent that ran the command, and ignores any other field of the
+message. So the choice also works after a restart of the server. If a call has
+several reviews with the verdict `allow`, the last one counts; they all carry
+the same `parts`. A part whose stored `kind` is `"path"` becomes a path rule, as
+at a permission prompt (doc/SECURITY_RULES_PLAN.md §2.7).
+
+Nothing is stored, and `ok` is `false`, when the session has no review of that
+call, when no review of it has the verdict `allow`, when the part does not
+exist or offers no rule, and when `scope` is neither of the two values.
+
+#### ⟪planned⟫ — standalone rules management, credential push
 
 Persistent user-defined allow rules (FR-SEC-07) — generalized `(executable,
 subcommand)` shapes layered into the heuristic rule ladder — are
 **implemented**, but only as the *implicit* effect of `remember` on
 `prompt.permission.response` (§6.7): allowing a gated call with a checkbox
-checked installs the rule; there is no separate request for it.
+checked installs the rule. `security.add_rule` above does the same from an
+entry in the feed.
 Global-scope listing/revoking now exists (§7.6c). The following remain
 reserved for a **future session-webview rules panel**
 (doc/SECURITY.md §10, SECURITY_RULES_PLAN.md Phase 3):
 
-- `security.add_rule` — reserved; not sent by kodo-vsix today (superseded by
-  `prompt.permission.response.remember` for the only flow that exists).
 - Session-scope `security.rules.list` / `.delete` equivalents — not handled
   today; §7.6c is global-only.
 - `credentials.set` — superseded by the `api_key.request`/response flow (§6.3):
@@ -3453,7 +3614,7 @@ These are anticipated and structured so adding them is purely additive — no ex
 
 - **Richer `state` snapshot** (§5.1): `cumulative_usd`, `last_checkpoint_sha`. (A `pending_prompts` field was previously anticipated here to let a reconnecting client discover an outstanding prompt; §8's request-replay mechanism solves that need directly — the client just receives the original `prompt.*`/`api_key.request` frame again — so it is no longer planned.)
 - **Checkpoint-browsing UI.** `checkpoint.list` (§7.4d) is already implemented server-side and returns the full per-root checkpoint list today; only a client-side UI that calls it is planned — the undo/redo/rollback/roll-forward commands (§7.4c) are already implemented and in use, in both workflow modes.
-- **Standalone rules management UI** (§7.7): `security.add_rule`/`security.rules.list`/`security.rules.delete`. (Granting a rule via `prompt.permission.response.remember`, §6.7, is implemented; there is no way to list or revoke one yet.)
+- **A rules panel in the session's own view** (§7.7). Granting a rule (§6.7, §7.7) and listing and revoking rules in Kōdo Settings (§7.6c, §7.6e) are implemented.
 - **Verbose review mode.** New event type(s) gated by a settings flag, carrying richer per-document status detail (e.g. a document's full `.jsonl` history). `review.started`/`review.verdict` stay as the low-fi default; `review.findings` (§5.6) already delivers the finding-level half of what this was originally meant to cover.
 - **Streamed tool output.** A streamed form of `agent.tool_call_prep` for long-running shell commands; the single-event form remains valid for short calls.
 

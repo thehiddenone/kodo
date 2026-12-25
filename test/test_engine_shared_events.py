@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -106,6 +107,7 @@ def _make_services(rec: _Recorder) -> _EngineServices:
         has_workspace=lambda: True,
         root_paths=lambda: (),
         session_info=lambda: _SESSION_INFO,
+        command_screening=AsyncMock(return_value=None),
         local_catalog=lambda: _CATALOG,
         agent_workshop=lambda: _WORKSHOP,
         report_agent_review=rec.make("report_agent_review"),
@@ -290,6 +292,7 @@ def test_engine_services_has_workspace_root_paths_are_live_reads() -> None:
             (RootPath(name="proj", path="/tmp/proj"),) if box["has_workspace"] else ()
         ),
         session_info=lambda: _SESSION_INFO,
+        command_screening=AsyncMock(return_value=None),
         local_catalog=lambda: _CATALOG,
         agent_workshop=lambda: _WORKSHOP,
         report_agent_review=rec.make("report_agent_review"),
