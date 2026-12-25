@@ -14,7 +14,7 @@ import tempfile
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from pathlib import Path
 
-from ._confiner import Confiner, KernelRecord, PreparedRun
+from ._confiner import QUIET_VARIABLES, Confiner, KernelRecord, PreparedRun, RunVerdict
 from ._lists import clip_target, covers_home, is_under, resolve_path, sensitive_paths
 from ._marker import SandboxMarker, end_stale_runs
 from ._model import (
@@ -41,16 +41,6 @@ _PROBE_SECONDS = 60.0
 _COLLECT_SECONDS = 30.0
 # Linux allows 107 bytes; `/kodo-proxy-xxxxxxxx/proxy.sock` takes 31 of them.
 _MAX_SOCKET_PARENT = 70
-
-# Keep tools from blocked actions that the command does not need. npm and pip ask
-# their server now and then for a newer version of themselves. uv stops when it
-# cannot write to its cache, even for a script without dependencies.
-_QUIET = {
-    "npm_config_update_notifier": "false",
-    "NO_UPDATE_NOTIFIER": "1",
-    "PIP_DISABLE_PIP_VERSION_CHECK": "1",
-    "UV_NO_CACHE": "1",
-}
 
 _NETWORK_GRANTS = frozenset({GrantKind.HOST, GrantKind.LOCAL_HOST, GrantKind.NETWORK})
 
@@ -255,7 +245,7 @@ class CommandConfinement:
             nonlocal process
             process = await CommandProcess.spawn(
                 ready.argv,
-                env={**_QUIET, **ready.env},
+                env={**QUIET_VARIABLES, **ready.env},
                 cwd=ready.cwd or request.cwd,
                 sandbox=marker,
             )
@@ -309,6 +299,10 @@ class CommandConfinement:
     ) -> ConfinedResult:
         stdout, stderr = process.stdout, process.stderr
         exit_code = None if timed_out else process.exit_code
+        verdict = RunVerdict(stderr)
+        if prepared.judge is not None:
+            verdict = prepared.judge(exit_code, stdout, stderr)
+            stderr = verdict.stderr
         opened = [resolve_path(p) for p in request.policy.granted(GrantKind.READ_PATH)]
         opened += [resolve_path(p) for p in request.policy.scratch_dirs]
         sensitive = [resolve_path(p) for p in sensitive_paths(self.__home)]
@@ -340,7 +334,7 @@ class CommandConfinement:
             blocked=blocked,
             kernel_source=record.read,
             hidden_paths=hidden,
-            incompatible=record.incompatible,
+            incompatible=record.incompatible or verdict.incompatible,
         )
 
 

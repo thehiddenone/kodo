@@ -15,11 +15,14 @@ import psutil  # type: ignore[import-untyped]
 
 from ._marker import SandboxMarker
 
-__all__ = ["MAX_OUTPUT_BYTES", "CommandProcess"]
+__all__ = ["MAX_OUTPUT_BYTES", "NO_WINDOW", "CommandProcess", "decode_output"]
 
 _log = logging.getLogger(__name__)
 
 _POSIX = os.name == "posix"
+# Without this flag Windows opens a console window for every command when the
+# server itself has no console.
+NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
 _PIECE = 64 * 1024
 _HEAD_BYTES = 1024 * 1024
 _TAIL_BYTES = 3 * 1024 * 1024
@@ -39,6 +42,34 @@ _CLOCK_MARGIN = 2.0
 # its parent gone) is in no process tree any more, but it still has the
 # environment it was started with.
 _MARK = "KODO_CONFINED_RUN"
+
+
+def decode_output(data: bytes, fallback: str = "oem" if sys.platform == "win32" else "") -> str:
+    """Decode what a command printed.
+
+    Most programs print UTF-8. On Windows ``cmd`` and older programs print in
+    the code page of the console, and both kinds can be mixed in one stream,
+    so there each line that is not UTF-8 is decoded on its own.
+
+    Args:
+        data (bytes): The raw output.
+        fallback (str): Encoding for lines that are not UTF-8, or ``""``.
+
+    Returns:
+        str: The text. Bytes that fit no encoding become U+FFFD.
+    """
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        if not fallback:
+            return data.decode("utf-8", errors="replace")
+    pieces: list[str] = []
+    for line in data.split(b"\n"):
+        try:
+            pieces.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            pieces.append(line.decode(fallback, errors="replace"))
+    return "\n".join(pieces)
 
 
 class _Kept:
@@ -65,7 +96,7 @@ class _Kept:
         if self.__dropped:
             gap = f"\n[… Kōdo left out {self.__dropped} bytes of output here …]\n".encode()
         # Joined before decoding, so that no character is split at the seam.
-        return (self.__head + gap + self.__tail).decode("utf-8", errors="replace")
+        return decode_output(bytes(self.__head + gap + self.__tail))
 
     def __cut(self) -> None:
         extra = len(self.__tail) - _TAIL_BYTES
@@ -144,6 +175,7 @@ class CommandProcess:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=_POSIX,
+            creationflags=NO_WINDOW,
         )
         return cls(process, mark, sandbox, started)
 
@@ -193,7 +225,12 @@ class CommandProcess:
             kept.add(piece)
 
     def __kill_tree(self) -> None:
-        """Kill until nothing of this run is left. Runs in a thread."""
+        """Kill until nothing of this run is left. Runs in a thread.
+
+        On Windows the command runs in a job object that ``wxc-exec.exe``
+        holds. The kernel ends every process in it when that program ends, so
+        killing the program is enough even for those that psutil may not see.
+        """
         for _ in range(_KILL_ROUNDS):
             # Looked up again in every round: a process can start another one
             # between the lookup and its own end.
@@ -236,4 +273,6 @@ class CommandProcess:
 
 
 def _session_of(pid: int) -> int:
-    return os.getsid(pid) if sys.platform != "win32" else 0
+    if sys.platform == "win32":
+        return 0
+    return os.getsid(pid)

@@ -8,12 +8,32 @@ mechanism and reads back what the operating system recorded.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from ._model import Availability, BlockedAction, ConfinedRequest
 
-__all__ = ["Confiner", "KernelRecord", "PreparedRun", "ProxyAddress"]
+__all__ = [
+    "QUIET_VARIABLES",
+    "Confiner",
+    "KernelRecord",
+    "PreparedRun",
+    "ProxyAddress",
+    "RunVerdict",
+]
+
+#: Keep tools from blocked actions that the command does not need. npm and pip
+#: ask their server now and then for a newer version of themselves. uv stops when
+#: it cannot write to its cache, even for a script without dependencies.
+#: The run loop sets these for the program it starts. A confiner whose launcher
+#: gives the command an environment of its own has to put them there itself.
+QUIET_VARIABLES = {
+    "npm_config_update_notifier": "false",
+    "NO_UPDATE_NOTIFIER": "1",
+    "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+    "UV_NO_CACHE": "1",
+}
 
 
 @dataclass(frozen=True)
@@ -46,6 +66,21 @@ class KernelRecord:
 
 
 @dataclass(frozen=True)
+class RunVerdict:
+    """What the exit code and the output of one run say about the sandbox.
+
+    Attributes:
+        stderr (str): Standard error without the lines that the sandbox's own
+            launcher added.
+        incompatible (str): Why the command cannot run in this sandbox at all,
+            or ``""``. Becomes :attr:`ConfinedResult.incompatible`.
+    """
+
+    stderr: str
+    incompatible: str = ""
+
+
+@dataclass(frozen=True)
 class PreparedRun:
     """One ready-to-spawn confined command.
 
@@ -57,6 +92,11 @@ class PreparedRun:
         token (str): The confiner's own handle for :meth:`Confiner.collect`.
         hidden_paths (tuple[str, ...]): Sensitive paths that exist and are
             hidden from the command.
+        judge (Callable[[int | None, str, str], RunVerdict] | None): Called
+            once after :meth:`Confiner.collect`, in a thread, with the exit
+            code (``None`` after a timeout), standard output and standard
+            error. For a mechanism whose launcher writes to the command's
+            standard error, as on Windows.
     """
 
     argv: tuple[str, ...]
@@ -64,6 +104,7 @@ class PreparedRun:
     cwd: str = ""
     token: str = ""
     hidden_paths: tuple[str, ...] = ()
+    judge: Callable[[int | None, str, str], RunVerdict] | None = None
 
 
 class Confiner(Protocol):

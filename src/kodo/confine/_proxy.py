@@ -30,6 +30,7 @@ import logging
 import os
 import re
 import socket
+import sys
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -243,6 +244,8 @@ class RunProxy:
             ProxyAddress: The address of this run's proxy.
         """
         if socket_path:
+            if sys.platform == "win32":
+                raise OSError("Windows has no Unix sockets for the proxy")
             self.__server = await asyncio.start_unix_server(
                 self.__accept, socket_path, limit=self.__limits.head_bytes
             )

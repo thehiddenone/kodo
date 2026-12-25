@@ -1,8 +1,9 @@
 # Command screening: confined runs and the security expert
 
 > Status: **built 2026-12-24** (server and kodo-vsix) for macOS and Linux.
-> Windows is built on its own branch and off by default: nothing of it has run
-> on a Windows machine yet (§12, and the research in
+> The Windows part is included but stays off until a machine passes its
+> start-up test: nothing of it has run on a Windows machine yet (§12, and the
+> research in
 > [COMMAND_SCREENING_WINDOWS.md](COMMAND_SCREENING_WINDOWS.md)). The decisions
 > in §1 were made by the user when asked, and the user approved building the
 > assumptions of §15 as written. §14 says what was built and what was not
@@ -1397,7 +1398,7 @@ and most agents never run a command.
 
 | Package | Change |
 | --- | --- |
-| `kodo.confine` (new leaf) | The policy and grant records; the sensitive, start-up and cache lists; one confiner per platform (`sandbox-exec`, `bwrap`, later Windows); the start-up test; the proxy; the macOS log reader; the output patterns; the noise list; `kodo.confine.inside`. One `CommandConfinement` object per server process owns the log reader and the proxy. It imports nothing from `kodo`. |
+| `kodo.confine` (new leaf) | The policy and grant records; the sensitive, start-up and cache lists; one confiner per platform (`sandbox-exec`, `bwrap`, and `wxc-exec.exe` on Windows, unproven, §12); the start-up test; the proxy; the macOS log reader; the output patterns; the noise list; `kodo.confine.inside`. One `CommandConfinement` object per server process owns the log reader and the proxy. It imports nothing from `kodo`. |
 | `kodo.notes` (from [NOTES.md](NOTES.md)) | Reused, with one addition: `NoteStore.read_text(note)`, because the expert gets the text of its notes. The security store is a second `NoteStore` on `kodo_security_notes_dir()`. |
 | `kodo.security` | `category`, the resolved path and `categories` on the verdict records; the category fixes of §4; the `kill` rule; the `screening` keyword. It still does no I/O. |
 | `kodo.toolspecs` | `ToolSpec.restricted_to`; the two security-note specs, with the optional `permission` on `create_security_note`; six output fields and three description sentences on `run_command`. |
@@ -1459,6 +1460,37 @@ compared seven approaches and their use in Codex, Copilot CLI, VS Code, Zed,
 Gemini CLI and Anthropic's sandbox runtime. Its conclusions follow. **Nothing
 in this section has been run on a Windows machine.**
 
+**What is built.** `kodo.confine.WindowsConfiner` drives `wxc-exec.exe` as
+described below. It was written from the MXC sources and tested against a
+stand-in for the program, so every statement about real Windows is still
+unproven. It stays off unless the machine shows that it works. At server start
+these questions are asked in this order, and the first "no" ends the test with
+a reason that the user can read:
+
+1. Is this Windows build 26100 (24H2) or later?
+2. Does `processmodel.dll` have the functions of the process container?
+3. Is there a `wxc-exec.exe` in `~/.kodo/bin` or on `PATH`? Kōdo neither ships
+   nor downloads it (decision 1 below), so on nearly every machine the test
+   ends here. The reason names the program and says that Microsoft's build
+   sends diagnostic data to Microsoft.
+4. Does the answer to `--probe` have exactly the expected form, and does it
+   report the container and denied paths?
+5. A test command runs in a throw-away workspace below `~/.kodo/confine`. It
+   tries to write outside the workspace, to write to `.kodo` and `.git\hooks`,
+   to read a hidden file, and to connect to a port of this machine. It also
+   does what is permitted: a write in the workspace and a read of an ordinary
+   file. Everything has to go as the policy says, within 20 seconds. The
+   command also creates `.git\commondir`, which cannot be prevented, and the
+   comparison after the run has to notice it.
+
+The record of blocked actions counts as a `kernel` source only if the probe
+reports it and the record of this test command names the blocked write. If
+only the record fails, commands run confined without it.
+
+`python -m kodo.confine --report FILE` runs the same test and most of the
+experiments, and writes a report
+([COMMAND_SCREENING_WINDOWS.md](COMMAND_SCREENING_WINDOWS.md) §5).
+
 **The mechanism.** Microsoft added a process container to Windows 11 in 2026:
 the Process Security Environment API, published as "Microsoft Execution
 Containers" (MXC). It is the only mechanism found that confines writes, reads
@@ -1474,9 +1506,9 @@ the denied paths.
 26200.9278 and later. Not Windows 10. Microsoft is switching it on device by
 device, and company policy can switch it off, so a build number proves
 nothing. The server runs `wxc-exec.exe --probe` at start and reads its JSON,
-not its exit code; the field names are known only from a design proposal.
-Where the probe says no, there is no confinement on that machine and §5.7
-applies.
+because the exit code is 0 even without the container. The field names come
+from the source of the program (`probe.rs`). Where the probe says no, there is
+no confinement on that machine and §5.7 applies.
 
 **The policy in Windows terms.**
 
@@ -1484,28 +1516,49 @@ applies.
   readable" is built by granting each drive root read-only.
 - The sensitive paths go into `deniedPaths`. This needs a capability that not
   every build has; a machine without it is treated as having no confinement.
-- `.kodo/`, `.git/hooks/` and `.git/config` inside a workspace root go into
-  `readonlyPaths`. Codex does the same for its protected folders and relies
+- The protected places inside a workspace root (§5.1) go into `readonlyPaths`,
+  as far as they exist: Windows protects only existing paths. Codex does the same for its protected folders and relies
   on the more specific path winning. MXC documents that rule only for denied
   paths, and a user reports that renaming a parent folder gets around a
   read-only path (issue #1822). §5.1's rule against renaming `.git` has no
-  known expression on Windows yet.
+  known expression on Windows yet. As on Linux (§5.3), the server therefore
+  compares the protected places before and after the run: their identity, the
+  content of `.git/config` and `.kodo/kodo.md`, and the files in `.git/hooks`.
+  A change is an entry with source `rules`, and the run goes through the
+  review. A protected place that was missing and that the command created
+  (`.kodo`, `.git/commondir`) is found in the same way.
 - The temp folders inside the container are private to each command, and the
   session's scratch folder has to be listed as writable.
-- The command does not get the server's environment. The container starts
-  with a fixed set of variables, so Kōdo has to pass `PATH` and the tool
-  variables itself.
+- The command does not get the server's environment. Kōdo passes the variables
+  that Windows programs expect, `PATH`, and a list of tool variables
+  (`JAVA_HOME`, `VIRTUAL_ENV`, `INCLUDE` and so on). Everything else, tokens
+  included, is left out.
+- The command line is the one that an unconfined run has: `%COMSPEC% /c`.
+- The request file and the record lie in a folder of the run below
+  `~/.kodo/confine`, which the command can neither read nor write. The folder
+  is deleted after the run.
 
 **The network.** The same proxy as on the other platforms. On Windows the
 proxy has a cost: permitting the container to reach a proxy on the loopback
 address may open every loopback port, including Kōdo's own server and the
-llama-server. If a test shows that, the first run uses a complete block with
-no proxy. That first run then names no host, so the expert has nothing to
-grant, and every network command on Windows goes to the user, who grants a
-host or the whole network; in Autonomous mode it is denied unless the user
-granted the network in advance (§5.6). A second run in
-proxy mode only to record the hosts would name them, but it would give an
-unapproved command the open loopback ports.
+llama-server. MXC's documents disagree about it: `networking.md` says that
+only the port of the proxy can be reached, `schema.md` says that this is not
+enforced. Until experiment 6 has been run, the first run uses a complete block
+with no proxy. The run loop starts the proxy for every run on every platform;
+here nothing can connect to it, and it records nothing. The proxy is used on a
+rerun with a `host` or `local_host` grant. A `network` grant opens the
+internet and private networks, but not the ports of this machine, because
+Kōdo's own port cannot be left out.
+
+The first run names no host, so the expert has nothing to grant, and every
+network command on Windows goes to the user. **On Windows the user cannot
+grant a single host yet**, only the whole network or a run without the
+sandbox, until experiment 6 has been run: a host grant needs a host that the
+proxy recorded (§5.6). The rerun through the proxy is therefore built but not
+reached. In Autonomous mode a network command is denied unless the user
+granted the network in advance. A second run in proxy mode only to record the
+hosts would name them, but it would give an unapproved command the open
+loopback ports.
 
 **The blocked list.** This is the weak point. Microsoft documents a mode
 that records every refused access as JSON (`captureDenials`), without
@@ -1515,13 +1568,21 @@ records are missing on released builds. So the Windows design must work with
 the `proxy`, `rules` and `output` sources alone (§5.5), with Windows message
 patterns ("Access is denied", `0x80070005`, `[WinError 5]`), and treat the
 operating system's list as the `kernel` source where the probe finds it.
+Entries for the registry, windows and system services are used only when the
+command failed, because no grant opens them. After a timeout there is no
+record: the program writes it when the command ends.
 
 **One more outcome.** Some programs cannot start in the container at all:
 Git Bash and anything else built on MSYS2 or Cygwin (which includes git hooks
 written as shell scripts), programs installed from the Store, and some uses
 of pipes and semaphores (`cargo test` is reported). No grant fixes that. The
 confiner reports it as "cannot run in the sandbox", and Kōdo asks the user to
-run the command unconfined (Autonomous: deny) without calling the expert.
+run the command unconfined (Autonomous: deny) without calling the expert. The
+signs are the exit codes `0xC0000142` and `0xC0000005` (the second only for a
+Unix shell, or when the command printed nothing), an error message of
+`wxc-exec.exe` itself, and a program that lies in a `WindowsApps` folder. A
+command can forge most of these signs. All it gains is that the user is asked
+and not the expert.
 
 **Other known problems**, all from other people's issue reports:
 

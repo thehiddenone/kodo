@@ -101,7 +101,7 @@ A compiled helper is needed in practice, and Microsoft's `wxc-exec.exe` is that 
 
 ### Probe and fallback
 
-Once at server start on Windows: check the export names with ctypes, then run `wxc-exec.exe --probe` (and `--probe <config>` with a representative request) and read which of `captureDenials`, `filesystemDeniedPaths` and `ingressHostLoopbackAllow` the host has. The probe exits 0 even when PSEC is unavailable, so read the JSON, not the exit code. The capability names come from a document marked "Design Proposal"; the real output format is unproven (experiment 2).
+Once at server start on Windows: check the export names with ctypes, then run `wxc-exec.exe --probe` (and `--probe <config>` with a representative request) and read which of `captureDenials`, `filesystemDeniedPaths` and `ingressHostLoopbackAllow` the host has. The probe exits 0 even when PSEC is unavailable, so read the JSON, not the exit code. Its format is in the source (`src/mxc-sdk/src/backends/process_container/common/probe.rs`): `tier`, `needsDaclAugmentation`, `error`, and under `probes` the facts `baseContainerApiPresent`, `nativeCaptureAvailable`, `baseContainerSupportsDenyPaths` and `baseContainerSupportsIdentitylessLoopbackProxy`, among others. It has not been seen on a real machine (experiment 2).
 
 - Probe fails, or `deniedPaths` is unsupported: no confinement on this machine ([COMMAND_SCREENING.md](COMMAND_SCREENING.md) §5.7).
 - Probe passes without capture: confine, and build the list from `proxy`, `rules` and `output` only.
@@ -140,6 +140,30 @@ All of these are reported against PSEC or MXC ProcessContainer. Items from user 
 Python venvs and MSVC have no report either way.
 
 ## 5. What is still unproven
+
+### The automatic check
+
+`python -m kodo.confine` runs most of the experiments below by itself. Run it on each Windows 11 PC, in PowerShell, **not** as administrator, with the Python that Kōdo is installed in:
+
+1. Download `mxc-release-binaries.zip` of the v1.3.0 release from `https://github.com/microsoft/mxc/releases` and copy only `x64\wxc-exec.exe` (or `arm64\wxc-exec.exe`) to `%USERPROFILE%\.kodo\bin`. **This program sends diagnostic data to Microsoft when it runs, and no setting turns that off** (MXC `docs/telemetry.md`). A copy built from source with `MXC_TELEMETRY_COMPONENT_PATH` set to empty does not. As long as the file is there, Kōdo also uses it for confined runs if its own test passes. Delete it to switch that off.
+2. `python -m kodo.confine --report kodo-sandbox.txt`. It can take several minutes. Watch whether windows appear on the desktop, and whether Windows asks for administrator rights.
+3. Send `kodo-sandbox.txt` back. It holds paths of the machine, and with them the user name, but no values of environment variables other than the temp folders and the proxy address.
+
+The check works in folders of its own, below `~/.kodo/confine` and in the temp folder, and removes them. It connects to `1.1.1.1` and `example.com`; `--offline` leaves that out. Without `wxc-exec.exe` it still does experiment 1.
+
+| Experiment | Automatic? |
+| --- | --- |
+| 1, 2, 3, 4, 5, 6, 11, 15 | Yes. 4 uses a made-up home folder and not the real `.ssh`. 6 also tries another port without a proxy. |
+| 7 | Yes, five starts of each program. Someone has to watch for windows. |
+| 8 | In part: `del`, `rmdir`, `Remove-Item`, `git status`, `bash`, `python`, and the names of the variables. Not commits with hooks, venvs, `npm`, `cargo` and MSVC. |
+| 14 | In part: `echo >`, `type`, PowerShell and Python. |
+| 10 | Run the same check in an SSH session; the report says whether it was one. |
+| 13 | Run the same check there; the report names the edition. |
+| 9, 12 | No. |
+
+Each experiment prints what was expected, what happened, and `NOT AS EXPECTED` where the two differ. The answers to `--probe` and the records of blocked actions are printed as they are. The check is as unproven as the rest: if it stops with an error, the report up to that point is still useful.
+
+### The experiments by hand
 
 Run these on a Windows 11 PC as a normal (non-elevated) user in PowerShell. Get `x64\wxc-exec.exe` from `mxc-release-binaries.zip` of the v1.3.0 release at `https://github.com/microsoft/mxc/releases` and copy only that file into `C:\kodo-sbx\bin` (this also tests that it runs standalone). Create `C:\kodo-sbx\ws` (workspace) and `C:\kodo-sbx\out` (reports). Note that this binary sends Required telemetry. The invocation forms `wxc-exec.exe <config.json>`, `--debug <config.json>` and `--probe` are from the MXC README and `docs/schema.md`; I did not read the full CLI help, so run `wxc-exec.exe --help` first.
 

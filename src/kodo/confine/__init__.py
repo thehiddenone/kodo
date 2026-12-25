@@ -8,7 +8,7 @@ A leaf package: it imports nothing from ``kodo``. The server creates one
 
 from ._address import normalize_host_port
 from ._confinement import CommandConfinement, create_confinement
-from ._confiner import Confiner, KernelRecord, PreparedRun, ProxyAddress
+from ._confiner import Confiner, KernelRecord, PreparedRun, ProxyAddress, RunVerdict
 from ._grants import GrantCheck, GrantStanding, check_grant
 from ._linux import LinuxConfiner, LinuxHost
 from ._lists import (
@@ -37,7 +37,7 @@ from ._model import (
 from ._noise import NOISE, NoiseEntry, drop_noise
 from ._oslog import KernelEvent, KernelLog, parse_log_line
 from ._output import MAX_OUTPUT_ENTRIES, scan_output
-from ._process import MAX_OUTPUT_BYTES
+from ._process import MAX_OUTPUT_BYTES, decode_output
 from ._proxy import (
     DETAIL_KODO_PORT,
     DETAIL_LOCAL_ADDRESS,
@@ -49,6 +49,9 @@ from ._proxy import (
 )
 from ._seccomp import seccomp_filter
 from ._selfcheck import run_self_check
+from ._windows import WindowsConfiner
+from ._winhost import HostRun, WindowsHost
+from ._winreport import run_windows_experiments
 
 __all__ = [
     "Availability",
@@ -68,6 +71,7 @@ __all__ = [
     "GrantCheck",
     "GrantKind",
     "GrantStanding",
+    "HostRun",
     "KernelEvent",
     "KernelLog",
     "KernelRecord",
@@ -83,12 +87,16 @@ __all__ = [
     "ProxyLimits",
     "Resolver",
     "RunProxy",
+    "RunVerdict",
+    "WindowsConfiner",
+    "WindowsHost",
     "cache_folder",
     "cache_paths",
     "check_grant",
     "clip_target",
     "covers_home",
     "create_confinement",
+    "decode_output",
     "drop_noise",
     "is_under",
     "normalize_host_port",
@@ -96,6 +104,7 @@ __all__ = [
     "protected_places",
     "resolve_path",
     "run_self_check",
+    "run_windows_experiments",
     "scan_output",
     "seccomp_filter",
     "sensitive_paths",

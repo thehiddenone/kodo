@@ -8,6 +8,7 @@ it for programs that had nothing to do with it.
 from __future__ import annotations
 
 import glob
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -71,7 +72,10 @@ _NEVER_NOISE = frozenset({BlockedOperation.NETWORK, BlockedOperation.NAME_LOOKUP
 
 
 def drop_noise(
-    blocked: Iterable[BlockedAction], home: Path, table: tuple[NoiseEntry, ...] = NOISE
+    blocked: Iterable[BlockedAction],
+    home: Path,
+    table: tuple[NoiseEntry, ...] = NOISE,
+    platform: str = sys.platform,
 ) -> tuple[BlockedAction, ...]:
     """Leave out the entries that are on the noise list.
 
@@ -79,6 +83,7 @@ def drop_noise(
         blocked (Iterable[BlockedAction]): What the operating system recorded.
         home (Path): The user's home folder.
         table (tuple[NoiseEntry, ...]): The noise list.
+        platform (str): Whose path rules apply.
 
     Returns:
         tuple[BlockedAction, ...]: The other entries, in the same order.
@@ -87,7 +92,7 @@ def drop_noise(
     return tuple(
         entry
         for entry in blocked
-        if entry.operation in _NEVER_NOISE or not _is_listed(entry, home, table)
+        if entry.operation in _NEVER_NOISE or not _is_listed(entry, home, table, platform)
     )
 
 
@@ -108,23 +113,33 @@ def drop_lone_reads(blocked: Iterable[BlockedAction], home: Path) -> tuple[Block
     """
     entries = tuple(blocked)
     lone = all(
-        entry.source is BlockSource.KERNEL and _is_listed(entry, home, _LONE_READS)
+        entry.source is BlockSource.KERNEL and _is_listed(entry, home, _LONE_READS, sys.platform)
         for entry in entries
     )
     return () if lone else entries
 
 
-def _is_listed(entry: BlockedAction, home: Path, table: tuple[NoiseEntry, ...]) -> bool:
+def _is_listed(
+    entry: BlockedAction, home: Path, table: tuple[NoiseEntry, ...], platform: str
+) -> bool:
+    target = _plain(entry.target, platform)
     return any(
         noise.operation is entry.operation
-        and fnmatchcase(entry.target, _expand(noise.target, home))
+        and fnmatchcase(target, _expand(noise.target, home, platform))
         and fnmatchcase(entry.program, noise.program)
         for noise in table
     )
 
 
-def _expand(pattern: str, home: Path) -> str:
+def _plain(text: str, platform: str) -> str:
+    # The table is written with "/". Windows does not tell upper and lower case
+    # apart in a path.
+    return text.replace("\\", "/").lower() if platform == "win32" else text
+
+
+def _expand(pattern: str, home: Path, platform: str) -> str:
     # The operating system records resolved paths.
     if pattern.startswith("~/"):
-        return glob.escape(resolve_path(str(home))) + pattern[1:]
-    return pattern
+        own = _plain(resolve_path(str(home), platform), platform)
+        return glob.escape(own) + _plain(pattern[1:], platform)
+    return _plain(pattern, platform)
